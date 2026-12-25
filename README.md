@@ -117,6 +117,9 @@ uv run comex-worker benchmark --profile all
 
 ## Production configuration
 
+Step-by-step server/worker registration, connection validation and tracking are in
+[docs/operations/worker-onboarding.md](docs/operations/worker-onboarding.md).
+
 Start from:
 
 - [config/examples/production.yaml](config/examples/production.yaml) — Linux single-worker example against the deployed worker gateway.

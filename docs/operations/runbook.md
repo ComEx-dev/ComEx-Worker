@@ -60,6 +60,10 @@ comex-worker --config /etc/comex-worker/comex-worker.yaml config show  # refs, n
 
 ## 3. Conductor task registration and workflow setup
 
+For the step-by-step server/worker registration and tracking walkthrough, see
+[worker-onboarding.md](worker-onboarding.md). Task definitions and workflows
+still have to be published through the admin endpoint below.
+
 The worker does not self-register. Publish checked-in JSON through the approved
 admin control identity (never through the worker gateway):
 
