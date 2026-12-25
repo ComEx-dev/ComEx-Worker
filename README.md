@@ -70,15 +70,31 @@ flowchart LR
 
 See [architecture](docs/architecture/architecture.md), [threat model](docs/security/threat-model.md), and the [ADRs](docs/adr/).
 
-## Quick start (local development)
+## Quick start
 
-Prerequisites: Python 3.12+, `uv`, and (for SQL Server) Microsoft ODBC Driver 18.
+Prerequisites: Python 3.12+ and (for SQL Server) Microsoft ODBC Driver 18.
+Source development additionally requires `uv`.
+
+Install the CLI from PyPI with pip or uv:
 
 ```bash
-uv sync --extra dev
-uv run comex-worker init ./local-dev
-uv run comex-worker --config ./local-dev/comex-worker.yaml config validate
-uv run comex-worker --config ./local-dev/comex-worker.yaml task validate \
+pip install comex-worker
+# or
+uv tool install comex-worker
+```
+
+Create a local development scaffold, then validate its configuration:
+
+```bash
+comex-worker --help
+comex-worker init ./local-dev
+comex-worker --config ./local-dev/comex-worker.yaml config validate
+```
+
+Minimal runnable example (validates a task request without executing it):
+
+```bash
+comex-worker --config ./local-dev/comex-worker.yaml task validate \
   --task-type comex.sql.extract \
   --input '{"request_id":"req-1","idempotency_key":"idem-1","resource_id":"demo-sales","template_id":"demo_sales_extract","destination_id":"local-artifacts","output_format":"parquet","compression":"zstd"}'
 ```
@@ -90,6 +106,7 @@ and point `conductor.base_url` at an approved gateway to run real polling.
 Useful development commands:
 
 ```bash
+uv sync --extra dev
 uv run pytest -q --timeout=120
 uv run ruff check src tests scripts examples
 uv run mypy
