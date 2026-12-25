@@ -4,6 +4,20 @@ This repository is a production-oriented distributed worker runtime. Read this
 file before changing code. If a task needs a deeper design rationale, read the
 ADRs under `docs/adr/` and the threat model under `docs/security/`.
 
+## Agent skills
+
+### Issue tracker
+
+GitHub Issues for `ComEx-dev/ComEx-Worker`, managed with the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default five-role triage vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Layout: single-context — one `GLOSSARY.md` at the repo root, architecture decisions in `docs/adr/`. See `docs/agents/domain.md`.
+
 ## Architecture overview
 
 ```text
