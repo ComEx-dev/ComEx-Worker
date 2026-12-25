@@ -165,6 +165,178 @@
       "title": "ConductorConfig",
       "type": "object"
     },
+    "ConductorServerConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "backoff_initial_seconds": {
+          "default": 1.0,
+          "maximum": 60,
+          "minimum": 0.05,
+          "title": "Backoff Initial Seconds",
+          "type": "number"
+        },
+        "backoff_max_seconds": {
+          "default": 30.0,
+          "maximum": 600,
+          "minimum": 0.1,
+          "title": "Backoff Max Seconds",
+          "type": "number"
+        },
+        "base_url": {
+          "title": "Base Url",
+          "type": "string"
+        },
+        "ca_bundle": {
+          "anyOf": [
+            {
+              "format": "path",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ca Bundle"
+        },
+        "circuit_failure_threshold": {
+          "default": 5,
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Circuit Failure Threshold",
+          "type": "integer"
+        },
+        "circuit_reset_seconds": {
+          "default": 15.0,
+          "maximum": 600,
+          "minimum": 0.1,
+          "title": "Circuit Reset Seconds",
+          "type": "number"
+        },
+        "client_cert": {
+          "anyOf": [
+            {
+              "format": "path",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Client Cert"
+        },
+        "client_key": {
+          "anyOf": [
+            {
+              "format": "path",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Client Key"
+        },
+        "connect_timeout_seconds": {
+          "default": 10.0,
+          "maximum": 300,
+          "minimum": 0.5,
+          "title": "Connect Timeout Seconds",
+          "type": "number"
+        },
+        "domain": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Domain"
+        },
+        "expected_auth_realm": {
+          "default": "ComEx worker",
+          "title": "Expected Auth Realm",
+          "type": "string"
+        },
+        "http2": {
+          "const": false,
+          "default": false,
+          "title": "Http2",
+          "type": "boolean"
+        },
+        "password_ref": {
+          "default": "env:COMEX_WORKER_PASSWORD",
+          "title": "Password Ref",
+          "type": "string"
+        },
+        "poll_timeout_ms": {
+          "default": 1000,
+          "maximum": 5000,
+          "minimum": 0,
+          "title": "Poll Timeout Ms",
+          "type": "integer"
+        },
+        "proxy": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Proxy"
+        },
+        "read_timeout_seconds": {
+          "default": 30.0,
+          "maximum": 900,
+          "minimum": 1,
+          "title": "Read Timeout Seconds",
+          "type": "number"
+        },
+        "trust_env": {
+          "default": true,
+          "title": "Trust Env",
+          "type": "boolean"
+        },
+        "update_retries": {
+          "default": 3,
+          "maximum": 10,
+          "minimum": 0,
+          "title": "Update Retries",
+          "type": "integer"
+        },
+        "username": {
+          "title": "Username",
+          "type": "string"
+        },
+        "verify": {
+          "const": true,
+          "default": true,
+          "title": "Verify",
+          "type": "boolean"
+        },
+        "workers": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Workers",
+          "type": "array"
+        }
+      },
+      "required": [
+        "base_url",
+        "username"
+      ],
+      "title": "ConductorServerConfig",
+      "type": "object"
+    },
     "HostConfig": {
       "additionalProperties": false,
       "properties": {
@@ -1263,6 +1435,18 @@
   "$id": "https://github.com/ComEx-dev/ComEx-Worker/schemas/config.schema.json",
   "additionalProperties": false,
   "properties": {
+    "active_server": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Active Server"
+    },
     "conductor": {
       "$ref": "#/$defs/ConductorConfig"
     },
@@ -1287,6 +1471,13 @@
       "default": 1,
       "title": "Schema Version",
       "type": "integer"
+    },
+    "servers": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ConductorServerConfig"
+      },
+      "title": "Servers",
+      "type": "object"
     },
     "source_path": {
       "anyOf": [
