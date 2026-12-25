@@ -6,6 +6,7 @@ import os
 import platform
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -30,10 +31,16 @@ from comex_worker.cli.common import (
 )
 from comex_worker.cli.logs import collect_logs, follow_logs, render_logs
 from comex_worker.connectors.factory import create_connector
-from comex_worker.core.config import config_to_public_dict
+from comex_worker.core.config import (
+    AppConfig,
+    config_to_public_dict,
+    load_config,
+    validate_worker_id,
+)
 from comex_worker.core.errors import (
     ComexError,
     ConfigError,
+    ConflictError,
     NotFoundError,
     RequestValidationError,
     SqlPolicyError,
@@ -73,6 +80,7 @@ service_app = typer.Typer(help="Install and inspect the OS service.")
 sql_app = typer.Typer(help="SQL policy validation and read-only connectivity probes.")
 task_app = typer.Typer(help="Validate structured task requests.")
 supervisor_app = typer.Typer(help="Run the foreground supervisor (used by services/containers).")
+server_app = typer.Typer(help="Register and select Conductor servers.")
 app.add_typer(config_app, name="config")
 app.add_typer(host_app, name="host")
 app.add_typer(worker_app, name="worker")
@@ -80,6 +88,7 @@ app.add_typer(service_app, name="service")
 app.add_typer(sql_app, name="sql")
 app.add_typer(task_app, name="task")
 app.add_typer(supervisor_app, name="supervisor")
+app.add_typer(server_app, name="server")
 
 
 @app.callback()
@@ -195,6 +204,120 @@ def config_show(ctx: typer.Context) -> None:
             emit(ctx, data)
         else:
             typer.echo(yaml.safe_dump(data, sort_keys=False))
+
+
+def _raw_config_path(config: AppConfig) -> Path:
+    if config.source_path is None:
+        raise ConfigError("Configuration path is unavailable")
+    return config.source_path
+
+
+def _read_raw_config(path: Path) -> dict[str, Any]:
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        raise ConfigError(f"Cannot read configuration file: {path}") from exc
+    if not isinstance(data, dict):
+        raise ConfigError("Configuration root must be a mapping")
+    return data
+
+
+def _write_raw_config(path: Path, data: dict[str, Any]) -> None:
+    fd, temporary_name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            yaml.safe_dump(data, handle, sort_keys=False)
+        load_config(temporary)
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+# ---- Conductor servers ----------------------------------------------------
+@server_app.command("register")
+def server_register(
+    ctx: typer.Context,
+    name: str = typer.Argument(..., help="Name for the Conductor server."),
+    base_url: str = typer.Option(..., "--base-url", help="Conductor API base URL ending in /api."),
+    username: str = typer.Option(..., "--username", help="Conductor Basic-auth username."),
+    password_ref: str = typer.Option(
+        "env:COMEX_WORKER_PASSWORD",
+        "--password-ref",
+        help="Secret reference (env:, file:, systemd:, dpapi:) for the password.",
+    ),
+) -> None:
+    """Register a Conductor server connection without changing the active server."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        path = _raw_config_path(config)
+        raw = _read_raw_config(path)
+        servers = raw.get("servers")
+        if servers is None:
+            servers = {}
+            raw["servers"] = servers
+        if not isinstance(servers, dict):
+            raise ConfigError("servers must be a mapping")
+        if name in servers:
+            raise ConflictError(f"Server {name!r} is already registered")
+        conductor = raw.get("conductor")
+        if not isinstance(conductor, dict):
+            raise ConfigError("conductor must be a mapping")
+        entry = dict(conductor)
+        entry.update(
+            {
+                "base_url": base_url,
+                "username": username,
+                "password_ref": password_ref,
+                "workers": [],
+            }
+        )
+        servers[name] = entry
+        _write_raw_config(path, raw)
+        data = {
+            "registered": True,
+            "server": name,
+            "base_url": base_url,
+            "username": username,
+            "password_ref": password_ref,
+        }
+
+        def render(payload: dict[str, Any]) -> None:
+            Console().print(
+                f"Registered Conductor server {payload['server']} ({payload['base_url']})"
+            )
+
+        emit(ctx, data, render)
+
+
+@server_app.command("switch")
+def server_switch(
+    ctx: typer.Context,
+    name: str = typer.Argument(..., help="Registered server name to activate."),
+) -> None:
+    """Make a registered Conductor server the active server."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        path = _raw_config_path(config)
+        raw = _read_raw_config(path)
+        servers = raw.get("servers")
+        if not isinstance(servers, dict) or name not in servers:
+            raise NotFoundError(f"Server {name!r} is not registered")
+        entry = servers[name]
+        if not isinstance(entry, dict):
+            raise ConfigError("Registered server entry must be a mapping")
+        raw["conductor"] = {key: value for key, value in entry.items() if key != "workers"}
+        raw["active_server"] = name
+        _write_raw_config(path, raw)
+        data = {"active_server": name, "base_url": raw["conductor"].get("base_url")}
+
+        def render(payload: dict[str, Any]) -> None:
+            Console().print(
+                f"Active Conductor server: {payload['active_server']} ({payload['base_url']})"
+            )
+
+        emit(ctx, data, render)
 
 
 # ---- Doctor ---------------------------------------------------------------
@@ -482,6 +605,48 @@ def worker_inspect(
                     f"task_type={execution.get('task_type')} rows={execution.get('rows')} "
                     f"error={execution.get('error_code')}"
                 )
+
+        emit(ctx, data, render)
+
+
+@worker_app.command("register")
+def worker_register(
+    ctx: typer.Context,
+    worker_id: str = typer.Argument(..., help="Worker id to register."),
+) -> None:
+    """Register a worker id against the active Conductor server."""
+    with error_boundary(ctx):
+        try:
+            validate_worker_id(worker_id)
+        except ValueError as exc:
+            raise RequestValidationError(str(exc)) from exc
+        config = load_app_config(ctx)
+        path = _raw_config_path(config)
+        raw = _read_raw_config(path)
+        active = raw.get("active_server")
+        servers = raw.get("servers")
+        if not isinstance(active, str) or not isinstance(servers, dict) or active not in servers:
+            raise ConfigError(
+                "No active Conductor server; register one and run 'comex-worker server switch <name>'"
+            )
+        entry = servers[active]
+        if not isinstance(entry, dict):
+            raise ConfigError("Registered server entry must be a mapping")
+        workers = entry.get("workers")
+        if workers is None:
+            workers = []
+        if not isinstance(workers, list):
+            raise ConfigError("Registered server workers must be a list")
+        if worker_id in workers:
+            raise ConflictError(f"Worker {worker_id!r} is already registered on server {active!r}")
+        entry["workers"] = [*workers, worker_id]
+        _write_raw_config(path, raw)
+        data = {"active_server": active, "worker_id": worker_id}
+
+        def render(payload: dict[str, Any]) -> None:
+            Console().print(
+                f"Registered worker {payload['worker_id']} on server {payload['active_server']}"
+            )
 
         emit(ctx, data, render)
 

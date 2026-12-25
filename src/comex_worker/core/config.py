@@ -31,6 +31,7 @@ from comex_worker.security.secrets import validate_secret_ref
 _ENV_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,63}$")
 _WORKER_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,31}$")
+_SERVER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$")
 _HOST_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$")
 _HOSTNAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$")
 _TASK_TYPE_RE = re.compile(r"^[a-z][a-z0-9_.-]{2,127}$")
@@ -232,6 +233,25 @@ class ConductorConfig(BaseModel):
         if (self.client_cert is None) != (self.client_key is None):
             raise ValueError("conductor.client_cert and client_key must be configured together")
         return self
+
+
+def validate_worker_id(value: str) -> str:
+    if not _WORKER_ID_RE.fullmatch(value):
+        raise ValueError("worker id must match [a-z0-9][a-z0-9._-]{1,31}")
+    return value
+
+
+class ConductorServerConfig(ConductorConfig):
+    workers: list[str] = Field(default_factory=list)
+
+    @field_validator("workers")
+    @classmethod
+    def validate_workers(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("server workers contains duplicates")
+        for worker_id in value:
+            validate_worker_id(worker_id)
+        return value
 
 
 class PoolConfig(BaseModel):
@@ -500,9 +520,7 @@ class WorkerConfig(BaseModel):
     @field_validator("id")
     @classmethod
     def validate_id(cls, value: str) -> str:
-        if not _WORKER_ID_RE.fullmatch(value):
-            raise ValueError("worker id must match [a-z0-9][a-z0-9._-]{1,31}")
-        return value
+        return validate_worker_id(value)
 
     @field_validator("task_types")
     @classmethod
@@ -695,6 +713,8 @@ class AppConfig(BaseModel):
     supervisor: SupervisorConfig = Field(default_factory=SupervisorConfig)
     limits: LimitsConfig = Field(default_factory=LimitsConfig)
     conductor: ConductorConfig
+    servers: dict[str, ConductorServerConfig] = Field(default_factory=dict)
+    active_server: str | None = None
     resources: dict[str, ResourceConfig]
     sql_policies: dict[str, SQLPolicyConfig]
     storage: StorageConfig = Field(default_factory=StorageConfig)
@@ -749,6 +769,17 @@ class AppConfig(BaseModel):
                     f"storage destination {destination.id!r} max_object_bytes exceeds limits"
                 )
         worker_ids = [worker.id for worker in self.workers]
+        for server_name in self.servers:
+            if not _SERVER_NAME_RE.fullmatch(server_name):
+                raise ValueError(
+                    f"server name {server_name!r} must match [A-Za-z0-9][A-Za-z0-9._-]{{1,63}}"
+                )
+        if self.active_server is not None:
+            if self.active_server not in self.servers:
+                raise ValueError("active_server references an unregistered server")
+            active = self.servers[self.active_server]
+            if active.model_dump(exclude={"workers"}) != self.conductor.model_dump():
+                raise ValueError("conductor must match the active registered server")
         if len(set(worker_ids)) != len(worker_ids):
             raise ValueError("worker ids must be unique")
         if len(self.workers) > self.supervisor.max_workers:
