@@ -1,0 +1,236 @@
+{
+  "profiles": [
+    {
+      "profile": "small-query",
+      "description": "Single bounded inline query (1,000 synthetic rows)",
+      "rows_requested": 1000,
+      "format": "json",
+      "compression": null,
+      "batch_rows": 5000,
+      "concurrency": 1,
+      "wall_ms": 11.209,
+      "peak_rss_mb": 84.08,
+      "rss_delta_mb": 0.78,
+      "tasks": 1,
+      "rows_processed": 1000,
+      "bytes_processed": 53784,
+      "duration_ms": 10.939,
+      "rows_per_second": 91414.58,
+      "task_durations_ms": [
+        10.473
+      ],
+      "task_timings": [
+        {
+          "validation_ms": 0.027,
+          "query_ms": 9.756,
+          "db_connect_ms": 0.0,
+          "sql_execute_ms": 0.0,
+          "fetch_ms": 9.119,
+          "total_ms": 10.473
+        }
+      ],
+      "artifact_ids": []
+    },
+    {
+      "profile": "concurrent-queries",
+      "description": "Four concurrent bounded queries against one resource",
+      "rows_requested": 1000,
+      "format": "json",
+      "compression": null,
+      "batch_rows": 5000,
+      "concurrency": 4,
+      "wall_ms": 36.797,
+      "peak_rss_mb": 85.21,
+      "rss_delta_mb": 1.02,
+      "tasks": 4,
+      "rows_processed": 4000,
+      "bytes_processed": 215136,
+      "duration_ms": 36.675,
+      "rows_per_second": 109066.3,
+      "task_durations_ms": [
+        9.348,
+        18.076,
+        26.994,
+        35.843
+      ],
+      "task_timings": [
+        {
+          "validation_ms": 0.032,
+          "query_ms": 8.776,
+          "db_connect_ms": 0.0,
+          "sql_execute_ms": 0.0,
+          "fetch_ms": 8.265,
+          "total_ms": 9.348
+        },
+        {
+          "validation_ms": 0.012,
+          "query_ms": 17.555,
+          "db_connect_ms": 0.0,
+          "sql_execute_ms": 0.0,
+          "fetch_ms": 17.054,
+          "total_ms": 18.076
+        },
+        {
+          "validation_ms": 0.028,
+          "query_ms": 26.475,
+          "db_connect_ms": 0.0,
+          "sql_execute_ms": 0.0,
+          "fetch_ms": 25.945,
+          "total_ms": 26.994
+        },
+        {
+          "validation_ms": 0.028,
+          "query_ms": 35.206,
+          "db_connect_ms": 0.0,
+          "sql_execute_ms": 0.0,
+          "fetch_ms": 34.664,
+          "total_ms": 35.843
+        }
+      ],
+      "artifact_ids": []
+    },
+    {
+      "profile": "extract-100k",
+      "description": "Streaming 100,000-row JSONL/gzip extraction",
+      "rows_requested": 100000,
+      "format": "jsonl",
+      "compression": "gzip",
+      "batch_rows": 5000,
+      "concurrency": 1,
+      "wall_ms": 1050.307,
+      "peak_rss_mb": 88.72,
+      "rss_delta_mb": 3.5,
+      "tasks": 1,
+      "rows_processed": 100000,
+      "bytes_processed": 1105749,
+      "duration_ms": 1050.103,
+      "rows_per_second": 95228.78,
+      "task_durations_ms": [
+        1049.998
+      ],
+      "task_timings": [
+        {
+          "validation_ms": 0.023,
+          "artifact_write_ms": 3.441,
+          "artifact_upload_ms": 0.41,
+          "query_ms": 1049.825,
+          "db_connect_ms": 0.0,
+          "sql_execute_ms": 0.0,
+          "fetch_ms": 1043.794,
+          "total_ms": 1049.998
+        }
+      ],
+      "artifact_ids": [
+        "art_ab8336a62e0c0f8a2a1b4a6a"
+      ]
+    },
+    {
+      "profile": "extract-1m",
+      "description": "Streaming 1,000,000-row JSONL/gzip extraction",
+      "rows_requested": 1000000,
+      "format": "jsonl",
+      "compression": "gzip",
+      "batch_rows": 5000,
+      "concurrency": 1,
+      "wall_ms": 10622.02,
+      "peak_rss_mb": 90.6,
+      "rss_delta_mb": 1.88,
+      "tasks": 1,
+      "rows_processed": 1000000,
+      "bytes_processed": 10997509,
+      "duration_ms": 10621.867,
+      "rows_per_second": 94145.41,
+      "task_durations_ms": [
+        10621.788
+      ],
+      "task_timings": [
+        {
+          "validation_ms": 0.023,
+          "artifact_write_ms": 27.696,
+          "artifact_upload_ms": 0.416,
+          "query_ms": 10621.688,
+          "db_connect_ms": 0.0,
+          "sql_execute_ms": 0.0,
+          "fetch_ms": 10591.428,
+          "total_ms": 10621.788
+        }
+      ],
+      "artifact_ids": [
+        "art_58d16d7cedfd75e31a661f61"
+      ]
+    },
+    {
+      "profile": "parquet-100k",
+      "description": "Streaming 100,000-row Parquet/zstd extraction",
+      "rows_requested": 100000,
+      "format": "parquet",
+      "compression": "zstd",
+      "batch_rows": 5000,
+      "concurrency": 1,
+      "wall_ms": 512.265,
+      "peak_rss_mb": 97.1,
+      "rss_delta_mb": 8.4,
+      "tasks": 1,
+      "rows_processed": 100000,
+      "bytes_processed": 1224072,
+      "duration_ms": 512.086,
+      "rows_per_second": 195279.64,
+      "task_durations_ms": [
+        512.009
+      ],
+      "task_timings": [
+        {
+          "validation_ms": 0.023,
+          "artifact_write_ms": 3.477,
+          "artifact_upload_ms": 0.355,
+          "query_ms": 511.923,
+          "db_connect_ms": 0.0,
+          "sql_execute_ms": 0.0,
+          "fetch_ms": 506.09,
+          "total_ms": 512.009
+        }
+      ],
+      "artifact_ids": [
+        "art_6e8c8e4ff72682d244aab4c7"
+      ]
+    },
+    {
+      "profile": "parquet-1m",
+      "description": "Streaming 1,000,000-row Parquet/zstd extraction",
+      "rows_requested": 1000000,
+      "format": "parquet",
+      "compression": "zstd",
+      "batch_rows": 5000,
+      "concurrency": 1,
+      "wall_ms": 5099.08,
+      "peak_rss_mb": 100.08,
+      "rss_delta_mb": 4.17,
+      "tasks": 1,
+      "rows_processed": 1000000,
+      "bytes_processed": 12541621,
+      "duration_ms": 5098.917,
+      "rows_per_second": 196120.07,
+      "task_durations_ms": [
+        5098.82
+      ],
+      "task_timings": [
+        {
+          "validation_ms": 0.023,
+          "artifact_write_ms": 32.312,
+          "artifact_upload_ms": 0.375,
+          "query_ms": 5098.684,
+          "db_connect_ms": 0.0,
+          "sql_execute_ms": 0.0,
+          "fetch_ms": 5063.747,
+          "total_ms": 5098.82
+        }
+      ],
+      "artifact_ids": [
+        "art_97de97563965e05ea83ee113"
+      ]
+    }
+  ],
+  "python": "3.12.14",
+  "cpu_count": 8,
+  "total_memory_mb": 15824.5
+}
