@@ -1,0 +1,908 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import platform
+import shutil
+import sys
+from pathlib import Path
+from typing import Any
+
+import psutil
+import structlog
+import typer
+import yaml
+from rich.console import Console
+from rich.table import Table
+
+from comex_worker import __version__
+from comex_worker.benchmarks import ALL_PROFILES, PROFILES, run_benchmark
+from comex_worker.cli.common import (
+    CliState,
+    emit,
+    error_boundary,
+    load_app_config,
+    load_templates_for,
+    registry_for,
+    require_worker,
+    state_from,
+)
+from comex_worker.cli.logs import collect_logs, follow_logs, render_logs
+from comex_worker.connectors.factory import create_connector
+from comex_worker.core.config import config_to_public_dict
+from comex_worker.core.errors import (
+    ComexError,
+    ConfigError,
+    NotFoundError,
+    RequestValidationError,
+    SqlPolicyError,
+)
+from comex_worker.core.identity import (
+    load_or_create_host_identity,
+    read_host_identity,
+)
+from comex_worker.core.scaffold import init_project
+from comex_worker.observability.diagnostics import run_doctor
+from comex_worker.observability.logging import configure_logging
+from comex_worker.observability.metrics import compute_metrics, render_prometheus
+from comex_worker.security.secrets import SecretResolver
+from comex_worker.security.sql_policy import validate_sql_policy
+from comex_worker.services.manager import (
+    install_service,
+    service_status,
+    uninstall_service,
+)
+from comex_worker.supervisor.control import control_request, supervisor_health
+from comex_worker.supervisor.launcher import ensure_supervisor
+from comex_worker.supervisor.status import build_host_status
+from comex_worker.supervisor.supervisor import Supervisor
+from comex_worker.tasks.validation import validate_task_input
+
+app = typer.Typer(
+    name="comex-worker",
+    no_args_is_help=True,
+    add_completion=False,
+    pretty_exceptions_enable=False,
+    help="ComEx secure outbound worker runtime for Conductor OSS and corporate resources.",
+)
+config_app = typer.Typer(help="Validate and inspect configuration.")
+host_app = typer.Typer(help="Host and supervisor state.")
+worker_app = typer.Typer(help="Manage worker processes through the host supervisor.")
+service_app = typer.Typer(help="Install and inspect the OS service.")
+sql_app = typer.Typer(help="SQL policy validation and read-only connectivity probes.")
+task_app = typer.Typer(help="Validate structured task requests.")
+supervisor_app = typer.Typer(help="Run the foreground supervisor (used by services/containers).")
+app.add_typer(config_app, name="config")
+app.add_typer(host_app, name="host")
+app.add_typer(worker_app, name="worker")
+app.add_typer(service_app, name="service")
+app.add_typer(sql_app, name="sql")
+app.add_typer(task_app, name="task")
+app.add_typer(supervisor_app, name="supervisor")
+
+
+@app.callback()
+def _root(
+    ctx: typer.Context,
+    config: Path = typer.Option(
+        Path("comex-worker.yaml"),
+        "--config",
+        "-c",
+        envvar="COMEX_WORKER_CONFIG",
+        help="Path to comex-worker YAML configuration.",
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON."),
+) -> None:
+    ctx.obj = CliState(config_path=config.expanduser(), json_output=json_output)
+
+
+# ---- Version / init -------------------------------------------------------
+@app.command()
+def version(ctx: typer.Context) -> None:
+    """Print runtime version."""
+    data = {"name": "comex-worker", "version": __version__, "python": platform.python_version()}
+    emit(ctx, data, lambda d: typer.echo(f"{d['name']} {d['version']} (Python {d['python']})"))
+
+
+@app.command()
+def init(
+    ctx: typer.Context,
+    directory: Path = typer.Argument(Path("."), help="Directory to scaffold."),
+    force: bool = typer.Option(False, "--force", help="Overwrite existing scaffold files."),
+) -> None:
+    """Create a development configuration, template and directories."""
+    with error_boundary(ctx):
+        result = init_project(directory, force=force)
+
+        def render(data: dict[str, Any]) -> None:
+            Console().print(f"Initialized ComEx-Worker development scaffold in {data['root']}")
+            for key in ("config", "template", "env_example", "host_id"):
+                Console().print(f"  {key}: {data[key]}")
+            Console().print("Next steps:")
+            for step in data["next_steps"]:
+                Console().print(f"  - {step}")
+
+        emit(ctx, result, render)
+
+
+# ---- Config ---------------------------------------------------------------
+@config_app.command("validate")
+def config_validate(
+    ctx: typer.Context,
+    check_files: bool = typer.Option(
+        False, "--check-files", help="Check referenced local files exist."
+    ),
+) -> None:
+    """Validate YAML configuration, policies and query templates without network access."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        templates = load_templates_for(config)
+        if check_files:
+            for label, path in (
+                ("conductor.ca_bundle", config.conductor.ca_bundle),
+                ("conductor.client_cert", config.conductor.client_cert),
+                ("conductor.client_key", config.conductor.client_key),
+            ):
+                if path is not None and not path.is_file():
+                    raise ConfigError(f"{label} file is missing: {path}")
+            for destination in config.storage.destinations:
+                if (
+                    destination.type == "local"
+                    and destination.root is not None
+                    and destination.root.exists()
+                    and not destination.root.is_dir()
+                ):
+                    raise ConfigError(f"Storage root is not a directory: {destination.root}")
+        data = {
+            "valid": True,
+            "config_path": str(config.source_path),
+            "environment": config.host.environment,
+            "host_id": config.host.id,
+            "workers": [worker.id for worker in config.workers],
+            "resources": sorted(config.resources),
+            "policies": sorted(config.sql_policies),
+            "destinations": [destination.id for destination in config.storage.destinations],
+            "templates": [
+                {
+                    "id": template.id,
+                    "version": template.version,
+                    "checksum": template.checksum(),
+                    "resource_id": template.resource_id,
+                }
+                for template in sorted(templates.templates(), key=lambda t: (t.id, t.version))
+            ],
+        }
+
+        def render(payload: dict[str, Any]) -> None:
+            console = Console()
+            console.print(f"[green]Configuration valid[/green] ({payload['config_path']})")
+            console.print(
+                f"environment={payload['environment']} workers={len(payload['workers'])} "
+                f"resources={len(payload['resources'])} templates={len(payload['templates'])}"
+            )
+
+        emit(ctx, data, render)
+
+
+@config_app.command("show")
+def config_show(ctx: typer.Context) -> None:
+    """Show effective configuration with secret references only (never secret values)."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        data = config_to_public_dict(config)
+        if state_from(ctx).json_output:
+            emit(ctx, data)
+        else:
+            typer.echo(yaml.safe_dump(data, sort_keys=False))
+
+
+# ---- Doctor ---------------------------------------------------------------
+def _render_doctor(data: dict[str, Any]) -> None:
+    table = Table(title="ComEx-Worker diagnostics")
+    table.add_column("Status", no_wrap=True)
+    table.add_column("Check")
+    table.add_column("Category")
+    table.add_column("Detail", overflow="fold")
+    colors = {"pass": "green", "fail": "red", "skip": "dim", "warn": "yellow"}
+    for check in data["checks"]:
+        status = check["status"]
+        table.add_row(
+            f"[{colors.get(status, 'white')}]{status}[/{colors.get(status, 'white')}]",
+            check["name"],
+            check["category"],
+            check["detail"],
+        )
+    Console().print(table)
+    summary = data["summary"]
+    Console().print(
+        f"identity={data['identity']} pass={summary['pass']} fail={summary['fail']} "
+        f"skip={summary['skip']} healthy={data['healthy']}"
+    )
+    for check in data["checks"]:
+        if check["status"] == "fail" and check.get("remediation"):
+            Console().print(f"remediation [{check['name']}]: {check['remediation']}")
+
+
+@app.command()
+def doctor(
+    ctx: typer.Context,
+    offline: bool = typer.Option(
+        False, "--offline", help="Skip all network/SQL authentication probes."
+    ),
+    skip_sql: bool = typer.Option(False, "--skip-sql", help="Skip SQL login probes."),
+) -> None:
+    """Run local, proxy, TLS, Conductor, SQL Server and storage diagnostics."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        result = asyncio.run(run_doctor(config, offline=offline, include_sql=not skip_sql))
+        emit(ctx, result, _render_doctor)
+        if not result["healthy"]:
+            raise typer.Exit(code=1)
+
+
+# ---- Host -----------------------------------------------------------------
+def _render_host_status(status: dict[str, Any]) -> None:
+    console = Console()
+    sup = status["supervisor"]
+    console.print(
+        f"Host {status['host_id']} ({status['hostname']}) healthy={status['healthy']} "
+        f"supervisor_running={sup['running']} status={sup['status']} pid={sup['pid']}"
+    )
+    cap = status["capacity"]
+    console.print(
+        f"Workers {cap['configured_workers']}/{cap['max_workers']} "
+        f"concurrency {cap['configured_concurrency_total']}/{cap['max_concurrent_tasks']} "
+        f"sql_connections {cap['configured_connection_pools']}/{cap['max_sql_connections']} "
+        f"pending_updates={status['pending_updates']}"
+    )
+    _render_workers_table(status["workers"])
+
+
+def _render_workers_table(workers: list[dict[str, Any]]) -> None:
+    table = Table(title="Workers")
+    for column in (
+        "Worker",
+        "Status",
+        "Ready",
+        "PID",
+        "Active/Conc",
+        "Heartbeat age",
+        "CPU %",
+        "Memory MB",
+        "Conductor",
+        "Errors/Restarts",
+    ):
+        table.add_column(column, no_wrap=column in {"Worker", "Status", "Ready"})
+    for worker in workers:
+        hb = worker.get("heartbeat_age_seconds")
+        table.add_row(
+            worker["worker_id"],
+            worker.get("derived_status") or worker.get("status", "UNKNOWN"),
+            "yes" if worker.get("ready") else "no",
+            str(worker.get("pid") or "-"),
+            f"{worker.get('active_tasks', 0)}/{worker.get('effective_concurrency', 1)}",
+            f"{hb:.1f}s" if hb is not None else "n/a",
+            f"{float(worker.get('cpu_percent') or 0):.1f}",
+            f"{float(worker.get('memory_mb') or 0):.1f}",
+            "up" if worker.get("conductor_connected") else "down",
+            f"{worker.get('error_code') or '-'}/{worker.get('restart_count', 0)}",
+        )
+    Console().print(table)
+
+
+def _host_status(ctx: typer.Context) -> tuple[Any, dict[str, Any]]:
+    config = load_app_config(ctx)
+    registry = registry_for(config)
+    identity = read_host_identity(config.host.state_dir)
+    running = supervisor_health(config, timeout=0.6)
+    status = build_host_status(config, registry, identity=identity, supervisor_running=running)
+    return config, status
+
+
+@host_app.command("status")
+def host_status(
+    ctx: typer.Context,
+    check: bool = typer.Option(False, "--check", help="Exit 5 unless the host is healthy."),
+) -> None:
+    """Show host supervisor and worker readiness."""
+    with error_boundary(ctx):
+        _config, status = _host_status(ctx)
+        emit(ctx, status, _render_host_status)
+        if check and not status["healthy"]:
+            raise typer.Exit(code=5)
+
+
+@host_app.command("inspect")
+def host_inspect(ctx: typer.Context) -> None:
+    """Show detailed host state, metrics, recent executions and redacted config."""
+    with error_boundary(ctx):
+        config, status = _host_status(ctx)
+        registry = registry_for(config)
+        snapshot = compute_metrics(config, registry, status["workers"])
+        recent = registry.recent_executions(limit=50)
+        system: dict[str, Any] = {
+            "python": platform.python_version(),
+            "platform": platform.platform(),
+            "cpu_count": psutil.cpu_count(),
+            "load_average": list(os.getloadavg()) if hasattr(os, "getloadavg") else None,
+        }
+        try:
+            memory = psutil.virtual_memory()
+            system["memory_total_mb"] = round(memory.total / (1024 * 1024), 1)
+            system["memory_available_mb"] = round(memory.available / (1024 * 1024), 1)
+            disk = shutil.disk_usage(config.host.state_dir)
+            system["state_disk_free_bytes"] = disk.free
+        except OSError:
+            pass
+        data = {
+            **status,
+            "system": system,
+            "metrics": snapshot,
+            "recent_executions": recent,
+            "config": config_to_public_dict(config),
+        }
+
+        def render(payload: dict[str, Any]) -> None:
+            _render_host_status(payload)
+            console = Console()
+            console.print(f"System: {payload['system']}")
+            console.print("Metrics:")
+            console.print(json.dumps(payload["metrics"], indent=2, default=str))
+            console.print("Recent executions:")
+            for execution in payload["recent_executions"][:10]:
+                console.print(
+                    f"  {execution.get('execution_id')} {execution.get('task_type')} "
+                    f"status={execution.get('status')} worker={execution.get('worker_id')} "
+                    f"duration_ms={execution.get('duration_ms')} error={execution.get('error_code')}"
+                )
+
+        emit(ctx, data, render)
+
+
+# ---- Workers --------------------------------------------------------------
+def _ensure_supervisor_for_control(ctx: typer.Context, config: Any) -> None:
+    if not supervisor_health(config, timeout=0.5):
+        ensure_supervisor(config, config.source_path or state_from(ctx).config_path)
+
+
+def _worker_action(
+    ctx: typer.Context,
+    action: str,
+    worker_id: str | None,
+    *,
+    autostart: bool,
+    body: dict[str, Any] | None = None,
+) -> None:
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        if autostart:
+            _ensure_supervisor_for_control(ctx, config)
+        targets = require_worker(config, worker_id)
+        results: list[dict[str, Any]] = []
+        for target in targets:
+            response = control_request(
+                config,
+                "POST",
+                f"/workers/{target}/{action}",
+                json_body=body,
+            )
+            worker = response.get("worker") if isinstance(response, dict) else None
+            if isinstance(worker, dict):
+                results.append(worker)
+
+        def render(workers: list[dict[str, Any]]) -> None:
+            Console().print(f"Action {action} applied")
+            _render_workers_table(workers)
+
+        emit(ctx, {"action": action, "workers": results}, render)
+
+
+@worker_app.command("list")
+def worker_list(ctx: typer.Context) -> None:
+    """List configured workers and their readiness."""
+    with error_boundary(ctx):
+        _config, status = _host_status(ctx)
+        emit(
+            ctx,
+            {"workers": status["workers"], "healthy": status["healthy"]},
+            lambda data: _render_workers_table(data["workers"]),
+        )
+
+
+@worker_app.command("start")
+def worker_start(
+    ctx: typer.Context,
+    name: str | None = typer.Argument(None, help="Worker id; omit to start all."),
+) -> None:
+    """Start one or all configured workers (starts a detached supervisor if absent)."""
+    _worker_action(ctx, "start", name, autostart=True)
+
+
+@worker_app.command("stop")
+def worker_stop(
+    ctx: typer.Context,
+    name: str | None = typer.Argument(None, help="Worker id; omit to stop all."),
+) -> None:
+    """Gracefully stop one or all workers through the supervisor."""
+    _worker_action(ctx, "stop", name, autostart=False)
+
+
+@worker_app.command("restart")
+def worker_restart(
+    ctx: typer.Context,
+    name: str | None = typer.Argument(None, help="Worker id; omit to restart all."),
+) -> None:
+    """Restart one or all workers."""
+    _worker_action(ctx, "restart", name, autostart=True)
+
+
+@worker_app.command("drain")
+def worker_drain(
+    ctx: typer.Context,
+    name: str | None = typer.Argument(None, help="Worker id; omit to drain all."),
+) -> None:
+    """Drain active tasks and stop one or all workers."""
+    _worker_action(ctx, "drain", name, autostart=False)
+
+
+@worker_app.command("scale")
+def worker_scale(
+    ctx: typer.Context,
+    name: str = typer.Argument(..., help="Worker id."),
+    concurrency: int = typer.Argument(..., min=1, max=64, help="Target worker concurrency."),
+) -> None:
+    """Persist and apply a worker concurrency override within host limits."""
+    _worker_action(ctx, "scale", name, autostart=False, body={"concurrency": concurrency})
+
+
+@worker_app.command("inspect")
+def worker_inspect(
+    ctx: typer.Context,
+    name: str = typer.Argument(..., help="Worker id."),
+) -> None:
+    """Inspect one worker, its pool stats and recent executions."""
+    with error_boundary(ctx):
+        config, status = _host_status(ctx)
+        worker = next((item for item in status["workers"] if item["worker_id"] == name), None)
+        if worker is None:
+            raise NotFoundError(f"Unknown worker {name!r}")
+        registry = registry_for(config)
+        recent = registry.recent_executions(worker_id=name, limit=25)
+        data = {"worker": worker, "recent_executions": recent, "supervisor": status["supervisor"]}
+
+        def render(payload: dict[str, Any]) -> None:
+            _render_workers_table([payload["worker"]])
+            console = Console()
+            console.print(json.dumps(payload["worker"], indent=2, default=str))
+            console.print("Recent executions:")
+            for execution in payload["recent_executions"]:
+                console.print(
+                    f"  {execution.get('execution_id')} status={execution.get('status')} "
+                    f"task_type={execution.get('task_type')} rows={execution.get('rows')} "
+                    f"error={execution.get('error_code')}"
+                )
+
+        emit(ctx, data, render)
+
+
+# ---- Supervisor -----------------------------------------------------------
+@supervisor_app.command("run")
+def supervisor_run(ctx: typer.Context) -> None:
+    """Run the host supervisor in the foreground (used by Windows service/systemd/Docker)."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        config_path = config.source_path or state_from(ctx).config_path
+        configure_logging(
+            level=config.logging.level,
+            log_file=config.logging.file,
+            rotation_mb=config.logging.rotation_mb,
+            backup_count=config.logging.backup_count,
+            event_log=config.logging.event_log,
+        )
+        log = structlog.get_logger("comex_worker.supervisor")
+        try:
+            identity = load_or_create_host_identity(
+                config.host.state_dir, configured_id=config.host.id
+            )
+            supervisor = Supervisor(config, identity, config_path)
+
+            async def runner() -> None:
+                supervisor.install_signal_handlers()
+                await supervisor.run()
+
+            asyncio.run(runner())
+        except ComexError as exc:
+            log.error(
+                "supervisor.process_failed",
+                error_code=exc.code.value,
+                diagnostic_ref=exc.diagnostic_ref,
+                error=exc.message,
+                retryable=exc.retryable,
+            )
+            raise
+
+
+# ---- Service --------------------------------------------------------------
+@service_app.command("install")
+def service_install(
+    ctx: typer.Context,
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Print the service plan without changing the host."
+    ),
+    no_start: bool = typer.Option(False, "--no-start", help="Install but do not start."),
+    env_file: Path | None = typer.Option(None, "--env-file", help="Linux EnvironmentFile path."),
+    unit_dir: Path | None = typer.Option(None, "--unit-dir", help="systemd unit directory."),
+) -> None:
+    """Install the supervisor as a Windows service or Linux systemd unit."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        config_path = config.source_path or state_from(ctx).config_path
+        result = install_service(
+            config,
+            config_path,
+            dry_run=dry_run,
+            start=not no_start,
+            env_file=env_file,
+            unit_dir=unit_dir,
+        )
+
+        def render(data: dict[str, Any]) -> None:
+            console = Console()
+            console.print(
+                json.dumps(
+                    {k: v for k, v in data.items() if k != "unit_content"}, indent=2, default=str
+                )
+            )
+            if data.get("unit_content"):
+                console.print(data["unit_content"])
+
+        emit(ctx, result, render)
+
+
+@service_app.command("uninstall")
+def service_uninstall(
+    ctx: typer.Context,
+    dry_run: bool = typer.Option(False, "--dry-run", help="Print the removal plan only."),
+    unit_dir: Path | None = typer.Option(None, "--unit-dir", help="systemd unit directory."),
+) -> None:
+    """Remove the OS service registration."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        result = uninstall_service(config, dry_run=dry_run, unit_dir=unit_dir)
+        emit(
+            ctx,
+            result,
+            lambda data: Console().print(json.dumps(data, indent=2, default=str)),
+        )
+
+
+@service_app.command("status")
+def service_status_cmd(ctx: typer.Context) -> None:
+    """Show OS service installation and runtime state."""
+    with error_boundary(ctx):
+        result = service_status()
+        emit(
+            ctx,
+            result,
+            lambda data: Console().print(json.dumps(data, indent=2, default=str)),
+        )
+
+
+# ---- Logs and metrics -----------------------------------------------------
+@app.command()
+def logs(
+    ctx: typer.Context,
+    lines: int = typer.Option(100, "--lines", "-n", min=1, max=10000),
+    follow: bool = typer.Option(False, "--follow", "-f", help="Follow new log lines."),
+    worker: str | None = typer.Option(None, "--worker", help="Filter to a worker id."),
+    level: str | None = typer.Option(
+        None, "--level", help="Minimum level (debug/info/warning/error)."
+    ),
+    request_id: str | None = typer.Option(None, "--request-id", help="Filter by request id."),
+) -> None:
+    """Read structured JSON logs from the configured rotating log files."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        if config.logging.file is None:
+            raise NotFoundError(
+                "No local log file is configured; use journalctl -u comex-worker or docker logs for stdout logging"
+            )
+        state = state_from(ctx)
+        if follow:
+            follow_logs(
+                config.logging.file,
+                worker=worker,
+                level=level,
+                request_id=request_id,
+                json_output=state.json_output,
+            )
+            return
+        records = collect_logs(
+            config.logging.file,
+            lines=lines,
+            worker=worker,
+            level=level,
+            request_id=request_id,
+        )
+        emit(
+            ctx,
+            {"lines": records},
+            lambda data: render_logs(data["lines"], json_output=False),
+        )
+
+
+@app.command()
+def metrics(ctx: typer.Context) -> None:
+    """Print Prometheus metrics, or JSON metrics with --json."""
+    with error_boundary(ctx):
+        config, status = _host_status(ctx)
+        snapshot = compute_metrics(config, registry_for(config), status["workers"])
+        if state_from(ctx).json_output:
+            emit(ctx, snapshot)
+        else:
+            typer.echo(render_prometheus(snapshot), nl=False)
+
+
+# ---- SQL ------------------------------------------------------------------
+def _bound_policy_ids(config: Any, resource_id: str) -> list[str]:
+    return sorted(
+        {
+            worker.policies[resource_id]
+            for worker in config.workers
+            if resource_id in worker.resources
+        }
+    )
+
+
+@sql_app.command("validate")
+def sql_validate(
+    ctx: typer.Context,
+    resource_id: str | None = typer.Option(
+        None, "--resource-id", help="Configured SQL resource id."
+    ),
+    policy_id: str | None = typer.Option(
+        None, "--policy-id", help="Policy id (defaults to bound policy)."
+    ),
+    template_id: str | None = typer.Option(
+        None, "--template-id", help="Validate a registered template."
+    ),
+    template_version: int | None = typer.Option(None, "--template-version", min=1),
+    sql: str | None = typer.Option(None, "--sql", help="Restricted read-only SQL text."),
+    sql_file: Path | None = typer.Option(
+        None, "--sql-file", help="Read restricted SQL from a file."
+    ),
+) -> None:
+    """Validate SQL against the parsed policy (read-only; never executes SQL)."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        if template_id is not None:
+            if sql is not None or sql_file is not None:
+                raise RequestValidationError(
+                    "--template-id cannot be combined with --sql/--sql-file"
+                )
+            templates = load_templates_for(config)
+            template = templates.resolve(template_id, template_version)
+            target_policy_id = policy_id or template.policy_id
+            policy = config.policy(target_policy_id)
+            if resource_id is not None and resource_id != template.resource_id:
+                raise SqlPolicyError("Template belongs to a different resource")
+            template.validate_sql(policy)
+            info = validate_sql_policy(template.masked_sql, policy)
+            data = {
+                "valid": True,
+                "mode": "template",
+                "resource_id": template.resource_id,
+                "policy_id": target_policy_id,
+                "template_id": template.id,
+                "template_version": template.version,
+                "checksum": template.checksum(),
+                "statement_types": list(info.statement_types),
+                "tables": list(info.tables),
+                "functions": list(info.functions),
+                "parameters": [param.name for param in template.parameters],
+            }
+        else:
+            if template_version is not None:
+                raise RequestValidationError("--template-version requires --template-id")
+            if not resource_id:
+                raise RequestValidationError("--resource-id is required with restricted SQL")
+            if sql is not None and sql_file is not None:
+                raise RequestValidationError("Use only one of --sql or --sql-file")
+            if sql_file is not None:
+                try:
+                    sql_text = sql_file.read_text(encoding="utf-8")
+                except OSError as exc:
+                    raise RequestValidationError("SQL file is not readable") from exc
+            elif sql is not None:
+                sql_text = sql
+            else:
+                if sys.stdin.isatty():
+                    raise RequestValidationError("Provide --sql, --sql-file or SQL on stdin")
+                sql_text = sys.stdin.read()
+            if policy_id is not None:
+                target_policy_id = policy_id
+                policy = config.policy(policy_id)
+                if policy.resource_id != resource_id:
+                    raise SqlPolicyError("Policy belongs to a different resource")
+            else:
+                policies = _bound_policy_ids(config, resource_id)
+                if not policies:
+                    raise ConfigError("No configured worker binds a policy for this resource")
+                if len(policies) > 1:
+                    raise ConfigError("Multiple policies are bound; specify --policy-id")
+                target_policy_id = policies[0]
+                policy = config.policy(target_policy_id)
+            if not policy.allow_restricted_sql:
+                raise SqlPolicyError(
+                    "Restricted SQL mode is disabled by this policy; use a registered query template"
+                )
+            info = validate_sql_policy(sql_text, policy)
+            data = {
+                "valid": True,
+                "mode": "restricted",
+                "resource_id": resource_id,
+                "policy_id": target_policy_id,
+                "statement_types": list(info.statement_types),
+                "tables": list(info.tables),
+                "functions": list(info.functions),
+            }
+
+        def render(payload: dict[str, Any]) -> None:
+            console = Console()
+            console.print(
+                f"[green]SQL valid[/green] mode={payload['mode']} policy={payload['policy_id']} "
+                f"resource={payload['resource_id']}"
+            )
+            console.print(f"tables={payload['tables']} functions={payload['functions']}")
+
+        emit(ctx, data, render)
+
+
+@sql_app.command("probe")
+def sql_probe(
+    ctx: typer.Context,
+    resource_id: str = typer.Option(..., "--resource-id", help="Configured SQL resource id."),
+) -> None:
+    """Run the fixed read-only SQL connectivity probe (SELECT CAST(1 AS int))."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        if resource_id not in config.resources:
+            raise NotFoundError("Unknown resource id")
+        if not any(resource_id in worker.resources for worker in config.workers):
+            raise RequestValidationError("Resource is not bound to any configured worker")
+        connector = create_connector(resource_id, config.resources[resource_id], SecretResolver())
+        try:
+            latency_ms = asyncio.run(connector.probe())
+        finally:
+            asyncio.run(connector.aclose())
+        data = {
+            "resource_id": resource_id,
+            "sql_ok": True,
+            "latency_ms": round(latency_ms, 3),
+            "probe": "read-only fixed SELECT CAST(1 AS int)",
+        }
+        emit(
+            ctx,
+            data,
+            lambda payload: Console().print(
+                f"SQL probe succeeded resource={payload['resource_id']} latency_ms={payload['latency_ms']}"
+            ),
+        )
+
+
+# ---- Task validation and benchmark ---------------------------------------
+@task_app.command("validate")
+def task_validate(
+    ctx: typer.Context,
+    task_type: str = typer.Option(..., "--task-type", help="Conductor task type."),
+    input_file: Path | None = typer.Option(
+        None, "--file", help="JSON request file; '-' reads stdin."
+    ),
+    input_json: str | None = typer.Option(None, "--input", help="Inline JSON request."),
+    worker_id: str | None = typer.Option(
+        None, "--worker-id", help="Validate against a specific worker."
+    ),
+) -> None:
+    """Validate a structured task request without executing it."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        templates = load_templates_for(config)
+        if input_file is not None and input_json is not None:
+            raise RequestValidationError("Use only one of --file or --input")
+        try:
+            if input_file is not None:
+                raw = (
+                    sys.stdin.read()
+                    if str(input_file) == "-"
+                    else input_file.read_text(encoding="utf-8")
+                )
+            elif input_json is not None:
+                raw = input_json
+            else:
+                if sys.stdin.isatty():
+                    raise RequestValidationError("Provide --input, --file or JSON on stdin")
+                raw = sys.stdin.read()
+            data = json.loads(raw)
+        except (OSError, json.JSONDecodeError) as exc:
+            raise RequestValidationError("Task request is not valid JSON or is unreadable") from exc
+        result = validate_task_input(config, templates, task_type, data, worker_id=worker_id)
+        emit(
+            ctx,
+            {"valid": True, **result},
+            lambda payload: Console().print(
+                f"[green]Task valid[/green] task_type={payload['task_type']} "
+                f"worker={payload['worker_id']} mode={payload.get('mode')}"
+            ),
+        )
+
+
+@app.command()
+def benchmark(
+    ctx: typer.Context,
+    profiles: list[str] | None = typer.Option(
+        None, "--profile", "-p", help=f"Profiles: {', '.join(ALL_PROFILES)}, all. Repeatable."
+    ),
+    rows: int | None = typer.Option(None, "--rows", min=1, help="Override row count."),
+    batch_rows: int = typer.Option(5000, "--batch-rows", min=1, max=50_000),
+    output: Path | None = typer.Option(None, "--output", help="Write JSON results to this path."),
+    work_dir: Path | None = typer.Option(
+        None, "--work-dir", help="Keep benchmark artifacts under this directory."
+    ),
+) -> None:
+    """Run local synthetic benchmarks (small query, concurrency, 100k/1m Parquet extraction)."""
+    with error_boundary(ctx):
+        selected: list[str] = []
+        for item in profiles or ["small-query", "concurrent-queries", "parquet-100k"]:
+            if item == "all":
+                selected.extend(ALL_PROFILES)
+            elif item in PROFILES:
+                selected.append(item)
+            else:
+                raise RequestValidationError(f"Unknown benchmark profile {item!r}")
+        result = run_benchmark(
+            list(dict.fromkeys(selected)),
+            rows_override=rows,
+            batch_rows=batch_rows,
+            work_dir=work_dir,
+        )
+        if output is not None:
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(json.dumps(result, indent=2, default=str) + "\n", encoding="utf-8")
+
+        def render(data: dict[str, Any]) -> None:
+            table = Table(title="ComEx-Worker local benchmarks (synthetic connector)")
+            for column in (
+                "Profile",
+                "Rows",
+                "Wall ms",
+                "Rows/sec",
+                "Peak RSS MB",
+                "RSS delta MB",
+                "Format",
+            ):
+                table.add_column(column)
+            for item in data["profiles"]:
+                table.add_row(
+                    item["profile"],
+                    str(item.get("rows_processed", 0)),
+                    f"{item['wall_ms']:.1f}",
+                    f"{item.get('rows_per_second', 0):,.0f}",
+                    f"{item['peak_rss_mb']:.1f}",
+                    f"{item['rss_delta_mb']:.1f}",
+                    f"{item['format']}/{item.get('compression') or 'none'}",
+                )
+            Console().print(table)
+            Console().print(
+                f"python={data['python']} cpu_count={data['cpu_count']} total_memory_mb={data['total_memory_mb']}"
+            )
+
+        emit(ctx, result, render)
+
+
+def main() -> None:
+    app(prog_name="comex-worker")
+
+
+if __name__ == "__main__":
+    main()

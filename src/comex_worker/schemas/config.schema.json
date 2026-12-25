@@ -1,0 +1,1338 @@
+{
+  "$defs": {
+    "ConductorConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "backoff_initial_seconds": {
+          "default": 1.0,
+          "maximum": 60,
+          "minimum": 0.05,
+          "title": "Backoff Initial Seconds",
+          "type": "number"
+        },
+        "backoff_max_seconds": {
+          "default": 30.0,
+          "maximum": 600,
+          "minimum": 0.1,
+          "title": "Backoff Max Seconds",
+          "type": "number"
+        },
+        "base_url": {
+          "title": "Base Url",
+          "type": "string"
+        },
+        "ca_bundle": {
+          "anyOf": [
+            {
+              "format": "path",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ca Bundle"
+        },
+        "circuit_failure_threshold": {
+          "default": 5,
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Circuit Failure Threshold",
+          "type": "integer"
+        },
+        "circuit_reset_seconds": {
+          "default": 15.0,
+          "maximum": 600,
+          "minimum": 0.1,
+          "title": "Circuit Reset Seconds",
+          "type": "number"
+        },
+        "client_cert": {
+          "anyOf": [
+            {
+              "format": "path",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Client Cert"
+        },
+        "client_key": {
+          "anyOf": [
+            {
+              "format": "path",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Client Key"
+        },
+        "connect_timeout_seconds": {
+          "default": 10.0,
+          "maximum": 300,
+          "minimum": 0.5,
+          "title": "Connect Timeout Seconds",
+          "type": "number"
+        },
+        "domain": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Domain"
+        },
+        "expected_auth_realm": {
+          "default": "ComEx worker",
+          "title": "Expected Auth Realm",
+          "type": "string"
+        },
+        "http2": {
+          "const": false,
+          "default": false,
+          "title": "Http2",
+          "type": "boolean"
+        },
+        "password_ref": {
+          "default": "env:COMEX_WORKER_PASSWORD",
+          "title": "Password Ref",
+          "type": "string"
+        },
+        "poll_timeout_ms": {
+          "default": 1000,
+          "maximum": 5000,
+          "minimum": 0,
+          "title": "Poll Timeout Ms",
+          "type": "integer"
+        },
+        "proxy": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Proxy"
+        },
+        "read_timeout_seconds": {
+          "default": 30.0,
+          "maximum": 900,
+          "minimum": 1,
+          "title": "Read Timeout Seconds",
+          "type": "number"
+        },
+        "trust_env": {
+          "default": true,
+          "title": "Trust Env",
+          "type": "boolean"
+        },
+        "update_retries": {
+          "default": 3,
+          "maximum": 10,
+          "minimum": 0,
+          "title": "Update Retries",
+          "type": "integer"
+        },
+        "username": {
+          "title": "Username",
+          "type": "string"
+        },
+        "verify": {
+          "const": true,
+          "default": true,
+          "title": "Verify",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "base_url",
+        "username"
+      ],
+      "title": "ConductorConfig",
+      "type": "object"
+    },
+    "HostConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "environment": {
+          "default": "production",
+          "enum": [
+            "production",
+            "staging",
+            "development"
+          ],
+          "title": "Environment",
+          "type": "string"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Id"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "queries_dir": {
+          "anyOf": [
+            {
+              "format": "path",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Queries Dir"
+        },
+        "service_account": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Service Account"
+        },
+        "service_group": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Service Group"
+        },
+        "state_dir": {
+          "format": "path",
+          "title": "State Dir",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state_dir"
+      ],
+      "title": "HostConfig",
+      "type": "object"
+    },
+    "LimitsConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "cleanup_interval_seconds": {
+          "default": 300.0,
+          "maximum": 86400,
+          "minimum": 10,
+          "title": "Cleanup Interval Seconds",
+          "type": "number"
+        },
+        "execution_retention_days": {
+          "default": 30,
+          "maximum": 3650,
+          "minimum": 1,
+          "title": "Execution Retention Days",
+          "type": "integer"
+        },
+        "idempotency_stale_seconds": {
+          "default": 1800.0,
+          "maximum": 86400,
+          "minimum": 30,
+          "title": "Idempotency Stale Seconds",
+          "type": "number"
+        },
+        "max_artifact_bytes": {
+          "default": 5368709120,
+          "maximum": 1099511627776,
+          "minimum": 1024,
+          "title": "Max Artifact Bytes",
+          "type": "integer"
+        },
+        "max_batch_rows": {
+          "default": 5000,
+          "maximum": 500000,
+          "minimum": 1,
+          "title": "Max Batch Rows",
+          "type": "integer"
+        },
+        "max_task_seconds": {
+          "default": 900,
+          "maximum": 86400,
+          "minimum": 1,
+          "title": "Max Task Seconds",
+          "type": "integer"
+        },
+        "max_temp_bytes": {
+          "default": 5368709120,
+          "maximum": 1099511627776,
+          "minimum": 1024,
+          "title": "Max Temp Bytes",
+          "type": "integer"
+        },
+        "min_free_disk_bytes": {
+          "default": 134217728,
+          "maximum": 1099511627776,
+          "minimum": 0,
+          "title": "Min Free Disk Bytes",
+          "type": "integer"
+        }
+      },
+      "title": "LimitsConfig",
+      "type": "object"
+    },
+    "LoggingConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "backup_count": {
+          "default": 5,
+          "maximum": 100,
+          "minimum": 0,
+          "title": "Backup Count",
+          "type": "integer"
+        },
+        "event_log": {
+          "default": false,
+          "title": "Event Log",
+          "type": "boolean"
+        },
+        "file": {
+          "anyOf": [
+            {
+              "format": "path",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "File"
+        },
+        "level": {
+          "default": "INFO",
+          "enum": [
+            "DEBUG",
+            "INFO",
+            "WARNING",
+            "ERROR"
+          ],
+          "title": "Level",
+          "type": "string"
+        },
+        "rotation_mb": {
+          "default": 10,
+          "maximum": 4096,
+          "minimum": 1,
+          "title": "Rotation Mb",
+          "type": "integer"
+        }
+      },
+      "title": "LoggingConfig",
+      "type": "object"
+    },
+    "ParameterSpec": {
+      "additionalProperties": false,
+      "description": "Typed, bounded query or procedure parameter.",
+      "properties": {
+        "default": {
+          "anyOf": [
+            {},
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default"
+        },
+        "enum": {
+          "anyOf": [
+            {
+              "items": {},
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Enum"
+        },
+        "max_length": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Length"
+        },
+        "maximum": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Maximum"
+        },
+        "min_length": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min Length"
+        },
+        "minimum": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Minimum"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "pattern": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pattern"
+        },
+        "required": {
+          "default": true,
+          "title": "Required",
+          "type": "boolean"
+        },
+        "type": {
+          "enum": [
+            "string",
+            "integer",
+            "number",
+            "boolean",
+            "date",
+            "datetime",
+            "uuid"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "type"
+      ],
+      "title": "ParameterSpec",
+      "type": "object"
+    },
+    "PoolConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "acquire_timeout_seconds": {
+          "default": 15.0,
+          "maximum": 300,
+          "minimum": 0.1,
+          "title": "Acquire Timeout Seconds",
+          "type": "number"
+        },
+        "max_connections": {
+          "default": 4,
+          "maximum": 64,
+          "minimum": 1,
+          "title": "Max Connections",
+          "type": "integer"
+        }
+      },
+      "title": "PoolConfig",
+      "type": "object"
+    },
+    "ProcedurePolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "parameters": {
+          "items": {
+            "$ref": "#/$defs/ParameterSpec"
+          },
+          "title": "Parameters",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "ProcedurePolicy",
+      "type": "object"
+    },
+    "ResourceConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "authentication": {
+          "default": "integrated",
+          "enum": [
+            "integrated",
+            "sql"
+          ],
+          "title": "Authentication",
+          "type": "string"
+        },
+        "connect_timeout_seconds": {
+          "default": 10,
+          "maximum": 120,
+          "minimum": 1,
+          "title": "Connect Timeout Seconds",
+          "type": "integer"
+        },
+        "database": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Database"
+        },
+        "driver": {
+          "default": "ODBC Driver 18 for SQL Server",
+          "title": "Driver",
+          "type": "string"
+        },
+        "encrypt": {
+          "const": true,
+          "default": true,
+          "title": "Encrypt",
+          "type": "boolean"
+        },
+        "password_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Password Ref"
+        },
+        "pool": {
+          "$ref": "#/$defs/PoolConfig"
+        },
+        "port": {
+          "default": 1433,
+          "maximum": 65535,
+          "minimum": 1,
+          "title": "Port",
+          "type": "integer"
+        },
+        "query_timeout_seconds": {
+          "default": 60,
+          "maximum": 3600,
+          "minimum": 1,
+          "title": "Query Timeout Seconds",
+          "type": "integer"
+        },
+        "server": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Server"
+        },
+        "synthetic": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SyntheticConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "trust_server_certificate": {
+          "const": false,
+          "default": false,
+          "title": "Trust Server Certificate",
+          "type": "boolean"
+        },
+        "type": {
+          "default": "mssql",
+          "enum": [
+            "mssql",
+            "synthetic"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "username": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Username"
+        }
+      },
+      "title": "ResourceConfig",
+      "type": "object"
+    },
+    "SQLPolicyConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "allow_procedures": {
+          "default": false,
+          "title": "Allow Procedures",
+          "type": "boolean"
+        },
+        "allow_restricted_sql": {
+          "default": false,
+          "title": "Allow Restricted Sql",
+          "type": "boolean"
+        },
+        "allowed_functions": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowed Functions",
+          "type": "array"
+        },
+        "allowed_procedures": {
+          "items": {
+            "$ref": "#/$defs/ProcedurePolicy"
+          },
+          "title": "Allowed Procedures",
+          "type": "array"
+        },
+        "allowed_schemas": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Allowed Schemas",
+          "type": "array"
+        },
+        "allowed_tables": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowed Tables",
+          "type": "array"
+        },
+        "allowed_templates": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowed Templates",
+          "type": "array"
+        },
+        "allowed_views": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowed Views",
+          "type": "array"
+        },
+        "inline_max_bytes": {
+          "default": 1048576,
+          "maximum": 1073741824,
+          "minimum": 1024,
+          "title": "Inline Max Bytes",
+          "type": "integer"
+        },
+        "inline_max_rows": {
+          "default": 1000,
+          "maximum": 1000000,
+          "minimum": 1,
+          "title": "Inline Max Rows",
+          "type": "integer"
+        },
+        "max_batch_rows": {
+          "default": 5000,
+          "maximum": 500000,
+          "minimum": 1,
+          "title": "Max Batch Rows",
+          "type": "integer"
+        },
+        "max_bytes": {
+          "default": 268435456,
+          "maximum": 1099511627776,
+          "minimum": 1024,
+          "title": "Max Bytes",
+          "type": "integer"
+        },
+        "max_rows": {
+          "default": 100000,
+          "maximum": 100000000,
+          "minimum": 1,
+          "title": "Max Rows",
+          "type": "integer"
+        },
+        "resource_id": {
+          "title": "Resource Id",
+          "type": "string"
+        },
+        "timeout_seconds": {
+          "default": 60,
+          "maximum": 3600,
+          "minimum": 1,
+          "title": "Timeout Seconds",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "resource_id",
+        "allowed_schemas"
+      ],
+      "title": "SQLPolicyConfig",
+      "type": "object"
+    },
+    "StorageConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "destinations": {
+          "items": {
+            "$ref": "#/$defs/StorageDestinationConfig"
+          },
+          "title": "Destinations",
+          "type": "array"
+        }
+      },
+      "title": "StorageConfig",
+      "type": "object"
+    },
+    "StorageDestinationConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "access_key_ref": {
+          "default": "env:AWS_ACCESS_KEY_ID",
+          "title": "Access Key Ref",
+          "type": "string"
+        },
+        "addressing_style": {
+          "default": "auto",
+          "enum": [
+            "auto",
+            "path",
+            "virtual"
+          ],
+          "title": "Addressing Style",
+          "type": "string"
+        },
+        "allow_egress": {
+          "default": false,
+          "title": "Allow Egress",
+          "type": "boolean"
+        },
+        "allowed_formats": {
+          "items": {
+            "enum": [
+              "jsonl",
+              "csv",
+              "parquet",
+              "json"
+            ],
+            "type": "string"
+          },
+          "title": "Allowed Formats",
+          "type": "array"
+        },
+        "allowed_resources": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Allowed Resources",
+          "type": "array"
+        },
+        "bucket": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Bucket"
+        },
+        "default_ttl_seconds": {
+          "default": 86400,
+          "maximum": 31536000,
+          "minimum": 60,
+          "title": "Default Ttl Seconds",
+          "type": "integer"
+        },
+        "endpoint_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Endpoint Url"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "max_object_bytes": {
+          "anyOf": [
+            {
+              "maximum": 1099511627776,
+              "minimum": 1024,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Object Bytes"
+        },
+        "max_ttl_seconds": {
+          "default": 604800,
+          "maximum": 31536000,
+          "minimum": 60,
+          "title": "Max Ttl Seconds",
+          "type": "integer"
+        },
+        "prefix": {
+          "default": "",
+          "title": "Prefix",
+          "type": "string"
+        },
+        "region": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Region"
+        },
+        "root": {
+          "anyOf": [
+            {
+              "format": "path",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Root"
+        },
+        "secret_key_ref": {
+          "default": "env:AWS_SECRET_ACCESS_KEY",
+          "title": "Secret Key Ref",
+          "type": "string"
+        },
+        "session_token_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Session Token Ref"
+        },
+        "type": {
+          "enum": [
+            "local",
+            "s3"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "allowed_resources"
+      ],
+      "title": "StorageDestinationConfig",
+      "type": "object"
+    },
+    "SupervisorConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "control_enabled": {
+          "default": true,
+          "title": "Control Enabled",
+          "type": "boolean"
+        },
+        "control_host": {
+          "const": "127.0.0.1",
+          "default": "127.0.0.1",
+          "title": "Control Host",
+          "type": "string"
+        },
+        "control_port": {
+          "default": 8765,
+          "maximum": 65535,
+          "minimum": 1024,
+          "title": "Control Port",
+          "type": "integer"
+        },
+        "heartbeat_interval_seconds": {
+          "default": 5.0,
+          "maximum": 60,
+          "minimum": 0.5,
+          "title": "Heartbeat Interval Seconds",
+          "type": "number"
+        },
+        "heartbeat_stale_seconds": {
+          "default": 20.0,
+          "maximum": 600,
+          "minimum": 2,
+          "title": "Heartbeat Stale Seconds",
+          "type": "number"
+        },
+        "max_concurrent_tasks": {
+          "default": 32,
+          "maximum": 512,
+          "minimum": 1,
+          "title": "Max Concurrent Tasks",
+          "type": "integer"
+        },
+        "max_sql_connections": {
+          "default": 32,
+          "maximum": 256,
+          "minimum": 1,
+          "title": "Max Sql Connections",
+          "type": "integer"
+        },
+        "max_workers": {
+          "default": 8,
+          "maximum": 64,
+          "minimum": 1,
+          "title": "Max Workers",
+          "type": "integer"
+        },
+        "memory_max_mb": {
+          "anyOf": [
+            {
+              "maximum": 1048576,
+              "minimum": 64,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Memory Max Mb"
+        },
+        "restart_initial_seconds": {
+          "default": 1.0,
+          "maximum": 60,
+          "minimum": 0.05,
+          "title": "Restart Initial Seconds",
+          "type": "number"
+        },
+        "restart_max_seconds": {
+          "default": 60.0,
+          "maximum": 3600,
+          "minimum": 0.1,
+          "title": "Restart Max Seconds",
+          "type": "number"
+        },
+        "shutdown_timeout_seconds": {
+          "default": 30.0,
+          "maximum": 1800,
+          "minimum": 0.1,
+          "title": "Shutdown Timeout Seconds",
+          "type": "number"
+        },
+        "stable_seconds": {
+          "default": 60.0,
+          "maximum": 86400,
+          "minimum": 1,
+          "title": "Stable Seconds",
+          "type": "number"
+        }
+      },
+      "title": "SupervisorConfig",
+      "type": "object"
+    },
+    "SyntheticColumn": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "precision": {
+          "anyOf": [
+            {
+              "maximum": 38,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Precision"
+        },
+        "scale": {
+          "anyOf": [
+            {
+              "maximum": 38,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Scale"
+        },
+        "type": {
+          "enum": [
+            "string",
+            "int32",
+            "int64",
+            "float64",
+            "bool",
+            "decimal",
+            "binary",
+            "date",
+            "time",
+            "timestamp"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "type"
+      ],
+      "title": "SyntheticColumn",
+      "type": "object"
+    },
+    "SyntheticConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "columns": {
+          "items": {
+            "$ref": "#/$defs/SyntheticColumn"
+          },
+          "minItems": 1,
+          "title": "Columns",
+          "type": "array"
+        },
+        "rows": {
+          "default": 1000,
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Rows",
+          "type": "integer"
+        },
+        "start_id": {
+          "default": 1,
+          "maximum": 2147483647,
+          "minimum": -2147483648,
+          "title": "Start Id",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "columns"
+      ],
+      "title": "SyntheticConfig",
+      "type": "object"
+    },
+    "TracingConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "endpoint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Endpoint"
+        },
+        "sample_ratio": {
+          "default": 0.1,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Sample Ratio",
+          "type": "number"
+        },
+        "service_name": {
+          "default": "comex-worker",
+          "title": "Service Name",
+          "type": "string"
+        }
+      },
+      "title": "TracingConfig",
+      "type": "object"
+    },
+    "WorkerConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "concurrency": {
+          "default": 1,
+          "maximum": 64,
+          "minimum": 1,
+          "title": "Concurrency",
+          "type": "integer"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "max_poll_interval_ms": {
+          "default": 10000,
+          "maximum": 300000,
+          "minimum": 100,
+          "title": "Max Poll Interval Ms",
+          "type": "integer"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "policies": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "minProperties": 1,
+          "title": "Policies",
+          "type": "object"
+        },
+        "poll_interval_ms": {
+          "default": 1000,
+          "maximum": 60000,
+          "minimum": 100,
+          "title": "Poll Interval Ms",
+          "type": "integer"
+        },
+        "resources": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Resources",
+          "type": "array"
+        },
+        "task_domain": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Task Domain"
+        },
+        "task_types": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Task Types",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "task_types",
+        "resources",
+        "policies"
+      ],
+      "title": "WorkerConfig",
+      "type": "object"
+    }
+  },
+  "$id": "https://github.com/ComEx-dev/ComEx-Worker/schemas/config.schema.json",
+  "additionalProperties": false,
+  "properties": {
+    "conductor": {
+      "$ref": "#/$defs/ConductorConfig"
+    },
+    "host": {
+      "$ref": "#/$defs/HostConfig"
+    },
+    "limits": {
+      "$ref": "#/$defs/LimitsConfig"
+    },
+    "logging": {
+      "$ref": "#/$defs/LoggingConfig"
+    },
+    "resources": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ResourceConfig"
+      },
+      "title": "Resources",
+      "type": "object"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "source_path": {
+      "anyOf": [
+        {
+          "format": "path",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Source Path"
+    },
+    "sql_policies": {
+      "additionalProperties": {
+        "$ref": "#/$defs/SQLPolicyConfig"
+      },
+      "title": "Sql Policies",
+      "type": "object"
+    },
+    "storage": {
+      "$ref": "#/$defs/StorageConfig"
+    },
+    "supervisor": {
+      "$ref": "#/$defs/SupervisorConfig"
+    },
+    "tracing": {
+      "$ref": "#/$defs/TracingConfig"
+    },
+    "workers": {
+      "items": {
+        "$ref": "#/$defs/WorkerConfig"
+      },
+      "minItems": 1,
+      "title": "Workers",
+      "type": "array"
+    }
+  },
+  "required": [
+    "host",
+    "conductor",
+    "resources",
+    "sql_policies",
+    "workers"
+  ],
+  "title": "AppConfig",
+  "type": "object"
+}

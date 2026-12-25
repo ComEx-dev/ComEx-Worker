@@ -1,0 +1,122 @@
+from __future__ import annotations
+
+import asyncio
+import os
+import socket
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from comex_worker.core.scaffold import dev_config, dev_template
+
+PASSWORD = "test-worker-password"
+
+
+def free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def write_project(
+    root: Path,
+    *,
+    rows: int = 20,
+    conductor_url: str = "http://127.0.0.1:8080/api",
+    control_port: int | None = None,
+    mutate: Callable[[dict[str, Any]], None] | None = None,
+) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    raw = dev_config(root)
+    raw["conductor"].update(
+        {
+            "base_url": conductor_url,
+            "poll_timeout_ms": 100,
+            "read_timeout_seconds": 10.0,
+            "update_retries": 0,
+            "backoff_initial_seconds": 0.05,
+            "backoff_max_seconds": 0.2,
+            "circuit_failure_threshold": 50,
+        }
+    )
+    raw["supervisor"].update(
+        {
+            "heartbeat_interval_seconds": 0.5,
+            "heartbeat_stale_seconds": 2.0,
+            "shutdown_timeout_seconds": 8.0,
+            "restart_initial_seconds": 0.1,
+            "restart_max_seconds": 0.5,
+            "stable_seconds": 30.0,
+        }
+    )
+    if control_port is not None:
+        raw["supervisor"]["control_port"] = control_port
+    raw["resources"]["demo-sales"]["synthetic"]["rows"] = rows
+    raw["sql_policies"]["demo-read"]["inline_max_rows"] = 1000
+    raw["sql_policies"]["demo-read"]["inline_max_bytes"] = 8 * 1024**2
+    raw["workers"][0]["poll_interval_ms"] = 100
+    raw["workers"][0]["max_poll_interval_ms"] = 500
+    if mutate is not None:
+        mutate(raw)
+    config_path = root / "comex-worker.yaml"
+    config_path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+    queries_dir = Path(raw["host"]["queries_dir"])
+    queries_dir.mkdir(parents=True, exist_ok=True)
+    template_path = queries_dir / "demo_sales_extract.yaml"
+    template_path.write_text(yaml.safe_dump(dev_template(), sort_keys=False), encoding="utf-8")
+    return config_path
+
+
+def set_worker_password(monkeypatch: Any) -> None:
+    monkeypatch.setenv("COMEX_WORKER_PASSWORD", PASSWORD)
+    monkeypatch.delenv("HTTP_PROXY", raising=False)
+    monkeypatch.delenv("HTTPS_PROXY", raising=False)
+    monkeypatch.delenv("ALL_PROXY", raising=False)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+
+
+async def wait_until(
+    predicate: Callable[[], bool],
+    *,
+    timeout: float = 8.0,
+    interval: float = 0.05,
+    message: str = "condition not reached",
+) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        await asyncio.sleep(interval)
+    raise AssertionError(message)
+
+
+def wait_worker_ready(config: Any, worker_id: str = "dev-worker-1") -> bool:
+    from comex_worker.registry.store import Registry
+
+    registry = Registry(config.host.state_dir / "registry.sqlite3")
+    row = registry.get_worker(worker_id)
+    return bool(
+        row
+        and row.get("process_alive")
+        and row.get("conductor_connected")
+        and row.get("service_status") in {"IDLE", "BUSY"}
+    )
+
+
+def wait_worker_status(config: Any, statuses: set[str], worker_id: str = "dev-worker-1") -> bool:
+    from comex_worker.registry.store import Registry
+
+    registry = Registry(config.host.state_dir / "registry.sqlite3")
+    row = registry.get_worker(worker_id)
+    return bool(row and row.get("service_status") in statuses)
+
+
+def env_for_cli() -> dict[str, str]:
+    env = dict(os.environ)
+    env["COMEX_WORKER_PASSWORD"] = PASSWORD
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE"):
+        env.pop(key, None)
+    return env

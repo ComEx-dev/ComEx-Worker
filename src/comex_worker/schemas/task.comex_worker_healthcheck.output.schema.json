@@ -1,0 +1,60 @@
+{
+  "$id": "https://github.com/ComEx-dev/ComEx-Worker/schemas/task/comex.worker.healthcheck.output.schema.json",
+  "properties": {
+    "concurrency": {
+      "title": "Concurrency",
+      "type": "integer"
+    },
+    "conductor_connected": {
+      "title": "Conductor Connected",
+      "type": "boolean"
+    },
+    "host_id": {
+      "title": "Host Id",
+      "type": "string"
+    },
+    "request_id": {
+      "title": "Request Id",
+      "type": "string"
+    },
+    "resources": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Resources",
+      "type": "array"
+    },
+    "status": {
+      "title": "Status",
+      "type": "string"
+    },
+    "task_types": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Task Types",
+      "type": "array"
+    },
+    "version": {
+      "title": "Version",
+      "type": "string"
+    },
+    "worker_id": {
+      "title": "Worker Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "request_id",
+    "worker_id",
+    "host_id",
+    "version",
+    "status",
+    "task_types",
+    "concurrency",
+    "resources",
+    "conductor_connected"
+  ],
+  "title": "comex.worker.healthcheck output",
+  "type": "object"
+}

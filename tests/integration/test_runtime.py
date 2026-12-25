@@ -1,0 +1,510 @@
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+from comex_worker.connectors.base import PoolStats, QueryBatch, QueryTimings, SqlConnector
+from comex_worker.core.config import load_config
+from comex_worker.core.constants import (
+    TASK_DATA_EXPORT,
+    TASK_DATA_TRANSFORM,
+    TASK_SQL_EXTRACT,
+    TASK_SQL_QUERY,
+    TASK_WORKER_HEALTHCHECK,
+)
+from comex_worker.core.errors import DatabaseConnectionError
+from comex_worker.processing.artifacts import iter_artifact_batches
+from comex_worker.processing.models import ArtifactManifest, ColumnMeta
+from comex_worker.registry.store import Registry
+from comex_worker.runtime.worker import WorkerRuntime
+from comex_worker.security.secrets import SecretResolver
+from comex_worker.security.templates import load_templates
+from comex_worker.storage.manager import StorageManager
+from comex_worker.tasks.executor import TaskExecutor
+from tests.fakes import FakeConductor
+from tests.helpers import wait_until, write_project
+
+
+def _setup(
+    tmp_path: Path,
+    fake: FakeConductor,
+    *,
+    rows: int = 30,
+    mutate: Any = None,
+) -> tuple[Any, Registry, dict[str, Any]]:
+    path = write_project(tmp_path, rows=rows, conductor_url=fake.base_url, mutate=mutate)
+    config = load_config(path)
+    registry = Registry(config.host.state_dir / "registry.sqlite3")
+    templates = load_templates(config.host.queries_dir or tmp_path / "queries", config.sql_policies)
+    return config, registry, {"templates": templates, "config_path": path}
+
+
+def _executor(
+    config: Any, registry: Registry, templates: Any, connector: SqlConnector
+) -> TaskExecutor:
+    return TaskExecutor(
+        config,
+        config.workers[0],
+        config.host.id or "test-host",
+        registry,
+        templates,
+        StorageManager(config, SecretResolver()),
+        secrets=SecretResolver(),
+        connectors={"demo-sales": connector},
+    )
+
+
+async def _wait_result(fake: FakeConductor, task_id: str, timeout: float = 10.0) -> dict[str, Any]:
+    return await asyncio.wait_for(
+        asyncio.to_thread(fake.wait_for_result, task_id, timeout), timeout + 3
+    )
+
+
+async def _start_runtime(
+    config: Any, registry: Registry, *, executor: TaskExecutor | None = None
+) -> tuple[WorkerRuntime, asyncio.Task[None]]:
+    runtime = WorkerRuntime(
+        config,
+        "dev-worker-1",
+        config.host.id or "test-host",
+        registry=registry,
+        executor=executor,
+    )
+    task = asyncio.create_task(runtime.run())
+    await wait_until(
+        lambda: (
+            runtime._loop_ready
+            and (registry.get_worker("dev-worker-1") or {}).get("process_alive") == 1
+        ),
+        timeout=5,
+    )
+    return runtime, task
+
+
+async def _stop_runtime(runtime: WorkerRuntime, task: asyncio.Task[None]) -> None:
+    runtime.request_drain()
+    await asyncio.wait_for(task, timeout=12)
+
+
+def _query_payload(request_id: str, idem: str, **extra: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "request_id": request_id,
+        "idempotency_key": idem,
+        "resource_id": "demo-sales",
+        "template_id": "demo_sales_extract",
+        "parameters": {},
+    }
+    payload.update(extra)
+    return payload
+
+
+async def test_query_and_extract_complete_with_timings(
+    tmp_path: Path, fake_conductor: FakeConductor
+) -> None:
+    config, registry, _parts = _setup(tmp_path, fake_conductor)
+    runtime, task = await _start_runtime(config, registry)
+    try:
+        query_task = fake_conductor.enqueue(TASK_SQL_QUERY, _query_payload("req-q", "idem-q"))
+        query_result = await _wait_result(fake_conductor, query_task["taskId"])
+        assert query_result["status"] == "COMPLETED"
+        output = query_result["outputData"]
+        assert output["row_count"] == 30
+        assert len(output["rows"]) == 30
+        assert output["columns"][0]["name"] == "sale_id"
+        assert output["mode"] == "template"
+        assert output["template_id"] == "demo_sales_extract"
+
+        extract_task = fake_conductor.enqueue(
+            TASK_SQL_EXTRACT,
+            _query_payload(
+                "req-e",
+                "idem-e",
+                output_format="parquet",
+                compression="zstd",
+                destination_id="local-artifacts",
+                expires_in_seconds=3600,
+            ),
+        )
+        extract_result = await _wait_result(fake_conductor, extract_task["taskId"])
+        assert extract_result["status"] == "COMPLETED"
+        manifest = ArtifactManifest.model_validate(extract_result["outputData"])
+        assert manifest.row_count == 30
+        assert manifest.format == "parquet"
+        record = registry.get_artifact(manifest.artifact_id)
+        assert record is not None
+        path = config.storage.destinations[0].root / record["object_key"]
+        assert path.is_file()
+        rows = [row for batch in iter_artifact_batches(path, manifest) for row in batch]
+        assert len(rows) == 30
+
+        executions = registry.recent_executions(worker_id="dev-worker-1")
+        assert len(executions) == 2
+        for execution in executions:
+            assert execution["status"] == "completed"
+            timings = execution["timings"]
+            for key in ("validation_ms", "query_ms", "fetch_ms", "e2e_ms", "report_ms", "total_ms"):
+                assert key in timings
+            assert execution["rows"] == 30
+        assert registry.get_worker("dev-worker-1")["process_alive"] == 1
+    finally:
+        await _stop_runtime(runtime, task)
+    assert registry.get_worker("dev-worker-1")["service_status"] == "STOPPED"
+    assert registry.get_worker("dev-worker-1")["process_alive"] == 0
+
+
+async def test_extract_transform_export_chain(
+    tmp_path: Path, fake_conductor: FakeConductor
+) -> None:
+    config, registry, _parts = _setup(tmp_path, fake_conductor, rows=40)
+    runtime, task = await _start_runtime(config, registry)
+    try:
+        extract_task = fake_conductor.enqueue(
+            TASK_SQL_EXTRACT,
+            _query_payload(
+                "req-e2",
+                "idem-e2",
+                output_format="parquet",
+                compression="zstd",
+                destination_id="local-artifacts",
+            ),
+        )
+        extract_result = await _wait_result(fake_conductor, extract_task["taskId"])
+        assert extract_result["status"] == "COMPLETED"
+        artifact_id = extract_result["outputData"]["artifact_id"]
+
+        transform_task = fake_conductor.enqueue(
+            TASK_DATA_TRANSFORM,
+            {
+                "request_id": "req-t",
+                "idempotency_key": "idem-t",
+                "artifact_id": artifact_id,
+                "operations": [
+                    {
+                        "op": "filter",
+                        "conditions": [{"column": "sale_id", "operator": "lte", "value": 7}],
+                    },
+                    {"op": "select", "columns": ["sale_id", "amount"]},
+                    {"op": "rename", "columns": {"sale_id": "id"}},
+                    {"op": "limit", "count": 5},
+                ],
+                "output_format": "csv",
+                "compression": "gzip",
+                "expires_in_seconds": 3600,
+            },
+        )
+        transform_result = await _wait_result(fake_conductor, transform_task["taskId"])
+        assert transform_result["status"] == "COMPLETED", transform_result
+        transformed = transform_result["outputData"]
+        assert transformed["row_count"] == 5
+        assert transformed["format"] == "csv"
+        assert transformed["compression"] == "gzip"
+        assert [column["name"] for column in transformed["schema"]["columns"]] == ["id", "amount"]
+        assert transformed["source_artifacts"] == [artifact_id]
+
+        export_task = fake_conductor.enqueue(
+            TASK_DATA_EXPORT,
+            {
+                "request_id": "req-x",
+                "idempotency_key": "idem-x",
+                "artifact_id": transformed["artifact_id"],
+                "destination_id": "local-artifacts",
+                "output_format": "parquet",
+                "compression": "zstd",
+            },
+        )
+        export_result = await _wait_result(fake_conductor, export_task["taskId"])
+        assert export_result["status"] == "COMPLETED", export_result
+        exported = ArtifactManifest.model_validate(export_result["outputData"])
+        assert exported.row_count == 5
+        assert exported.format == "parquet"
+        assert exported.operation == "export"
+        record = registry.get_artifact(exported.artifact_id)
+        assert record is not None
+        rows = [
+            row
+            for batch in iter_artifact_batches(
+                config.storage.destinations[0].root / record["object_key"], exported
+            )
+            for row in batch
+        ]
+        assert rows[0][0] == 1 and rows[-1][0] == 5
+        assert all(isinstance(row[1], type(rows[0][1])) for row in rows)
+    finally:
+        await _stop_runtime(runtime, task)
+
+
+async def test_duplicate_delivery_returns_cached_result_without_reexecution(
+    tmp_path: Path, fake_conductor: FakeConductor
+) -> None:
+    config, registry, _parts = _setup(tmp_path, fake_conductor)
+    runtime, task = await _start_runtime(config, registry)
+    try:
+        first_task = fake_conductor.enqueue(TASK_SQL_QUERY, _query_payload("req-dup", "idem-dup"))
+        first_result = await _wait_result(fake_conductor, first_task["taskId"])
+        assert first_result["status"] == "COMPLETED"
+        duplicate = fake_conductor.enqueue(
+            TASK_SQL_QUERY,
+            _query_payload("req-dup", "idem-dup"),
+            task_id=first_task["taskId"],
+            workflow_id=first_task["workflowInstanceId"],
+            correlation_id=first_task["correlationId"],
+        )
+        await wait_until(
+            lambda: len(fake_conductor.results.get(first_task["taskId"], [])) >= 2,
+            timeout=5,
+            message="duplicate update not delivered",
+        )
+        results = fake_conductor.results[first_task["taskId"]]
+        assert results[0]["outputData"] == results[1]["outputData"]
+        assert results[1]["status"] == "COMPLETED"
+        executions = registry.recent_executions(worker_id="dev-worker-1")
+        assert len(executions) == 1
+        assert dup_id(duplicate) == first_task["taskId"]
+    finally:
+        await _stop_runtime(runtime, task)
+
+
+def dup_id(task: dict[str, Any]) -> str:
+    return str(task["taskId"])
+
+
+async def test_idempotency_conflict_is_terminal_and_does_not_execute_again(
+    tmp_path: Path, fake_conductor: FakeConductor
+) -> None:
+    config, registry, _parts = _setup(tmp_path, fake_conductor)
+    runtime, task = await _start_runtime(config, registry)
+    try:
+        first = fake_conductor.enqueue(TASK_SQL_QUERY, _query_payload("req-a", "idem-same"))
+        assert (await _wait_result(fake_conductor, first["taskId"]))["status"] == "COMPLETED"
+        conflicting = fake_conductor.enqueue(
+            TASK_SQL_QUERY,
+            _query_payload("req-b", "idem-same", parameters={"territory": "different"}),
+        )
+        result = await _wait_result(fake_conductor, conflicting["taskId"])
+        assert result["status"] == "FAILED_WITH_TERMINAL_ERROR"
+        assert "E_CONFLICT" in result["reasonForIncompletion"]
+        executions = registry.recent_executions(worker_id="dev-worker-1")
+        assert len(executions) == 2
+        assert {item["status"] for item in executions} == {"completed", "failed"}
+    finally:
+        await _stop_runtime(runtime, task)
+
+
+async def test_invalid_request_and_sql_policy_failures_are_terminal(
+    tmp_path: Path, fake_conductor: FakeConductor
+) -> None:
+    config, registry, _parts = _setup(tmp_path, fake_conductor)
+    runtime, task = await _start_runtime(config, registry)
+    try:
+        invalid = fake_conductor.enqueue(
+            TASK_SQL_QUERY,
+            {
+                "request_id": "req-bad",
+                "resource_id": "demo-sales",
+                "template_id": "demo_sales_extract",
+                "sql": "SELECT 1",
+            },
+        )
+        result = await _wait_result(fake_conductor, invalid["taskId"])
+        assert result["status"] == "FAILED_WITH_TERMINAL_ERROR"
+        assert "E_VALIDATION" in result["reasonForIncompletion"]
+
+        restricted = fake_conductor.enqueue(
+            TASK_SQL_QUERY,
+            {
+                "request_id": "req-sql",
+                "resource_id": "demo-sales",
+                "sql": "SELECT * FROM sys.tables",
+            },
+        )
+        result = await _wait_result(fake_conductor, restricted["taskId"])
+        assert result["status"] == "FAILED_WITH_TERMINAL_ERROR"
+        assert "E_SQL_POLICY" in result["reasonForIncompletion"]
+    finally:
+        await _stop_runtime(runtime, task)
+
+
+class FailingConnector(SqlConnector):
+    supports_pagination = False
+
+    async def probe(self) -> float:
+        return 0.0
+
+    async def stream(
+        self,
+        sql: str,
+        params: list[Any],
+        *,
+        batch_rows: int,
+        timeout_seconds: int,
+        timings: QueryTimings,
+    ) -> AsyncIterator[QueryBatch]:
+        del sql, params, batch_rows, timeout_seconds, timings
+        raise DatabaseConnectionError("Simulated SQL outage")
+        yield QueryBatch(columns=[], rows=[])
+
+    def pool_stats(self) -> PoolStats:
+        return PoolStats()
+
+    async def aclose(self) -> None:
+        return None
+
+
+class SlowConnector(SqlConnector):
+    supports_pagination = False
+
+    def __init__(self, delay: float = 0.15) -> None:
+        self.delay = delay
+        self.active = 0
+        self.max_active = 0
+        self.calls = 0
+
+    async def probe(self) -> float:
+        return 0.0
+
+    async def stream(
+        self,
+        sql: str,
+        params: list[Any],
+        *,
+        batch_rows: int,
+        timeout_seconds: int,
+        timings: QueryTimings,
+    ) -> AsyncIterator[QueryBatch]:
+        del sql, params, batch_rows, timeout_seconds, timings
+        self.calls += 1
+        self.active += 1
+        self.max_active = max(self.max_active, self.active)
+        try:
+            await asyncio.sleep(self.delay)
+            yield QueryBatch(
+                columns=[ColumnMeta(name="id", type="int64")],
+                rows=[(1,), (2,)],
+            )
+        finally:
+            self.active -= 1
+
+    def pool_stats(self) -> PoolStats:
+        return PoolStats(in_use=self.active, max_connections=2)
+
+    async def aclose(self) -> None:
+        return None
+
+
+async def test_retryable_error_reports_failed(
+    tmp_path: Path, fake_conductor: FakeConductor
+) -> None:
+    config, registry, parts = _setup(tmp_path, fake_conductor)
+    executor = _executor(config, registry, parts["templates"], FailingConnector())
+    runtime, task = await _start_runtime(config, registry, executor=executor)
+    try:
+        t = fake_conductor.enqueue(TASK_SQL_QUERY, _query_payload("req-retry", "idem-retry"))
+        result = await _wait_result(fake_conductor, t["taskId"])
+        assert result["status"] == "FAILED"
+        assert "E_DB_CONNECTION" in result["reasonForIncompletion"]
+        execution = registry.recent_executions(worker_id="dev-worker-1")[0]
+        assert execution["status"] == "failed"
+        assert execution["error_code"] == "E_DB_CONNECTION"
+        assert execution["retryable"] == 1
+    finally:
+        await _stop_runtime(runtime, task)
+
+
+async def test_concurrency_limit_and_graceful_drain(
+    tmp_path: Path, fake_conductor: FakeConductor
+) -> None:
+    def mutate(raw: dict[str, Any]) -> None:
+        raw["workers"][0]["concurrency"] = 2
+
+    config, registry, parts = _setup(tmp_path, fake_conductor, mutate=mutate)
+    connector = SlowConnector(delay=0.2)
+    executor = _executor(config, registry, parts["templates"], connector)
+    runtime, task = await _start_runtime(config, registry, executor=executor)
+    try:
+        tasks = [
+            fake_conductor.enqueue(TASK_SQL_QUERY, _query_payload(f"req-c{i}", f"idem-c{i}"))
+            for i in range(4)
+        ]
+        results = [await _wait_result(fake_conductor, item["taskId"]) for item in tasks]
+        assert all(result["status"] == "COMPLETED" for result in results)
+        assert connector.calls == 4
+        assert connector.max_active <= 2
+        assert registry.get_worker("dev-worker-1")["configured_concurrency"] == 2
+    finally:
+        await _stop_runtime(runtime, task)
+
+
+async def test_pending_outbox_delivers_after_report_failure(
+    tmp_path: Path, fake_conductor: FakeConductor
+) -> None:
+    config, registry, _parts = _setup(tmp_path, fake_conductor)
+    fake_conductor.fail_updates = 1
+    runtime, task = await _start_runtime(config, registry)
+    try:
+        t = fake_conductor.enqueue(TASK_WORKER_HEALTHCHECK, {"request_id": "req-outbox"})
+        result = await _wait_result(fake_conductor, t["taskId"], timeout=8)
+        assert result["status"] == "COMPLETED"
+        # First update failed (503) and was stored; reporter delivered via v1 exactly once.
+        assert len(fake_conductor.failed_updates) == 1
+        assert len(fake_conductor.results[t["taskId"]]) == 1
+        await wait_until(lambda: registry.pending_update_count() == 0, timeout=4)
+        execution = registry.recent_executions(worker_id="dev-worker-1")[0]
+        assert execution["status"] == "completed"
+        assert execution["timings"]["report_ms"] > 0
+    finally:
+        await _stop_runtime(runtime, task)
+
+
+async def test_auth_failure_degrades_then_recovers(
+    tmp_path: Path, fake_conductor: FakeConductor
+) -> None:
+    config, registry, _parts = _setup(tmp_path, fake_conductor)
+    fake_conductor.allow_auth = False
+    runtime, task = await _start_runtime(config, registry)
+    try:
+        await wait_until(
+            lambda: (
+                registry.get_worker("dev-worker-1")["service_status"] == "DEGRADED"
+                and registry.get_worker("dev-worker-1")["conductor_connected"] == 0
+            ),
+            timeout=5,
+            message="worker did not enter DEGRADED on auth failure",
+        )
+        fake_conductor.allow_auth = True
+        await wait_until(
+            lambda: (
+                registry.get_worker("dev-worker-1")["service_status"] == "IDLE"
+                and registry.get_worker("dev-worker-1")["conductor_connected"] == 1
+            ),
+            timeout=6,
+            message="worker did not recover after auth was restored",
+        )
+        t = fake_conductor.enqueue(TASK_WORKER_HEALTHCHECK, {"request_id": "req-recovered"})
+        assert (await _wait_result(fake_conductor, t["taskId"]))["status"] == "COMPLETED"
+    finally:
+        await _stop_runtime(runtime, task)
+
+
+async def test_forced_shutdown_cancels_active_task_and_stores_pending_cancel(
+    tmp_path: Path, fake_conductor: FakeConductor
+) -> None:
+    def mutate(raw: dict[str, Any]) -> None:
+        raw["supervisor"]["shutdown_timeout_seconds"] = 0.2
+
+    config, registry, parts = _setup(tmp_path, fake_conductor, mutate=mutate)
+    connector = SlowConnector(delay=5.0)
+    executor = _executor(config, registry, parts["templates"], connector)
+    runtime, task = await _start_runtime(config, registry, executor=executor)
+    t = fake_conductor.enqueue(TASK_SQL_QUERY, _query_payload("req-cancel", "idem-cancel"))
+    await wait_until(lambda: connector.active == 1, timeout=4)
+    runtime.request_drain()
+    await asyncio.wait_for(task, timeout=6)
+    execution = registry.recent_executions(worker_id="dev-worker-1")[0]
+    assert execution["status"] == "canceled"
+    assert execution["error_code"] == "E_CANCELLED"
+    pending = registry.pending_updates(worker_id="dev-worker-1")
+    assert len(pending) == 1
+    assert pending[0]["payload"]["status"] == "CANCELED"
+    assert pending[0]["task_id"] == t["taskId"]

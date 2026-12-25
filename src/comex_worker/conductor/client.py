@@ -1,0 +1,448 @@
+from __future__ import annotations
+
+import asyncio
+import random
+import ssl
+from collections.abc import Awaitable, Callable
+from typing import Any
+from urllib.parse import quote, urlsplit
+from urllib.request import getproxies, proxy_bypass
+
+import httpx
+
+from comex_worker.conductor.models import (
+    ConductorTask,
+    PollProbeResult,
+    TaskResultPayload,
+)
+from comex_worker.core.config import ConductorConfig
+from comex_worker.core.errors import (
+    AuthenticationError,
+    AuthorizationError,
+    ConfigError,
+    NetworkError,
+    ProxyError,
+    RequestValidationError,
+    ResourceLimitError,
+    TlsError,
+)
+from comex_worker.core.resilience import CircuitBreaker, backoff_seconds
+from comex_worker.security.secrets import SecretResolver
+from comex_worker.security.tls import build_ssl_context
+
+USER_AGENT = "comex-worker/0.1.0 (HTTP/1.1)"
+
+
+def _tls_failure(exc: BaseException) -> bool:
+    current: BaseException | None = exc
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, ssl.SSLError):
+            return True
+        if isinstance(current, (ssl.CertificateError,)):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def _proxy_in_use(config: ConductorConfig, url: str) -> bool:
+    if config.proxy:
+        return True
+    if not config.trust_env:
+        return False
+    host = urlsplit(url).hostname or ""
+    if proxy_bypass(host):
+        return False
+    proxies = getproxies()
+    scheme = urlsplit(url).scheme
+    return bool(proxies.get(scheme) or proxies.get("all"))
+
+
+class ConductorClient:
+    """Async Conductor worker transport.
+
+    Routes validated against Conductor 3.34.12 TaskResource.java:
+    ``GET /tasks/poll/batch/{tasktype}``, ``POST /tasks/update-v2`` and the
+    fallback ``POST /tasks``. Count=0 polls authenticate at the gateway while
+    the server returns immediately without claiming tasks.
+    """
+
+    def __init__(
+        self,
+        config: ConductorConfig,
+        secrets: SecretResolver,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+        sleeper: Callable[[float], Awaitable[Any]] | None = None,
+    ) -> None:
+        self._config = config
+        self._base_url = config.base_url.rstrip("/")
+        self._use_update_v2 = True
+        self._breaker = CircuitBreaker(
+            failure_threshold=config.circuit_failure_threshold,
+            reset_seconds=config.circuit_reset_seconds,
+        )
+        self._sleeper: Callable[[float], Awaitable[Any]] = sleeper or asyncio.sleep
+        password = secrets.resolve(config.password_ref, label="conductor.password_ref")
+        ssl_context: ssl.SSLContext | bool = True
+        if self._base_url.startswith("https://"):
+            ssl_context = build_ssl_context(
+                config.ca_bundle,
+                client_cert=config.client_cert,
+                client_key=config.client_key,
+            )
+        cert: tuple[str, str] | None = None
+        if config.client_cert is not None and config.client_key is not None:
+            cert = (str(config.client_cert), str(config.client_key))
+        timeout = httpx.Timeout(
+            timeout=config.read_timeout_seconds,
+            connect=config.connect_timeout_seconds,
+            read=config.read_timeout_seconds,
+            write=config.read_timeout_seconds,
+            pool=config.connect_timeout_seconds,
+        )
+        client_kwargs: dict[str, object] = {
+            "auth": httpx.BasicAuth(config.username, password),
+            "http2": False,
+            "follow_redirects": False,
+            "verify": ssl_context,
+            "trust_env": config.trust_env,
+            "headers": {"Accept": "application/json", "User-Agent": USER_AGENT},
+            "timeout": timeout,
+        }
+        if cert is not None:
+            client_kwargs["cert"] = cert
+        if config.proxy:
+            client_kwargs["proxy"] = config.proxy
+        if transport is not None:
+            client_kwargs["transport"] = transport
+        self._client = httpx.AsyncClient(**client_kwargs)  # type: ignore[arg-type]
+
+    def __repr__(self) -> str:
+        return f"ConductorClient(base_url={self._base_url!r})"
+
+    @property
+    def base_url(self) -> str:
+        return self._base_url
+
+    def _poll_url(self, task_type: str) -> str:
+        return f"{self._base_url}/tasks/poll/batch/{quote(task_type, safe='')}"
+
+    def _poll_timeout(self, poll_timeout_ms: int) -> httpx.Timeout:
+        read = max(self._config.read_timeout_seconds, poll_timeout_ms / 1000.0 + 5.0)
+        return httpx.Timeout(
+            timeout=read,
+            connect=self._config.connect_timeout_seconds,
+            read=read,
+            write=self._config.read_timeout_seconds,
+            pool=self._config.connect_timeout_seconds,
+        )
+
+    async def _request(
+        self,
+        method: str,
+        url: str,
+        *,
+        params: dict[str, str | int] | None = None,
+        json_body: dict[str, object] | None = None,
+        timeout: httpx.Timeout | None = None,
+        allow_redirects: bool = False,
+    ) -> httpx.Response:
+        try:
+            response = await self._client.request(
+                method,
+                url,
+                params=params,
+                json=json_body,
+                timeout=timeout,
+                follow_redirects=allow_redirects,
+            )
+        except httpx.ProxyError as exc:
+            raise ProxyError("Conductor connection failed through the configured proxy") from exc
+        except httpx.TimeoutException as exc:
+            raise NetworkError("Conductor request timed out", retryable=True) from exc
+        except httpx.ConnectError as exc:
+            if _tls_failure(exc):
+                raise TlsError(
+                    "TLS certificate verification failed for Conductor; check the approved CA bundle"
+                ) from exc
+            if _proxy_in_use(self._config, url):
+                raise ProxyError(
+                    "Conductor connection failed through the configured proxy"
+                ) from exc
+            raise NetworkError("Unable to connect to Conductor", retryable=True) from exc
+        except httpx.HTTPError as exc:
+            raise NetworkError("Conductor transport failed", retryable=True) from exc
+        return response
+
+    async def poll(
+        self,
+        task_type: str,
+        *,
+        count: int,
+        timeout_ms: int,
+        domain: str | None = None,
+    ) -> list[ConductorTask]:
+        self._breaker.check()
+        url = self._poll_url(task_type)
+        params: dict[str, str | int] = {
+            "workerid": self._config.username,
+            "count": max(0, count),
+            "timeout": max(0, min(5000, timeout_ms)),
+        }
+        effective_domain = domain if domain is not None else self._config.domain
+        if effective_domain:
+            params["domain"] = effective_domain
+        response = await self._request(
+            "GET", url, params=params, timeout=self._poll_timeout(timeout_ms)
+        )
+        status = response.status_code
+        if status in (200, 204):
+            self._breaker.record_success()
+            if status == 204 or not response.content:
+                return []
+            try:
+                payload = response.json()
+            except ValueError as exc:
+                raise NetworkError(
+                    "Conductor returned an unreadable poll response", retryable=True
+                ) from exc
+            if payload is None:
+                return []
+            if not isinstance(payload, list):
+                raise NetworkError("Conductor returned an unexpected poll response", retryable=True)
+            try:
+                tasks = [ConductorTask.model_validate(item) for item in payload]
+            except Exception as exc:
+                raise NetworkError(
+                    "Conductor returned an invalid task payload", retryable=True
+                ) from exc
+            return tasks
+        if status == 401:
+            raise AuthenticationError("Conductor rejected worker credentials (HTTP 401)")
+        if status == 403:
+            raise AuthorizationError("Conductor denied worker access (HTTP 403)")
+        if status in (404, 405):
+            raise ConfigError(
+                f"Conductor polling route was rejected (HTTP {status}); check gateway route and task type"
+            )
+        if status == 429 or status >= 500:
+            self._breaker.record_failure()
+            raise NetworkError(f"Conductor poll failed with HTTP {status}", retryable=True)
+        raise ConfigError(f"Conductor poll was rejected with HTTP {status}")
+
+    async def _post_update_once(
+        self, payload: TaskResultPayload, *, claim_next: bool = True
+    ) -> tuple[httpx.Response, bool]:
+        """Return (response, used_v2)."""
+        if claim_next and self._use_update_v2:
+            response = await self._request(
+                "POST",
+                f"{self._base_url}/tasks/update-v2",
+                json_body=payload.payload(),
+            )
+            if response.status_code not in (404, 405):
+                return response, True
+            self._use_update_v2 = False
+        response = await self._request(
+            "POST", f"{self._base_url}/tasks", json_body=payload.payload()
+        )
+        return response, False
+
+    async def update_task(
+        self, payload: TaskResultPayload, *, claim_next: bool = True
+    ) -> ConductorTask | None:
+        """Submit a task result and optionally return the next task claimed by update-v2.
+
+        ``claim_next=False`` uses the v1 update route so outbox retries cannot
+        claim a task that the caller is not ready to process.
+        """
+        self._breaker.check()
+        attempts = self._config.update_retries + 1
+        last_error: Exception | None = None
+        for attempt in range(attempts):
+            try:
+                response, used_v2 = await self._post_update_once(payload, claim_next=claim_next)
+            except (NetworkError, ProxyError) as exc:
+                last_error = exc
+                self._breaker.record_failure()
+                if attempt + 1 < attempts:
+                    await self._sleeper(
+                        backoff_seconds(
+                            attempt,
+                            initial=self._config.backoff_initial_seconds,
+                            maximum=self._config.backoff_max_seconds,
+                            rng=random.SystemRandom(),
+                        )
+                    )
+                    continue
+                raise
+            except (AuthenticationError, AuthorizationError, TlsError):
+                raise
+
+            status = response.status_code
+            if status in (200, 204):
+                self._breaker.record_success()
+                if not used_v2 or status == 204 or not response.content:
+                    return None
+                try:
+                    data = response.json()
+                except ValueError as exc:
+                    raise NetworkError(
+                        "Conductor returned an unreadable task update response", retryable=True
+                    ) from exc
+                if not data:
+                    return None
+                try:
+                    return ConductorTask.model_validate(data)
+                except Exception as exc:
+                    raise NetworkError(
+                        "Conductor returned an invalid next task", retryable=True
+                    ) from exc
+            if status == 401:
+                raise AuthenticationError("Conductor rejected worker credentials (HTTP 401)")
+            if status == 403:
+                raise AuthorizationError("Conductor denied task update (HTTP 403)")
+            if status in (400, 422):
+                raise RequestValidationError(
+                    f"Conductor rejected task update payload (HTTP {status})"
+                )
+            if status == 413:
+                raise ResourceLimitError("Task result payload is too large for Conductor")
+            if status in (404, 405):
+                raise ConfigError(f"Conductor task update route was rejected (HTTP {status})")
+            if status == 429 or status >= 500:
+                self._breaker.record_failure()
+                last_error = NetworkError(
+                    f"Conductor task update failed with HTTP {status}", retryable=True
+                )
+                if attempt + 1 < attempts:
+                    await self._sleeper(
+                        backoff_seconds(
+                            attempt,
+                            initial=self._config.backoff_initial_seconds,
+                            maximum=self._config.backoff_max_seconds,
+                            rng=random.SystemRandom(),
+                        )
+                    )
+                    continue
+                raise last_error
+            raise ConfigError(f"Conductor task update was rejected with HTTP {status}")
+        if last_error is not None:
+            raise last_error
+        raise NetworkError("Conductor task update failed", retryable=True)
+
+    async def preflight_unauthenticated(self, task_type: str) -> PollProbeResult:
+        """Unauthenticated poll expecting HTTP/1.1 401 with the configured realm."""
+        return await preflight_unauthenticated_request(self._config, task_type)
+
+    async def probe_authenticated(self, task_type: str) -> PollProbeResult:
+        """Authenticated count=0 poll; verifies credentials without claiming work."""
+        try:
+            response = await self._client.get(
+                self._poll_url(task_type),
+                params={"workerid": self._config.username, "count": 0, "timeout": 0},
+            )
+        except httpx.TimeoutException:
+            return PollProbeResult(ok=False, detail="Authenticated poll probe timed out")
+        except httpx.ConnectError as exc:
+            if _tls_failure(exc):
+                return PollProbeResult(ok=False, detail="TLS verification failed during poll probe")
+            if _proxy_in_use(self._config, self._base_url):
+                return PollProbeResult(ok=False, detail="Proxy connection failed during poll probe")
+            return PollProbeResult(ok=False, detail="Cannot connect for poll probe")
+        except httpx.HTTPError:
+            return PollProbeResult(ok=False, detail="Authenticated poll probe transport failed")
+        ok = response.status_code == 200
+        detail = (
+            "Authenticated poll route accepted credentials (count=0, no task claimed)"
+            if ok
+            else f"Authenticated poll probe returned HTTP {response.status_code}"
+        )
+        if response.status_code == 200:
+            try:
+                data = response.json()
+                if data != []:
+                    ok = False
+                    detail = "Authenticated poll probe unexpectedly returned tasks"
+            except ValueError:
+                ok = False
+                detail = "Authenticated poll probe returned a non-JSON response"
+        return PollProbeResult(
+            ok=ok,
+            http_version=response.http_version,
+            status_code=response.status_code,
+            detail=detail,
+        )
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+
+async def preflight_unauthenticated_request(
+    config: ConductorConfig, task_type: str
+) -> PollProbeResult:
+    """Credential-free HTTPS/1.1 challenge check against the Conductor gateway."""
+    base_url = config.base_url.rstrip("/")
+    url = f"{base_url}/tasks/poll/batch/{quote(task_type, safe='')}"
+    kwargs: dict[str, object] = {
+        "http2": False,
+        "follow_redirects": False,
+        "verify": True,
+        "trust_env": config.trust_env,
+        "headers": {"Accept": "application/json", "User-Agent": USER_AGENT},
+        "timeout": httpx.Timeout(
+            timeout=config.read_timeout_seconds,
+            connect=config.connect_timeout_seconds,
+            read=config.read_timeout_seconds,
+            write=config.read_timeout_seconds,
+            pool=config.connect_timeout_seconds,
+        ),
+    }
+    if base_url.startswith("https://"):
+        kwargs["verify"] = build_ssl_context(
+            config.ca_bundle,
+            client_cert=config.client_cert,
+            client_key=config.client_key,
+        )
+    if config.client_cert is not None and config.client_key is not None:
+        kwargs["cert"] = (str(config.client_cert), str(config.client_key))
+    if config.proxy:
+        kwargs["proxy"] = config.proxy
+    try:
+        async with httpx.AsyncClient(**kwargs) as client:  # type: ignore[arg-type]
+            response = await client.get(
+                url, params={"workerid": config.username, "count": 0, "timeout": 0}
+            )
+    except httpx.TimeoutException:
+        return PollProbeResult(ok=False, detail="HTTPS preflight timed out")
+    except httpx.ConnectError as exc:
+        if _tls_failure(exc):
+            return PollProbeResult(
+                ok=False, detail="TLS verification failed during HTTPS preflight"
+            )
+        return PollProbeResult(ok=False, detail="Cannot connect for HTTPS preflight")
+    except httpx.HTTPError:
+        return PollProbeResult(ok=False, detail="HTTPS preflight transport failed")
+    header = response.headers.get("www-authenticate", "")
+    realm = None
+    if "realm=" in header:
+        realm = header.split("realm=", 1)[1].strip().strip('"')
+    detail = (
+        f"expected HTTP/1.1 401 with realm {config.expected_auth_realm!r}; "
+        f"got HTTP/{response.http_version} {response.status_code}"
+    )
+    ok = (
+        response.http_version == "HTTP/1.1"
+        and response.status_code == 401
+        and "basic" in header.lower()
+        and config.expected_auth_realm in header
+    )
+    return PollProbeResult(
+        ok=ok,
+        http_version=response.http_version,
+        status_code=response.status_code,
+        auth_realm=realm,
+        detail="HTTPS/1.1 gateway challenge verified" if ok else detail,
+    )

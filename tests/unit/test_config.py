@@ -1,0 +1,245 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from comex_worker.core.config import config_to_public_dict, load_config
+from comex_worker.core.errors import ConfigError
+from comex_worker.core.scaffold import dev_config, dev_template
+from comex_worker.security.templates import load_templates
+from tests.helpers import write_project
+
+
+def _write_raw(tmp_path: Path, raw: dict[str, Any]) -> Path:
+    path = tmp_path / "comex-worker.yaml"
+    path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+    return path
+
+
+def test_dev_config_resolves_relative_paths_and_env(tmp_path: Path) -> None:
+    path = write_project(tmp_path)
+    raw = yaml.safe_load(path.read_text())
+    raw["host"]["state_dir"] = "relative-state"
+    raw["host"]["queries_dir"] = "relative-queries"
+    raw["conductor"]["base_url"] = "${TEST_CONDUCTOR_URL}"
+    path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+    config = load_config(path, env={"TEST_CONDUCTOR_URL": "http://127.0.0.1:9999/api"})
+    assert config.host.state_dir == (tmp_path / "relative-state").resolve()
+    assert config.host.queries_dir == (tmp_path / "relative-queries").resolve()
+    assert config.conductor.base_url == "http://127.0.0.1:9999/api"
+
+
+def test_missing_env_without_default_is_config_error(tmp_path: Path) -> None:
+    raw = dev_config(tmp_path)
+    raw["conductor"]["base_url"] = "${MISSING_CONDUCTOR_URL}"
+    path = _write_raw(tmp_path, raw)
+    with pytest.raises(ConfigError, match="Environment variable MISSING_CONDUCTOR_URL"):
+        load_config(path, env={})
+
+
+def test_unknown_env_fields_rejected(tmp_path: Path) -> None:
+    raw = dev_config(tmp_path)
+    raw["conductor"]["verify"] = False
+    with pytest.raises(ConfigError, match="verify"):
+        load_config(_write_raw(tmp_path, raw))
+
+
+def test_production_requires_https_and_keeps_verification(tmp_path: Path) -> None:
+    raw = dev_config(tmp_path)
+    raw["host"]["environment"] = "production"
+    raw["resources"] = {
+        "sales-db": {
+            "type": "mssql",
+            "server": "sql.corp.example",
+            "database": "Reporting",
+        }
+    }
+    raw["sql_policies"]["demo-read"]["resource_id"] = "sales-db"
+    raw["workers"][0]["resources"] = ["sales-db"]
+    raw["workers"][0]["policies"] = {"sales-db": "demo-read"}
+    raw["storage"]["destinations"][0]["allowed_resources"] = ["sales-db"]
+    raw["conductor"]["base_url"] = "http://worker.hecvncomex.com/api"
+    raw["supervisor"]["max_sql_connections"] = 4
+    # Query template is not loaded by AppConfig, so policy/table mismatch is fine at config stage.
+    with pytest.raises(ConfigError, match="https"):
+        load_config(_write_raw(tmp_path, raw))
+    raw["conductor"]["base_url"] = "https://worker.hecvncomex.com/api"
+    config = load_config(_write_raw(tmp_path, raw))
+    assert config.conductor.verify is True
+    assert config.conductor.http2 is False
+
+
+def test_synthetic_resource_rejected_outside_development(tmp_path: Path) -> None:
+    raw = dev_config(tmp_path)
+    raw["host"]["environment"] = "production"
+    raw["conductor"]["base_url"] = "https://worker.hecvncomex.com/api"
+    with pytest.raises(ConfigError, match="synthetic resources are only allowed in development"):
+        load_config(_write_raw(tmp_path, raw))
+
+
+@pytest.mark.parametrize(
+    ("mutation", "message"),
+    [
+        ({"base_url": "https://worker.example.com"}, "/api"),
+        ({"base_url": "https://user:pass@worker.example.com/api"}, "credentials"),
+        ({"base_url": "ftp://worker.example.com/api"}, "http or https"),
+        ({"poll_timeout_ms": 5001}, "poll_timeout_ms"),
+        ({"poll_timeout_ms": 5000, "read_timeout_seconds": 4}, "read_timeout_seconds"),
+        ({"http2": True}, "http2"),
+        ({"password_ref": "plaintext-password"}, "password_ref"),
+        ({"proxy": "http://user:pass@proxy.example:8080"}, "proxy credentials"),
+        ({"user_agent": "x"}, "Extra inputs"),
+    ],
+)
+def test_conductor_config_validation(
+    tmp_path: Path, mutation: dict[str, Any], message: str
+) -> None:
+    raw = dev_config(tmp_path)
+    raw["conductor"].update(mutation)
+    with pytest.raises(ConfigError) as exc_info:
+        load_config(_write_raw(tmp_path, raw))
+    assert message.lower() in str(exc_info.value).lower()
+
+
+def test_capacity_limits_are_enforced_at_config_load(tmp_path: Path) -> None:
+    raw = dev_config(tmp_path)
+    raw["supervisor"]["max_concurrent_tasks"] = 1
+    with pytest.raises(ConfigError, match="concurrency exceeds"):
+        load_config(_write_raw(tmp_path, raw))
+    raw = dev_config(tmp_path)
+    raw["supervisor"]["max_sql_connections"] = 3
+    with pytest.raises(ConfigError, match="connection pools"):
+        load_config(_write_raw(tmp_path, raw))
+    raw = dev_config(tmp_path)
+    raw["supervisor"]["max_workers"] = 0
+    with pytest.raises(ConfigError):
+        load_config(_write_raw(tmp_path, raw))
+
+
+def test_worker_unknown_task_type_and_policy_mismatch_rejected(tmp_path: Path) -> None:
+    raw = dev_config(tmp_path)
+    raw["workers"][0]["task_types"].append("comex.unknown.task")
+    with pytest.raises(ConfigError, match="unknown task type"):
+        load_config(_write_raw(tmp_path, raw))
+    raw = dev_config(tmp_path)
+    raw["workers"][0]["policies"] = {"demo-sales": "missing-policy"}
+    with pytest.raises(ConfigError, match="unknown policy"):
+        load_config(_write_raw(tmp_path, raw))
+    raw = dev_config(tmp_path)
+    raw["sql_policies"]["demo-read"]["resource_id"] = "other"
+    with pytest.raises(ConfigError, match="references unknown resource"):
+        load_config(_write_raw(tmp_path, raw))
+
+
+def test_secret_reference_validation(tmp_path: Path) -> None:
+    raw = dev_config(tmp_path)
+    raw["conductor"]["password_ref"] = "env:COMEX_WORKER_PASSWORD"
+    config = load_config(_write_raw(tmp_path, raw))
+    assert config.conductor.password_ref == "env:COMEX_WORKER_PASSWORD"
+    for bad in ("COMEX_WORKER_PASSWORD", "env:", "vault:secret", "file:"):
+        raw = dev_config(tmp_path)
+        raw["conductor"]["password_ref"] = bad
+        with pytest.raises(ConfigError, match="password_ref"):
+            load_config(_write_raw(tmp_path, raw))
+
+
+def test_validation_error_does_not_include_secret_inputs(tmp_path: Path) -> None:
+    raw = dev_config(tmp_path)
+    raw["conductor"]["password_ref"] = "super-secret-value"
+    with pytest.raises(ConfigError) as exc_info:
+        load_config(_write_raw(tmp_path, raw))
+    # No resolved secret exists at config time; the invalid literal reference is not echoed as input.
+    assert "super-secret-value" not in str(exc_info.value)
+
+
+def test_public_config_dump_excludes_source_and_has_references_only(tmp_path: Path) -> None:
+    path = write_project(tmp_path)
+    config = load_config(path)
+    public = config_to_public_dict(config)
+    assert "source_path" not in public
+    assert public["conductor"]["password_ref"] == "env:COMEX_WORKER_PASSWORD"
+    assert "password" not in public["conductor"]
+
+
+def test_template_loading_rejects_policy_and_sql_violations(tmp_path: Path) -> None:
+    path = write_project(tmp_path)
+    config = load_config(path)
+    queries = config.host.queries_dir
+    assert queries is not None
+    template = dev_template()
+    template["sql"] = (
+        "SELECT sale_id FROM dbo.unauthorized WHERE (:territory IS NULL OR territory = :territory)"
+    )
+    (queries / "bad_table.yaml").write_text(yaml.safe_dump(template), encoding="utf-8")
+    with pytest.raises(ConfigError, match="violates SQL policy"):
+        load_templates(queries, config.sql_policies)
+
+
+def test_template_loading_rejects_unlisted_template(tmp_path: Path) -> None:
+    path = write_project(tmp_path)
+    config = load_config(path)
+    queries = config.host.queries_dir
+    assert queries is not None
+    template = dev_template()
+    template["id"] = "not_listed"
+    (queries / "not_listed.yaml").write_text(yaml.safe_dump(template), encoding="utf-8")
+    with pytest.raises(ConfigError, match="allowed_templates"):
+        load_templates(queries, config.sql_policies)
+
+
+def test_template_loading_rejects_undeclared_placeholder(tmp_path: Path) -> None:
+    path = write_project(tmp_path)
+    config = load_config(path)
+    queries = config.host.queries_dir
+    assert queries is not None
+    template = dev_template()
+    template["sql"] += "AND :ghost = 1\n"
+    (queries / "bad_placeholder.yaml").write_text(yaml.safe_dump(template), encoding="utf-8")
+    with pytest.raises(ConfigError, match="placeholder"):
+        load_templates(queries, config.sql_policies)
+
+
+def test_template_loading_rejects_duplicate_id_version(tmp_path: Path) -> None:
+    path = write_project(tmp_path)
+    config = load_config(path)
+    queries = config.host.queries_dir
+    assert queries is not None
+    (queries / "duplicate.yaml").write_text(yaml.safe_dump(dev_template()), encoding="utf-8")
+    with pytest.raises(ConfigError, match="Duplicate query template"):
+        load_templates(queries, config.sql_policies)
+
+
+def test_config_path_must_exist(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="Cannot read configuration"):
+        load_config(tmp_path / "missing.yaml")
+
+
+def test_production_examples_load_and_templates_validate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = Path(__file__).resolve().parents[2]
+    monkeypatch.setenv("COMEX_WORKER_QUERIES_DIR", str(root / "config" / "queries"))
+    for name in (
+        "production.yaml",
+        "production-multi-worker.yaml",
+        "windows-production.yaml",
+    ):
+        config = load_config(root / "config" / "examples" / name)
+        templates = load_templates(
+            config.host.queries_dir or root / "config" / "queries",
+            config.sql_policies,
+        )
+        assert config.host.environment == "production"
+        assert templates.resolve("monthly_sales_by_territory").resource_id == "sales-reporting"
+        assert templates.resolve("sales_incremental_extract").watermark is not None
+        assert config.limits.idempotency_stale_seconds >= config.limits.max_task_seconds + 300
+
+
+def test_stale_idempotency_window_must_exceed_task_budget(tmp_path: Path) -> None:
+    raw = dev_config(tmp_path)
+    raw["limits"]["idempotency_stale_seconds"] = 600
+    with pytest.raises(ConfigError, match="idempotency_stale_seconds"):
+        load_config(_write_raw(tmp_path, raw))

@@ -1,0 +1,30 @@
+{
+  "$id": "https://github.com/ComEx-dev/ComEx-Worker/schemas/task/comex.sql.healthcheck.output.schema.json",
+  "properties": {
+    "latency_ms": {
+      "minimum": 0,
+      "title": "Latency Ms",
+      "type": "number"
+    },
+    "request_id": {
+      "title": "Request Id",
+      "type": "string"
+    },
+    "resource_id": {
+      "title": "Resource Id",
+      "type": "string"
+    },
+    "sql_ok": {
+      "title": "Sql Ok",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "request_id",
+    "resource_id",
+    "sql_ok",
+    "latency_ms"
+  ],
+  "title": "comex.sql.healthcheck output",
+  "type": "object"
+}

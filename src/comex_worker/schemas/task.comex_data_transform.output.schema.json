@@ -1,0 +1,285 @@
+{
+  "$defs": {
+    "ArtifactSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "columns": {
+          "items": {
+            "$ref": "#/$defs/ColumnMeta"
+          },
+          "minItems": 1,
+          "title": "Columns",
+          "type": "array"
+        }
+      },
+      "required": [
+        "columns"
+      ],
+      "title": "ArtifactSchema",
+      "type": "object"
+    },
+    "ColumnMeta": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "nullable": {
+          "default": true,
+          "title": "Nullable",
+          "type": "boolean"
+        },
+        "precision": {
+          "anyOf": [
+            {
+              "maximum": 38,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Precision"
+        },
+        "scale": {
+          "anyOf": [
+            {
+              "maximum": 38,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Scale"
+        },
+        "type": {
+          "enum": [
+            "string",
+            "int32",
+            "int64",
+            "float64",
+            "bool",
+            "decimal",
+            "binary",
+            "date",
+            "time",
+            "timestamp"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "type"
+      ],
+      "title": "ColumnMeta",
+      "type": "object"
+    }
+  },
+  "$id": "https://github.com/ComEx-dev/ComEx-Worker/schemas/task/comex.data.transform.output.schema.json",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_id": {
+      "title": "Artifact Id",
+      "type": "string"
+    },
+    "artifact_ref": {
+      "title": "Artifact Ref",
+      "type": "string"
+    },
+    "compression": {
+      "default": "none",
+      "enum": [
+        "none",
+        "gzip",
+        "zstd",
+        "snappy"
+      ],
+      "title": "Compression",
+      "type": "string"
+    },
+    "destination_id": {
+      "title": "Destination Id",
+      "type": "string"
+    },
+    "expires_at": {
+      "format": "date-time",
+      "title": "Expires At",
+      "type": "string"
+    },
+    "extracted_at": {
+      "format": "date-time",
+      "title": "Extracted At",
+      "type": "string"
+    },
+    "format": {
+      "enum": [
+        "jsonl",
+        "csv",
+        "parquet"
+      ],
+      "title": "Format",
+      "type": "string"
+    },
+    "mode": {
+      "anyOf": [
+        {
+          "enum": [
+            "template",
+            "restricted",
+            "procedure",
+            "transform",
+            "export"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Mode"
+    },
+    "operation": {
+      "default": "extract",
+      "enum": [
+        "extract",
+        "transform",
+        "export"
+      ],
+      "title": "Operation",
+      "type": "string"
+    },
+    "procedure": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Procedure"
+    },
+    "processing_duration_ms": {
+      "minimum": 0,
+      "title": "Processing Duration Ms",
+      "type": "number"
+    },
+    "request_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Request Id"
+    },
+    "resource_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Resource Id"
+    },
+    "row_count": {
+      "minimum": 0,
+      "title": "Row Count",
+      "type": "integer"
+    },
+    "schema": {
+      "$ref": "#/$defs/ArtifactSchema"
+    },
+    "sha256": {
+      "title": "Sha256",
+      "type": "string"
+    },
+    "size_bytes": {
+      "minimum": 0,
+      "title": "Size Bytes",
+      "type": "integer"
+    },
+    "source_artifacts": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Source Artifacts",
+      "type": "array"
+    },
+    "template_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Template Id"
+    },
+    "template_version": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Template Version"
+    },
+    "transform_operations": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Transform Operations",
+      "type": "array"
+    },
+    "watermark": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Watermark"
+    }
+  },
+  "required": [
+    "artifact_id",
+    "artifact_ref",
+    "destination_id",
+    "format",
+    "row_count",
+    "size_bytes",
+    "sha256",
+    "schema",
+    "extracted_at",
+    "processing_duration_ms",
+    "expires_at"
+  ],
+  "title": "comex.data.transform output",
+  "type": "object"
+}

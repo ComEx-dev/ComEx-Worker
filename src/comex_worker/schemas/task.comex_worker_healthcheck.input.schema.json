@@ -1,0 +1,15 @@
+{
+  "$id": "https://github.com/ComEx-dev/ComEx-Worker/schemas/task/comex.worker.healthcheck.input.schema.json",
+  "additionalProperties": false,
+  "properties": {
+    "request_id": {
+      "title": "Request Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "request_id"
+  ],
+  "title": "comex.worker.healthcheck input",
+  "type": "object"
+}

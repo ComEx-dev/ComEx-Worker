@@ -1,0 +1,172 @@
+{
+  "$defs": {
+    "ColumnMeta": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "nullable": {
+          "default": true,
+          "title": "Nullable",
+          "type": "boolean"
+        },
+        "precision": {
+          "anyOf": [
+            {
+              "maximum": 38,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Precision"
+        },
+        "scale": {
+          "anyOf": [
+            {
+              "maximum": 38,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Scale"
+        },
+        "type": {
+          "enum": [
+            "string",
+            "int32",
+            "int64",
+            "float64",
+            "bool",
+            "decimal",
+            "binary",
+            "date",
+            "time",
+            "timestamp"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "type"
+      ],
+      "title": "ColumnMeta",
+      "type": "object"
+    }
+  },
+  "$id": "https://github.com/ComEx-dev/ComEx-Worker/schemas/task/comex.sql.query.output.schema.json",
+  "properties": {
+    "columns": {
+      "items": {
+        "$ref": "#/$defs/ColumnMeta"
+      },
+      "title": "Columns",
+      "type": "array"
+    },
+    "correlation_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Correlation Id"
+    },
+    "duration_ms": {
+      "minimum": 0,
+      "title": "Duration Ms",
+      "type": "number"
+    },
+    "mode": {
+      "enum": [
+        "template",
+        "restricted",
+        "procedure"
+      ],
+      "title": "Mode",
+      "type": "string"
+    },
+    "procedure": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Procedure"
+    },
+    "request_id": {
+      "title": "Request Id",
+      "type": "string"
+    },
+    "resource_id": {
+      "title": "Resource Id",
+      "type": "string"
+    },
+    "row_count": {
+      "minimum": 0,
+      "title": "Row Count",
+      "type": "integer"
+    },
+    "rows": {
+      "items": {
+        "items": {},
+        "type": "array"
+      },
+      "title": "Rows",
+      "type": "array"
+    },
+    "template_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Template Id"
+    },
+    "template_version": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Template Version"
+    }
+  },
+  "required": [
+    "request_id",
+    "resource_id",
+    "mode",
+    "columns",
+    "rows",
+    "row_count",
+    "duration_ms"
+  ],
+  "title": "comex.sql.query output",
+  "type": "object"
+}

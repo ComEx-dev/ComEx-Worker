@@ -1,0 +1,183 @@
+{
+  "$defs": {
+    "ExecutionLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "batch_rows": {
+          "anyOf": [
+            {
+              "maximum": 500000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Batch Rows"
+        },
+        "max_bytes": {
+          "anyOf": [
+            {
+              "maximum": 1099511627776,
+              "minimum": 1024,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Bytes"
+        },
+        "max_rows": {
+          "anyOf": [
+            {
+              "maximum": 100000000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Rows"
+        },
+        "timeout_seconds": {
+          "anyOf": [
+            {
+              "maximum": 3600,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Seconds"
+        }
+      },
+      "title": "ExecutionLimits",
+      "type": "object"
+    }
+  },
+  "$id": "https://github.com/ComEx-dev/ComEx-Worker/schemas/task/comex.sql.procedure.input.schema.json",
+  "additionalProperties": false,
+  "properties": {
+    "arguments": {
+      "additionalProperties": true,
+      "title": "Arguments",
+      "type": "object"
+    },
+    "compression": {
+      "default": "none",
+      "enum": [
+        "none",
+        "gzip",
+        "zstd",
+        "snappy"
+      ],
+      "title": "Compression",
+      "type": "string"
+    },
+    "correlation_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Correlation Id"
+    },
+    "destination_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Destination Id"
+    },
+    "expires_in_seconds": {
+      "anyOf": [
+        {
+          "maximum": 31536000,
+          "minimum": 60,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Expires In Seconds"
+    },
+    "idempotency_key": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Idempotency Key"
+    },
+    "limits": {
+      "$ref": "#/$defs/ExecutionLimits"
+    },
+    "output_format": {
+      "default": "json",
+      "enum": [
+        "json",
+        "jsonl",
+        "csv",
+        "parquet"
+      ],
+      "title": "Output Format",
+      "type": "string"
+    },
+    "procedure": {
+      "title": "Procedure",
+      "type": "string"
+    },
+    "request_id": {
+      "title": "Request Id",
+      "type": "string"
+    },
+    "requester": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Untrusted audit label. Never used for authorization.",
+      "title": "Requester"
+    },
+    "resource_id": {
+      "title": "Resource Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "request_id",
+    "resource_id",
+    "procedure"
+  ],
+  "title": "comex.sql.procedure input",
+  "type": "object"
+}

@@ -1,0 +1,648 @@
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+import time
+from contextlib import suppress
+from pathlib import Path
+from typing import Any
+
+import structlog
+
+from comex_worker.core.config import AppConfig, WorkerConfig
+from comex_worker.core.constants import VERSION, WorkerState
+from comex_worker.core.errors import (
+    ComexError,
+    ConfigError,
+    ConflictError,
+    ErrorCode,
+    NotFoundError,
+    RequestValidationError,
+    WorkerRuntimeError,
+)
+from comex_worker.core.identity import HostIdentity
+from comex_worker.core.resilience import backoff_seconds
+from comex_worker.observability.logging import worker_log_file
+from comex_worker.observability.metrics import compute_metrics, render_prometheus
+from comex_worker.registry.store import Registry
+from comex_worker.supervisor.control import (
+    ControlServer,
+    rotate_control_token,
+)
+from comex_worker.supervisor.lock import InstanceLock
+from comex_worker.supervisor.status import build_host_status
+
+logger = structlog.get_logger(__name__)
+
+
+class Supervisor:
+    """Host supervisor for independent worker processes on one machine."""
+
+    def __init__(
+        self,
+        config: AppConfig,
+        identity: HostIdentity,
+        config_path: Path,
+        *,
+        registry: Registry | None = None,
+    ) -> None:
+        self.config = config
+        self.identity = identity
+        self.host_id = identity.host_id
+        self.config_path = Path(config_path).expanduser().resolve()
+        self.registry = registry or Registry(config.host.state_dir / "registry.sqlite3")
+        self._lock = InstanceLock(config.host.state_dir / "supervisor.lock")
+        self._shutdown_event = asyncio.Event()
+        self._control_server: ControlServer | None = None
+        self._monitor_task: asyncio.Task[None] | None = None
+        self._processes: dict[str, asyncio.subprocess.Process] = {}
+        self._watchers: dict[str, asyncio.Task[None]] = {}
+        self._started_at: dict[str, float] = {}
+        self._next_restart: dict[str, float] = {}
+        self._restart_attempts: dict[str, int] = {}
+        self._expected_stop: set[str] = set()
+        self._action_locks: dict[str, asyncio.Lock] = {}
+        self._stopping = False
+        self._shutdown_started = False
+
+    # ---- Lifecycle --------------------------------------------------------
+    def request_shutdown(self) -> None:
+        if not self._shutdown_event.is_set():
+            self._shutdown_event.set()
+
+    def install_signal_handlers(self) -> None:
+        import signal
+
+        loop = asyncio.get_running_loop()
+
+        def handle(signum: int, _frame: Any) -> None:
+            del signum
+            with suppress(RuntimeError):
+                loop.call_soon_threadsafe(self.request_shutdown)
+
+        for name in ("SIGINT", "SIGTERM"):
+            sig = getattr(signal, name, None)
+            if sig is None:
+                continue
+            try:
+                signal.signal(sig, handle)
+            except (ValueError, OSError):
+                continue
+
+    async def run(self) -> None:
+        if not self._lock.acquire():
+            raise ConflictError("Another supervisor already holds this host lock")
+        try:
+            self._validate_overrides()
+            self.registry.upsert_host(
+                self.host_id,
+                hostname=self.identity.hostname,
+                os_name=self.identity.os_name,
+                pid=os.getpid(),
+                version=VERSION,
+                status="STARTING",
+                started_at=time.time(),
+            )
+            for worker in self.config.workers:
+                self.registry.ensure_worker(
+                    worker.id,
+                    worker_name=worker.name,
+                    host_id=self.host_id,
+                    task_types=list(worker.task_types),
+                    concurrency=self._effective_concurrency(worker),
+                )
+            if self.config.supervisor.control_enabled:
+                token = rotate_control_token(self.config.host.state_dir)
+                self._control_server = ControlServer(
+                    self,
+                    token,
+                    host=self.config.supervisor.control_host,
+                    port=self.config.supervisor.control_port,
+                    request_timeout_seconds=self.config.supervisor.shutdown_timeout_seconds + 60.0,
+                )
+                await self._control_server.start()
+            self.registry.set_host_status(self.host_id, status="RUNNING")
+            for worker in self.config.workers:
+                if self.registry.get_desired_state(worker.id) != "running":
+                    continue
+                try:
+                    await self._spawn_worker(worker)
+                except Exception as exc:
+                    logger.error(
+                        "supervisor.initial_spawn_failed",
+                        worker_id=worker.id,
+                        error_type=type(exc).__name__,
+                    )
+                    self._schedule_restart(worker.id)
+            self._monitor_task = asyncio.create_task(self._monitor_loop())
+            logger.info(
+                "supervisor.started",
+                host_id=self.host_id,
+                workers=len(self.config.workers),
+                control_port=self.config.supervisor.control_port
+                if self.config.supervisor.control_enabled
+                else None,
+            )
+            await self._shutdown_event.wait()
+        finally:
+            await self._shutdown()
+
+    async def _shutdown(self) -> None:
+        if self._shutdown_started:
+            return
+        self._shutdown_started = True
+        self._stopping = True
+        logger.info("supervisor.stopping")
+        with suppress(Exception):
+            self.registry.set_host_status(self.host_id, status="STOPPING")
+        if self._control_server is not None:
+            with suppress(Exception):
+                await self._control_server.stop()
+            self._control_server = None
+        if self._monitor_task is not None and not self._monitor_task.done():
+            self._monitor_task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await self._monitor_task
+        await self._stop_all_processes()
+        if self._lock.held:
+            with suppress(ComexError):
+                self.registry.set_host_status(self.host_id, status="STOPPED")
+            self._lock.release()
+        logger.info("supervisor.stopped")
+
+    async def _stop_all_processes(self) -> None:
+        items = list(self._processes.items())
+        if not items:
+            return
+        for worker_id, proc in items:
+            if proc.returncode is None:
+                self._expected_stop.add(worker_id)
+                await self._send_control(proc, "STOP")
+        deadline = time.monotonic() + self.config.supervisor.shutdown_timeout_seconds + 5.0
+        while time.monotonic() < deadline:
+            if all(proc.returncode is not None for _worker_id, proc in items):
+                break
+            await asyncio.sleep(0.1)
+        for worker_id, proc in items:
+            if proc.returncode is None:
+                self._expected_stop.add(worker_id)
+                await self._terminate(proc)
+        watchers = list(self._watchers.values())
+        if watchers:
+            with suppress(Exception):
+                await asyncio.wait_for(
+                    asyncio.gather(*watchers, return_exceptions=True), timeout=10.0
+                )
+
+    # ---- Spawn and watch --------------------------------------------------
+    def _validate_overrides(self) -> None:
+        total = 0
+        for worker in self.config.workers:
+            effective = self._effective_concurrency(worker)
+            if effective < 1 or effective > 64:
+                raise ConfigError(
+                    f"Persisted concurrency override for {worker.id!r} is outside 1..64"
+                )
+            total += effective
+        if total > self.config.supervisor.max_concurrent_tasks:
+            raise ConfigError(
+                "Persisted worker concurrency overrides exceed supervisor.max_concurrent_tasks; scale down before restarting"
+            )
+
+    def _effective_concurrency(self, worker: WorkerConfig) -> int:
+        controls = self.registry.controls()
+        override = controls.get(worker.id, {}).get("concurrency_override")
+        if override is None:
+            return worker.concurrency
+        try:
+            return int(override)
+        except (TypeError, ValueError):
+            return worker.concurrency
+
+    def _schedule_restart(self, worker_id: str) -> float:
+        attempts = self._restart_attempts.get(worker_id, 0)
+        delay = backoff_seconds(
+            attempts,
+            initial=self.config.supervisor.restart_initial_seconds,
+            maximum=self.config.supervisor.restart_max_seconds,
+            jitter=0.2,
+        )
+        self._restart_attempts[worker_id] = attempts + 1
+        self._next_restart[worker_id] = time.monotonic() + delay
+        return delay
+
+    def _action_lock(self, worker_id: str) -> asyncio.Lock:
+        lock = self._action_locks.get(worker_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._action_locks[worker_id] = lock
+        return lock
+
+    async def _spawn_worker(self, worker: WorkerConfig) -> None:
+        effective = self._effective_concurrency(worker)
+        self.registry.ensure_worker(
+            worker.id,
+            worker_name=worker.name,
+            host_id=self.host_id,
+            task_types=list(worker.task_types),
+            concurrency=effective,
+        )
+        command = [
+            sys.executable,
+            "-m",
+            "comex_worker.runtime.worker_process",
+            "--config",
+            str(self.config_path),
+            "--worker-id",
+            worker.id,
+            "--host-id",
+            self.host_id,
+            "--concurrency",
+            str(effective),
+            "--stdin-control",
+        ]
+        log_file = worker_log_file(self.config.logging.file, worker.id)
+        if log_file is not None:
+            command.extend(["--log-file", str(log_file)])
+        env = dict(os.environ)
+        env["PYTHONUNBUFFERED"] = "1"
+        proc = await asyncio.create_subprocess_exec(
+            *command,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=None,
+            stderr=None,
+            env=env,
+            cwd=str(self.config_path.parent),
+        )
+        self._processes[worker.id] = proc
+        self._started_at[worker.id] = time.monotonic()
+        self._expected_stop.discard(worker.id)
+        self.registry.prepare_worker_launch(worker.id, pid=proc.pid, concurrency=effective)
+        watcher = asyncio.create_task(self._watch_worker(worker, proc, effective))
+        self._watchers[worker.id] = watcher
+        logger.info(
+            "supervisor.worker_spawned",
+            worker_id=worker.id,
+            pid=proc.pid,
+            concurrency=effective,
+        )
+
+    async def _watch_worker(
+        self, worker: WorkerConfig, proc: asyncio.subprocess.Process, effective: int
+    ) -> None:
+        del effective
+        worker_id = worker.id
+        try:
+            code = await proc.wait()
+        except asyncio.CancelledError:
+            with suppress(Exception):
+                if self._processes.get(worker_id) is proc:
+                    self._processes.pop(worker_id, None)
+                self._watchers.pop(worker_id, None)
+            raise
+        if self._processes.get(worker_id) is proc:
+            self._processes.pop(worker_id, None)
+        self._started_at.pop(worker_id, None)
+        expected = (
+            self._stopping
+            or worker_id in self._expected_stop
+            or self.registry.get_desired_state(worker_id) != "running"
+        )
+        self._expected_stop.discard(worker_id)
+        if expected:
+            self._restart_attempts.pop(worker_id, None)
+            self._next_restart.pop(worker_id, None)
+            with suppress(ComexError):
+                if code == 0:
+                    self.registry.set_worker_status(
+                        worker_id,
+                        WorkerState.STOPPED.value,
+                        process_alive=False,
+                        clear_error=True,
+                        last_heartbeat=time.time(),
+                    )
+                else:
+                    self.registry.set_worker_status(
+                        worker_id,
+                        WorkerState.STOPPED.value,
+                        process_alive=False,
+                        error_code=ErrorCode.WORKER_RUNTIME.value,
+                        last_heartbeat=time.time(),
+                    )
+            logger.info("supervisor.worker_stopped", worker_id=worker_id, exit_code=code)
+        else:
+            attempts = self._restart_attempts.get(worker_id, 0)
+            delay = self._schedule_restart(worker_id)
+            with suppress(ComexError):
+                self.registry.set_worker_status(
+                    worker_id,
+                    WorkerState.CRASHED.value,
+                    process_alive=False,
+                    error_code=ErrorCode.WORKER_RUNTIME.value,
+                    restart_count=attempts + 1,
+                )
+            logger.error(
+                "supervisor.worker_crashed",
+                worker_id=worker_id,
+                exit_code=code,
+                restart_delay_seconds=round(delay, 3),
+                restart_attempt=attempts + 1,
+            )
+        self._watchers.pop(worker_id, None)
+
+    async def _monitor_loop(self) -> None:
+        interval = max(0.5, self.config.supervisor.heartbeat_interval_seconds)
+        while not self._stopping:
+            try:
+                self._heartbeat_host()
+                self._mark_stale_workers()
+                self._reset_stable_attempts()
+                await self._ensure_workers()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.error("supervisor.monitor_iteration_failed", error_type=type(exc).__name__)
+            try:
+                await asyncio.wait_for(self._shutdown_event.wait(), timeout=interval)
+                return
+            except TimeoutError:
+                continue
+
+    def _heartbeat_host(self) -> None:
+        try:
+            self.registry.heartbeat_host(self.host_id, status="RUNNING")
+        except ComexError as exc:
+            logger.warning("supervisor.host_heartbeat_failed", error_code=exc.code.value)
+
+    def _mark_stale_workers(self) -> None:
+        now = time.time()
+        for worker in self.config.workers:
+            if worker.id not in self._processes:
+                continue
+            row = self.registry.get_worker(worker.id)
+            if row is None:
+                continue
+            last = row.get("last_heartbeat")
+            status = str(row.get("service_status") or "")
+            if (
+                last is not None
+                and now - float(last) > self.config.supervisor.heartbeat_stale_seconds
+                and status
+                not in {
+                    WorkerState.UNHEALTHY.value,
+                    WorkerState.DRAINING.value,
+                    WorkerState.STOPPING.value,
+                    WorkerState.STOPPED.value,
+                    WorkerState.CRASHED.value,
+                }
+            ):
+                try:
+                    self.registry.set_worker_status(
+                        worker.id,
+                        WorkerState.UNHEALTHY.value,
+                        error_code=ErrorCode.WORKER_RUNTIME.value,
+                    )
+                    logger.warning(
+                        "supervisor.worker_unhealthy",
+                        worker_id=worker.id,
+                        heartbeat_age_seconds=round(now - float(last), 3),
+                    )
+                except ComexError as exc:
+                    logger.warning(
+                        "supervisor.stale_mark_failed",
+                        worker_id=worker.id,
+                        error_code=exc.code.value,
+                    )
+
+    def _reset_stable_attempts(self) -> None:
+        now = time.monotonic()
+        for worker_id, started in list(self._started_at.items()):
+            if (
+                self._restart_attempts.get(worker_id, 0)
+                and worker_id in self._processes
+                and now - started >= self.config.supervisor.stable_seconds
+            ):
+                self._restart_attempts[worker_id] = 0
+                self._next_restart.pop(worker_id, None)
+                logger.info("supervisor.worker_stable", worker_id=worker_id)
+
+    async def _ensure_workers(self) -> None:
+        for worker in self.config.workers:
+            if self._stopping:
+                return
+            if worker.id in self._processes:
+                continue
+            if self.registry.get_desired_state(worker.id) != "running":
+                continue
+            if time.monotonic() < self._next_restart.get(worker.id, 0.0):
+                continue
+            async with self._action_lock(worker.id):
+                if worker.id in self._processes:
+                    continue
+                if self.registry.get_desired_state(worker.id) != "running":
+                    continue
+                try:
+                    await self._spawn_worker(worker)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    delay = self._schedule_restart(worker.id)
+                    logger.error(
+                        "supervisor.spawn_failed",
+                        worker_id=worker.id,
+                        error_type=type(exc).__name__,
+                        retry_delay_seconds=round(delay, 3),
+                    )
+
+    # ---- Process control helpers -----------------------------------------
+    async def _send_control(self, proc: asyncio.subprocess.Process, command: str) -> None:
+        stdin = proc.stdin
+        if stdin is None:
+            return
+        try:
+            stdin.write(f"{command}\n".encode("ascii"))
+            await stdin.drain()
+        except (ConnectionError, BrokenPipeError, ProcessLookupError, RuntimeError):
+            pass
+
+    async def _wait_exit(self, proc: asyncio.subprocess.Process, timeout: float) -> bool:
+        if proc.returncode is not None:
+            return True
+        try:
+            await asyncio.wait_for(asyncio.shield(proc.wait()), timeout=timeout)
+            return True
+        except TimeoutError:
+            return proc.returncode is not None
+
+    async def _terminate(self, proc: asyncio.subprocess.Process) -> None:
+        if proc.returncode is not None:
+            return
+        with suppress(ProcessLookupError):
+            proc.terminate()
+        if await self._wait_exit(proc, timeout=5.0):
+            return
+        with suppress(ProcessLookupError):
+            proc.kill()
+        await self._wait_exit(proc, timeout=3.0)
+
+    async def _await_watcher(self, worker_id: str) -> None:
+        watcher = self._watchers.get(worker_id)
+        if watcher is not None and watcher is not asyncio.current_task():
+            with suppress(Exception):
+                await asyncio.gather(watcher, return_exceptions=True)
+
+    def _require_worker(self, worker_id: str) -> WorkerConfig:
+        try:
+            return self.config.worker(worker_id)
+        except ConfigError as exc:
+            raise NotFoundError(f"Unknown worker {worker_id!r}") from exc
+
+    # ---- Control actions --------------------------------------------------
+    async def _start_worker_locked(self, worker: WorkerConfig) -> None:
+        self.registry.set_desired_state(worker.id, "running")
+        self._restart_attempts.pop(worker.id, None)
+        self._next_restart.pop(worker.id, None)
+        proc = self._processes.get(worker.id)
+        if proc is not None and proc.returncode is None:
+            return
+        if proc is not None:
+            await self._wait_exit(proc, timeout=0.1)
+        await self._await_watcher(worker.id)
+        if worker.id in self._processes:
+            return
+        try:
+            await self._spawn_worker(worker)
+        except Exception as exc:
+            self._schedule_restart(worker.id)
+            raise WorkerRuntimeError("Failed to start worker process") from exc
+
+    async def _stop_worker_locked(self, worker: WorkerConfig, *, command: str) -> None:
+        self.registry.set_desired_state(worker.id, "stopped")
+        self._restart_attempts.pop(worker.id, None)
+        self._next_restart.pop(worker.id, None)
+        proc = self._processes.get(worker.id)
+        if proc is not None and proc.returncode is None:
+            self._expected_stop.add(worker.id)
+            await self._send_control(proc, command)
+            exited = await self._wait_exit(
+                proc, timeout=self.config.supervisor.shutdown_timeout_seconds + 5.0
+            )
+            if not exited:
+                await self._terminate(proc)
+        await self._await_watcher(worker.id)
+        if worker.id not in self._processes:
+            with suppress(ComexError):
+                self.registry.set_worker_status(
+                    worker.id,
+                    WorkerState.STOPPED.value,
+                    process_alive=False,
+                )
+
+    async def start_worker(self, worker_id: str) -> dict[str, Any]:
+        worker = self._require_worker(worker_id)
+        async with self._action_lock(worker_id):
+            await self._start_worker_locked(worker)
+        return self._worker_view(worker_id)
+
+    async def stop_worker(self, worker_id: str) -> dict[str, Any]:
+        worker = self._require_worker(worker_id)
+        async with self._action_lock(worker_id):
+            await self._stop_worker_locked(worker, command="STOP")
+        return self._worker_view(worker_id)
+
+    async def drain_worker(self, worker_id: str) -> dict[str, Any]:
+        worker = self._require_worker(worker_id)
+        async with self._action_lock(worker_id):
+            await self._stop_worker_locked(worker, command="DRAIN")
+        return self._worker_view(worker_id)
+
+    async def restart_worker(self, worker_id: str) -> dict[str, Any]:
+        worker = self._require_worker(worker_id)
+        async with self._action_lock(worker_id):
+            await self._stop_worker_locked(worker, command="STOP")
+            await self._start_worker_locked(worker)
+        return self._worker_view(worker_id)
+
+    async def scale_worker(self, worker_id: str, concurrency: int) -> dict[str, Any]:
+        worker = self._require_worker(worker_id)
+        if isinstance(concurrency, bool) or not isinstance(concurrency, int):
+            raise RequestValidationError("concurrency must be an integer")
+        if concurrency < 1 or concurrency > 64:
+            raise RequestValidationError("concurrency must be between 1 and 64")
+        async with self._action_lock(worker_id):
+            total = concurrency + sum(
+                self._effective_concurrency(other)
+                for other in self.config.workers
+                if other.id != worker_id
+            )
+            if total > self.config.supervisor.max_concurrent_tasks:
+                raise ConflictError("Requested concurrency exceeds supervisor.max_concurrent_tasks")
+            self.registry.set_concurrency_override(worker_id, concurrency)
+            self.registry.ensure_worker(
+                worker_id,
+                worker_name=worker.name,
+                host_id=self.host_id,
+                task_types=list(worker.task_types),
+                concurrency=concurrency,
+            )
+            running = worker_id in self._processes
+            desired = self.registry.get_desired_state(worker_id)
+            if running and desired == "running":
+                await self._stop_worker_locked(worker, command="STOP")
+                await self._start_worker_locked(worker)
+            elif not running and desired == "running":
+                await self._start_worker_locked(worker)
+        return self._worker_view(worker_id)
+
+    def _worker_view(self, worker_id: str) -> dict[str, Any]:
+        status = build_host_status(
+            self.config,
+            self.registry,
+            identity=self.identity,
+            supervisor_running=True,
+        )
+        for worker in status["workers"]:
+            if worker["worker_id"] == worker_id:
+                return dict(worker)
+        raise NotFoundError(f"Unknown worker {worker_id!r}")
+
+    # ---- Control backend --------------------------------------------------
+    async def status(self) -> dict[str, Any]:
+        return build_host_status(
+            self.config,
+            self.registry,
+            identity=self.identity,
+            supervisor_running=True,
+        )
+
+    async def shutdown(self) -> None:
+        self.request_shutdown()
+
+    async def metrics(self) -> str:
+        status = await self.status()
+        snapshot = await asyncio.to_thread(
+            compute_metrics, self.config, self.registry, status["workers"]
+        )
+        return render_prometheus(snapshot)
+
+    async def action(self, action: str, worker_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        self._require_worker(worker_id)
+        if action == "scale":
+            if set(payload) != {"concurrency"}:
+                raise RequestValidationError('scale requires JSON body {"concurrency": <int>}')
+            worker = await self.scale_worker(worker_id, payload["concurrency"])
+        elif action in {"start", "stop", "restart", "drain"}:
+            if payload:
+                raise RequestValidationError("This control action takes no request body")
+            if action == "start":
+                worker = await self.start_worker(worker_id)
+            elif action == "stop":
+                worker = await self.stop_worker(worker_id)
+            elif action == "restart":
+                worker = await self.restart_worker(worker_id)
+            else:
+                worker = await self.drain_worker(worker_id)
+        else:
+            raise NotFoundError("Unknown control action")
+        return {"action": action, "worker": worker}

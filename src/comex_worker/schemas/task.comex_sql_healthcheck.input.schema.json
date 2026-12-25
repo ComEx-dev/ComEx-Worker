@@ -1,0 +1,20 @@
+{
+  "$id": "https://github.com/ComEx-dev/ComEx-Worker/schemas/task/comex.sql.healthcheck.input.schema.json",
+  "additionalProperties": false,
+  "properties": {
+    "request_id": {
+      "title": "Request Id",
+      "type": "string"
+    },
+    "resource_id": {
+      "title": "Resource Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "request_id",
+    "resource_id"
+  ],
+  "title": "comex.sql.healthcheck input",
+  "type": "object"
+}

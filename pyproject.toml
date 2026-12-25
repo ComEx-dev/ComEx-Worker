@@ -1,0 +1,117 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "comex-worker"
+version = "0.1.0"
+description = "Secure distributed execution runtime between Conductor OSS and private corporate resources"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "Proprietary" }
+authors = [{ name = "ComEx Engineering" }]
+keywords = ["conductor", "worker", "mssql", "data-extraction", "security"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: System :: Distributed Computing",
+  "Topic :: Database",
+]
+dependencies = [
+  "boto3>=1.35,<2",
+  "httpx>=0.28,<1",
+  "opentelemetry-api>=1.29,<2",
+  "opentelemetry-sdk>=1.29,<2",
+  "opentelemetry-exporter-otlp-proto-http>=1.29,<2",
+  "psutil>=6,<8",
+  "pyarrow>=18,<24",
+  "pydantic>=2.10,<3",
+  "pyodbc>=5.2,<6",
+  "PyYAML>=6,<7",
+  "rich>=13,<15",
+  "sqlglot>=27,<30",
+  "structlog>=24,<26",
+  "typer>=0.15,<1",
+  "pywin32>=308; sys_platform == 'win32'",
+]
+
+[project.optional-dependencies]
+dev = [
+  "conductor-python==2.1.0",
+  "mypy>=1.14,<2",
+  "pip-audit>=2.8,<3",
+  "pytest>=8.3,<9",
+  "pytest-asyncio>=0.25,<2",
+  "pytest-cov>=6,<8",
+  "pytest-timeout>=2.3,<3",
+  "ruff>=0.9,<1",
+  "types-PyYAML",
+  "types-psutil",
+]
+windows = ["pywin32>=308"]
+
+[project.scripts]
+comex-worker = "comex_worker.cli.app:main"
+
+[project.urls]
+Repository = "https://github.com/ComEx-dev/ComEx-Worker"
+Documentation = "https://github.com/ComEx-dev/ComEx-Worker/tree/main/docs"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/comex_worker"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/comex_worker", "config", "conductor", "deploy", "docs", "examples", "scripts", "tests", "README.md", "SECURITY.md", "AGENTS.md", "pyproject.toml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+timeout = 120
+addopts = "-ra --strict-markers"
+markers = [
+  "integration: tests that exercise multiple components locally",
+  "security: security regression tests",
+  "performance: bounded local performance checks",
+  "windows: Windows-only behavior (skipped elsewhere)",
+  "e2e: end-to-end local process tests",
+]
+
+[tool.coverage.run]
+source = ["comex_worker"]
+omit = ["*/schemas/*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = [".tmp", "dist"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC", "RUF", "S"]
+ignore = ["E501", "S101", "S110", "ASYNC109", "B008", "RUF012", "SIM105"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["B017", "S105", "S106", "S107", "S311", "S603", "S607", "SIM117", "S112", "ASYNC230"]
+"src/comex_worker/services/**" = ["S603", "S607"]
+"src/comex_worker/supervisor/launcher.py" = ["S603"]
+"src/comex_worker/core/config.py" = ["S105"]
+"src/comex_worker/supervisor/control.py" = ["S105"]
+"src/comex_worker/registry/store.py" = ["S608"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["comex_worker"]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["src/comex_worker"]
+ignore_missing_imports = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+no_implicit_optional = true
+check_untyped_defs = true
+disallow_untyped_defs = true
+follow_imports = "silent"
+exclude = ["src/comex_worker/schemas"]
