@@ -18,5 +18,6 @@ build/
 *.key
 var/
 state/
+.dsh-mattskillsdeck-cache/
 .coverage.*
 coverage.xml

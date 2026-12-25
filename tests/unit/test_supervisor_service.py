@@ -28,6 +28,7 @@ def test_instance_lock_prevents_duplicate_supervisors(tmp_path: Path) -> None:
     first.release()
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="systemd is Linux-only")
 def test_systemd_unit_rendering_has_hardening_and_no_secrets(dev_project: Any) -> None:
     config = dev_project.config.model_copy(deep=True)
     config.host.service_account = "comex-worker"

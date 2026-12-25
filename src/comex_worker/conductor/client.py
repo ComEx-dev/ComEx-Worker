@@ -161,6 +161,10 @@ class ConductorClient:
         except httpx.ProxyError as exc:
             raise ProxyError("Conductor connection failed through the configured proxy") from exc
         except httpx.TimeoutException as exc:
+            if isinstance(exc, httpx.ConnectTimeout) and _proxy_in_use(self._config, url):
+                raise ProxyError(
+                    "Conductor connection timed out through the configured proxy"
+                ) from exc
             raise NetworkError("Conductor request timed out", retryable=True) from exc
         except httpx.ConnectError as exc:
             if _tls_failure(exc):
