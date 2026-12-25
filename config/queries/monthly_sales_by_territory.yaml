@@ -1,0 +1,31 @@
+id: monthly_sales_by_territory
+version: 1
+title: Monthly sales by territory
+description: Example registered template; edit table and column names to the approved reporting view.
+resource_id: sales-reporting
+policy_id: sales-readonly
+sql: |
+  SELECT
+    territory,
+    SUM(amount) AS total_amount,
+    COUNT(*) AS order_count
+  FROM sales.MonthlyTerritorySales
+  WHERE fiscal_year = :year
+    AND (:territory IS NULL OR territory = :territory)
+  GROUP BY territory
+  ORDER BY territory
+parameters:
+  - name: year
+    type: integer
+    required: true
+    minimum: 2020
+    maximum: 2100
+  - name: territory
+    type: string
+    required: false
+    default: null
+    max_length: 64
+limits:
+  max_rows: 10000
+  max_bytes: 16777216
+  timeout_seconds: 60

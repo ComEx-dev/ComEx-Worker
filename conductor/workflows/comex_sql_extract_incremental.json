@@ -1,0 +1,48 @@
+{
+  "name": "comex_sql_extract_incremental",
+  "version": 1,
+  "schemaVersion": 2,
+  "ownerEmail": "comex-ops@hecvncomex.com",
+  "inputParameters": [
+    "request_id",
+    "idempotency_key",
+    "resource_id",
+    "template_id",
+    "parameters",
+    "destination_id",
+    "output_format",
+    "compression",
+    "watermark_since",
+    "watermark_until"
+  ],
+  "tasks": [
+    {
+      "name": "comex.sql.extract",
+      "taskReferenceName": "extract",
+      "type": "SIMPLE",
+      "inputParameters": {
+        "request_id": "${workflow.input.request_id}",
+        "idempotency_key": "${workflow.input.idempotency_key}",
+        "resource_id": "${workflow.input.resource_id}",
+        "template_id": "${workflow.input.template_id}",
+        "parameters": "${workflow.input.parameters}",
+        "destination_id": "${workflow.input.destination_id}",
+        "output_format": "${workflow.input.output_format}",
+        "compression": "${workflow.input.compression}",
+        "watermark": {
+          "since": "${workflow.input.watermark_since}",
+          "until": "${workflow.input.watermark_until}"
+        }
+      }
+    }
+  ],
+  "outputParameters": {
+    "artifact_id": "${extract.output.artifact_id}",
+    "artifact_ref": "${extract.output.artifact_ref}",
+    "row_count": "${extract.output.row_count}",
+    "watermark": "${extract.output.watermark}",
+    "sha256": "${extract.output.sha256}"
+  },
+  "timeoutPolicy": "TIME_OUT_WF",
+  "timeoutSeconds": 1800
+}

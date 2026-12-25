@@ -1,0 +1,12 @@
+{
+  "request_id": "req-query-001",
+  "correlation_id": "corr-query-001",
+  "idempotency_key": "idem-query-001",
+  "requester": "commercial-analyst",
+  "resource_id": "sales-reporting",
+  "template_id": "monthly_sales_by_territory",
+  "parameters": {
+    "year": 2026,
+    "territory": "North"
+  }
+}

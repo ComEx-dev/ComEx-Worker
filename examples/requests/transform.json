@@ -1,0 +1,18 @@
+{
+  "request_id": "req-transform-001",
+  "idempotency_key": "idem-transform-001",
+  "artifact_id": "art_replace_with_extract_artifact",
+  "operations": [
+    {
+      "op": "filter",
+      "conditions": [
+        {"column": "territory", "operator": "eq", "value": "North"}
+      ]
+    },
+    {"op": "select", "columns": ["order_id", "amount", "updated_at"]},
+    {"op": "limit", "count": 1000}
+  ],
+  "output_format": "csv",
+  "compression": "gzip",
+  "destination_id": "local-artifacts"
+}

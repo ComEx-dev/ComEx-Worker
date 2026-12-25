@@ -1,0 +1,28 @@
+id: sales_incremental_extract
+version: 1
+title: Incremental sales extraction
+description: Watermark-window extraction example. Pair with comex_sql_extract_incremental.
+resource_id: sales-reporting
+policy_id: sales-readonly
+sql: |
+  SELECT order_id, customer_id, territory, amount, updated_at
+  FROM sales.Orders
+  WHERE updated_at >= :since
+    AND updated_at < :until
+  ORDER BY order_id
+parameters:
+  - name: since
+    type: datetime
+    required: true
+  - name: until
+    type: datetime
+    required: true
+watermark:
+  column: updated_at
+  since_parameter: since
+  until_parameter: until
+limits:
+  max_rows: 1000000
+  max_bytes: 1073741824
+  timeout_seconds: 300
+  batch_rows: 5000

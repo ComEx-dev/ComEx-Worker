@@ -1,0 +1,43 @@
+{
+  "name": "comex_sql_extract_dagster",
+  "version": 1,
+  "schemaVersion": 2,
+  "ownerEmail": "comex-ops@hecvncomex.com",
+  "inputParameters": [
+    "request_id",
+    "idempotency_key",
+    "resource_id",
+    "template_id",
+    "parameters",
+    "destination_id",
+    "output_format",
+    "compression"
+  ],
+  "tasks": [
+    {
+      "name": "comex.sql.extract",
+      "taskReferenceName": "extract",
+      "type": "SIMPLE",
+      "inputParameters": {
+        "request_id": "${workflow.input.request_id}",
+        "idempotency_key": "${workflow.input.idempotency_key}",
+        "resource_id": "${workflow.input.resource_id}",
+        "template_id": "${workflow.input.template_id}",
+        "parameters": "${workflow.input.parameters}",
+        "destination_id": "${workflow.input.destination_id}",
+        "output_format": "${workflow.input.output_format}",
+        "compression": "${workflow.input.compression}"
+      }
+    }
+  ],
+  "outputParameters": {
+    "artifact_id": "${extract.output.artifact_id}",
+    "artifact_ref": "${extract.output.artifact_ref}",
+    "sha256": "${extract.output.sha256}",
+    "row_count": "${extract.output.row_count}",
+    "expires_at": "${extract.output.expires_at}",
+    "destination_id": "${extract.output.destination_id}"
+  },
+  "timeoutPolicy": "TIME_OUT_WF",
+  "timeoutSeconds": 1800
+}

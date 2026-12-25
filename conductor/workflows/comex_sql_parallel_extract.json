@@ -1,0 +1,82 @@
+{
+  "name": "comex_sql_parallel_extract",
+  "version": 1,
+  "schemaVersion": 2,
+  "ownerEmail": "comex-ops@hecvncomex.com",
+  "inputParameters": [
+    "request_id",
+    "idempotency_key_a",
+    "idempotency_key_b",
+    "resource_id_a",
+    "resource_id_b",
+    "template_id_a",
+    "template_id_b",
+    "parameters_a",
+    "parameters_b",
+    "destination_id",
+    "output_format",
+    "compression"
+  ],
+  "tasks": [
+    {
+      "name": "fork",
+      "taskReferenceName": "fork_extract",
+      "type": "FORK_JOIN",
+      "inputParameters": {},
+      "forkTasks": [
+        [
+          {
+            "name": "comex.sql.extract",
+            "taskReferenceName": "extract_a",
+            "type": "SIMPLE",
+            "inputParameters": {
+              "request_id": "${workflow.input.request_id}",
+              "idempotency_key": "${workflow.input.idempotency_key_a}",
+              "resource_id": "${workflow.input.resource_id_a}",
+              "template_id": "${workflow.input.template_id_a}",
+              "parameters": "${workflow.input.parameters_a}",
+              "destination_id": "${workflow.input.destination_id}",
+              "output_format": "${workflow.input.output_format}",
+              "compression": "${workflow.input.compression}"
+            }
+          }
+        ],
+        [
+          {
+            "name": "comex.sql.extract",
+            "taskReferenceName": "extract_b",
+            "type": "SIMPLE",
+            "inputParameters": {
+              "request_id": "${workflow.input.request_id}",
+              "idempotency_key": "${workflow.input.idempotency_key_b}",
+              "resource_id": "${workflow.input.resource_id_b}",
+              "template_id": "${workflow.input.template_id_b}",
+              "parameters": "${workflow.input.parameters_b}",
+              "destination_id": "${workflow.input.destination_id}",
+              "output_format": "${workflow.input.output_format}",
+              "compression": "${workflow.input.compression}"
+            }
+          }
+        ]
+      ]
+    },
+    {
+      "name": "join",
+      "taskReferenceName": "join_extract",
+      "type": "JOIN",
+      "joinOn": [
+        "extract_a",
+        "extract_b"
+      ],
+      "inputParameters": {}
+    }
+  ],
+  "outputParameters": {
+    "artifact_a": "${extract_a.output.artifact_id}",
+    "artifact_b": "${extract_b.output.artifact_id}",
+    "row_count_a": "${extract_a.output.row_count}",
+    "row_count_b": "${extract_b.output.row_count}"
+  },
+  "timeoutPolicy": "TIME_OUT_WF",
+  "timeoutSeconds": 1800
+}

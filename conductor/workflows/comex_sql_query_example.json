@@ -1,0 +1,32 @@
+{
+  "name": "comex_sql_query_example",
+  "version": 1,
+  "schemaVersion": 2,
+  "ownerEmail": "comex-ops@hecvncomex.com",
+  "inputParameters": [
+    "request_id",
+    "idempotency_key",
+    "resource_id",
+    "template_id",
+    "parameters"
+  ],
+  "tasks": [
+    {
+      "name": "comex.sql.query",
+      "taskReferenceName": "query",
+      "type": "SIMPLE",
+      "inputParameters": {
+        "request_id": "${workflow.input.request_id}",
+        "idempotency_key": "${workflow.input.idempotency_key}",
+        "resource_id": "${workflow.input.resource_id}",
+        "template_id": "${workflow.input.template_id}",
+        "parameters": "${workflow.input.parameters}"
+      }
+    }
+  ],
+  "outputParameters": {
+    "result": "${query.output}"
+  },
+  "timeoutPolicy": "TIME_OUT_WF",
+  "timeoutSeconds": 180
+}

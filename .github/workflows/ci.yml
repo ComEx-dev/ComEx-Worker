@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality-linux:
+    name: Quality and tests (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.12.10"
+          enable-cache: true
+      - name: Install Python and dependencies
+        run: |
+          uv python install 3.12
+          uv sync --frozen --extra dev
+      - name: Lint
+        run: |
+          uv run ruff check src tests scripts examples
+          uv run ruff format --check src tests scripts examples
+      - name: Type check
+        run: uv run mypy
+      - name: Schema and Conductor metadata drift checks
+        run: |
+          uv run python scripts/generate_schemas.py --check
+          uv run python scripts/validate_conductor_metadata.py
+      - name: Test suite
+        run: uv run pytest -q --timeout=120
+      - name: Build Python artifacts
+        run: uv build --out-dir dist
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: python-dist
+          path: dist/
+          if-no-files-found: error
+
+  tests-windows:
+    name: Tests (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.12.10"
+          enable-cache: true
+      - name: Install Python and dependencies
+        run: |
+          uv python install 3.12
+          uv sync --frozen --extra dev
+      - name: Lint
+        run: |
+          uv run ruff check src tests scripts examples
+          uv run ruff format --check src tests scripts examples
+      - name: Windows test suite (no POSIX e2e, no performance gate)
+        run: uv run pytest -q --timeout=120 -m "not e2e and not performance"
+
+  docker-build:
+    name: Docker build and CLI smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: quality-linux
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Build image
+        run: docker build -t comex-worker:ci .
+      - name: Smoke test packaged CLI and ODBC driver
+        run: |
+          docker run --rm --entrypoint comex-worker comex-worker:ci version
+          docker run --rm --entrypoint comex-worker comex-worker:ci --help >/dev/null
+          docker run --rm --entrypoint odbcinst comex-worker:ci -q -d

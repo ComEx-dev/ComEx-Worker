@@ -1,0 +1,138 @@
+# Production-shaped example for the deployed Conductor 3.34.12 worker gateway.
+# Replace database/table/procedure placeholders with approved ComEx metadata.
+# Secrets are referenced, never embedded. See docs/operations/runbook.md.
+schema_version: 1
+host:
+  id: null
+  environment: production
+  state_dir: ${COMEX_WORKER_STATE_DIR:-/var/lib/comex-worker}
+  queries_dir: ${COMEX_WORKER_QUERIES_DIR:-/etc/comex-worker/queries}
+  service_account: comex-worker
+  service_group: comex-worker
+supervisor:
+  max_workers: 4
+  max_concurrent_tasks: 8
+  max_sql_connections: 16
+  heartbeat_interval_seconds: 5
+  heartbeat_stale_seconds: 20
+  shutdown_timeout_seconds: 30
+  restart_initial_seconds: 1
+  restart_max_seconds: 60
+  stable_seconds: 60
+  control_enabled: true
+  control_host: 127.0.0.1
+  control_port: 8765
+  memory_max_mb: 4096
+limits:
+  max_artifact_bytes: 5368709120
+  max_temp_bytes: 5368709120
+  max_task_seconds: 900
+  max_batch_rows: 5000
+  min_free_disk_bytes: 134217728
+  idempotency_stale_seconds: 1800
+  cleanup_interval_seconds: 300
+  execution_retention_days: 30
+conductor:
+  base_url: https://worker.hecvncomex.com/api
+  username: win-sql-01
+  password_ref: env:COMEX_WORKER_PASSWORD
+  expected_auth_realm: ComEx worker
+  ca_bundle: /etc/comex-worker/trust/approved-ca-bundle.pem
+  verify: true
+  http2: false
+  proxy: null
+  trust_env: true
+  connect_timeout_seconds: 10
+  read_timeout_seconds: 30
+  poll_timeout_ms: 1000
+  update_retries: 3
+  backoff_initial_seconds: 1
+  backoff_max_seconds: 30
+  circuit_failure_threshold: 5
+  circuit_reset_seconds: 15
+resources:
+  sales-reporting:
+    type: mssql
+    driver: "ODBC Driver 18 for SQL Server"
+    server: sql.corp.example
+    port: 1433
+    database: Reporting
+    authentication: sql
+    username: comex_worker_ro
+    password_ref: env:COMEX_SQL_PASSWORD
+    encrypt: true
+    trust_server_certificate: false
+    connect_timeout_seconds: 10
+    query_timeout_seconds: 60
+    pool:
+      max_connections: 4
+      acquire_timeout_seconds: 15
+sql_policies:
+  sales-readonly:
+    resource_id: sales-reporting
+    allowed_schemas: [sales, dbo]
+    allowed_tables:
+      - sales.MonthlyTerritorySales
+      - sales.Orders
+      - dbo.SalesOrder
+    allowed_views:
+      - sales.OpenOrders
+    allowed_templates:
+      - monthly_sales_by_territory
+      - sales_incremental_extract
+    allow_restricted_sql: false
+    allow_procedures: true
+    allowed_procedures:
+      - name: sales.usp_MonthlySales
+        parameters:
+          - name: year
+            type: integer
+            required: true
+            minimum: 2020
+            maximum: 2100
+          - name: territory
+            type: string
+            required: false
+            max_length: 64
+    max_rows: 5000000
+    max_bytes: 2147483648
+    timeout_seconds: 300
+    max_batch_rows: 5000
+    inline_max_rows: 1000
+    inline_max_bytes: 1048576
+storage:
+  destinations:
+    - id: local-artifacts
+      type: local
+      allowed_resources: [sales-reporting]
+      allowed_formats: [jsonl, csv, parquet]
+      default_ttl_seconds: 86400
+      max_ttl_seconds: 604800
+      root: ${COMEX_WORKER_ARTIFACTS_DIR:-/var/lib/comex-worker/artifacts}
+workers:
+  - id: win-sql-01
+    name: Corporate Sales SQL Worker
+    task_types:
+      - comex.sql.query
+      - comex.sql.extract
+      - comex.sql.procedure
+      - comex.sql.healthcheck
+      - comex.data.transform
+      - comex.data.export
+      - comex.worker.healthcheck
+    concurrency: 4
+    poll_interval_ms: 1000
+    max_poll_interval_ms: 30000
+    resources: [sales-reporting]
+    policies:
+      sales-reporting: sales-readonly
+logging:
+  level: INFO
+  file: ${COMEX_WORKER_LOG_FILE:-/var/log/comex-worker/comex-worker.log}
+  rotation_mb: 20
+  backup_count: 10
+  event_log: false
+tracing:
+  enabled: false
+  service_name: comex-worker
+  sample_ratio: 0.1

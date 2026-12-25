@@ -1,0 +1,78 @@
+{
+  "name": "comex_sql_etl",
+  "version": 1,
+  "schemaVersion": 2,
+  "ownerEmail": "comex-ops@hecvncomex.com",
+  "inputParameters": [
+    "request_id",
+    "idempotency_key",
+    "transform_idempotency_key",
+    "export_idempotency_key",
+    "resource_id",
+    "template_id",
+    "parameters",
+    "destination_id",
+    "output_format",
+    "compression",
+    "transform_format",
+    "transform_compression",
+    "operations",
+    "export_destination_id",
+    "export_format",
+    "export_compression"
+  ],
+  "tasks": [
+    {
+      "name": "comex.sql.extract",
+      "taskReferenceName": "extract",
+      "type": "SIMPLE",
+      "inputParameters": {
+        "request_id": "${workflow.input.request_id}",
+        "idempotency_key": "${workflow.input.idempotency_key}",
+        "resource_id": "${workflow.input.resource_id}",
+        "template_id": "${workflow.input.template_id}",
+        "parameters": "${workflow.input.parameters}",
+        "destination_id": "${workflow.input.destination_id}",
+        "output_format": "${workflow.input.output_format}",
+        "compression": "${workflow.input.compression}"
+      }
+    },
+    {
+      "name": "comex.data.transform",
+      "taskReferenceName": "transform",
+      "type": "SIMPLE",
+      "inputParameters": {
+        "request_id": "${workflow.input.request_id}",
+        "idempotency_key": "${workflow.input.transform_idempotency_key}",
+        "artifact_id": "${extract.output.artifact_id}",
+        "operations": "${workflow.input.operations}",
+        "destination_id": "${workflow.input.destination_id}",
+        "output_format": "${workflow.input.transform_format}",
+        "compression": "${workflow.input.transform_compression}"
+      }
+    },
+    {
+      "name": "comex.data.export",
+      "taskReferenceName": "export",
+      "type": "SIMPLE",
+      "inputParameters": {
+        "request_id": "${workflow.input.request_id}",
+        "idempotency_key": "${workflow.input.export_idempotency_key}",
+        "artifact_id": "${transform.output.artifact_id}",
+        "destination_id": "${workflow.input.export_destination_id}",
+        "output_format": "${workflow.input.export_format}",
+        "compression": "${workflow.input.export_compression}"
+      }
+    }
+  ],
+  "outputParameters": {
+    "extracted_artifact": "${extract.output.artifact_id}",
+    "transformed_artifact": "${transform.output.artifact_id}",
+    "exported_artifact": "${export.output.artifact_id}",
+    "final_artifact_ref": "${export.output.artifact_ref}",
+    "final_sha256": "${export.output.sha256}",
+    "final_row_count": "${export.output.row_count}"
+  },
+  "timeoutPolicy": "TIME_OUT_WF",
+  "timeoutSeconds": 1800
+}

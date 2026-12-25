@@ -1,0 +1,33 @@
+# Illustrative unit. `comex-worker service install` renders the authoritative
+# unit with the configured service account, paths and resource limits.
+[Unit]
+Description=ComEx Worker Supervisor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=comex-worker
+Group=comex-worker
+EnvironmentFile=-/etc/comex-worker/comex-worker.env
+WorkingDirectory=/var/lib/comex-worker
+ExecStart=/opt/comex-worker/venv/bin/comex-worker --config /etc/comex-worker/comex-worker.yaml supervisor run
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=45
+KillSignal=SIGTERM
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=comex-worker
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryMax=4096M
+
+[Install]
+WantedBy=multi-user.target

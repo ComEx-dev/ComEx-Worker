@@ -1,0 +1,23 @@
+{
+  "name": "comex.sql.healthcheck",
+  "description": "Fixed read-only SQL connectivity probe against one authorized resource.",
+  "ownerEmail": "comex-ops@hecvncomex.com",
+  "retryCount": 1,
+  "retryLogic": "FIXED",
+  "retryDelaySeconds": 15,
+  "timeoutPolicy": "RETRY",
+  "timeoutSeconds": 60,
+  "responseTimeoutSeconds": 45,
+  "pollTimeoutSeconds": 30,
+  "concurrentExecLimit": 4,
+  "inputKeys": [
+    "request_id",
+    "resource_id"
+  ],
+  "outputKeys": [
+    "request_id",
+    "resource_id",
+    "sql_ok",
+    "latency_ms"
+  ]
+}

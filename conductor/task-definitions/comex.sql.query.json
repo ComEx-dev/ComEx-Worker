@@ -1,0 +1,39 @@
+{
+  "name": "comex.sql.query",
+  "description": "Small, bounded read-only SQL request via registered template, approved procedure-independent query, or restricted SQL.",
+  "ownerEmail": "comex-ops@hecvncomex.com",
+  "retryCount": 1,
+  "retryLogic": "FIXED",
+  "retryDelaySeconds": 15,
+  "timeoutPolicy": "RETRY",
+  "timeoutSeconds": 120,
+  "responseTimeoutSeconds": 90,
+  "pollTimeoutSeconds": 60,
+  "concurrentExecLimit": 4,
+  "inputKeys": [
+    "request_id",
+    "correlation_id",
+    "idempotency_key",
+    "requester",
+    "resource_id",
+    "template_id",
+    "template_version",
+    "parameters",
+    "sql",
+    "output_format",
+    "limits"
+  ],
+  "outputKeys": [
+    "request_id",
+    "correlation_id",
+    "resource_id",
+    "mode",
+    "template_id",
+    "template_version",
+    "procedure",
+    "columns",
+    "rows",
+    "row_count",
+    "duration_ms"
+  ]
+}

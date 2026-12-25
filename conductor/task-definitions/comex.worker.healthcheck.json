@@ -1,0 +1,27 @@
+{
+  "name": "comex.worker.healthcheck",
+  "description": "Report worker identity, state, task types, resources and Conductor readiness.",
+  "ownerEmail": "comex-ops@hecvncomex.com",
+  "retryCount": 0,
+  "retryLogic": "FIXED",
+  "retryDelaySeconds": 15,
+  "timeoutPolicy": "RETRY",
+  "timeoutSeconds": 30,
+  "responseTimeoutSeconds": 25,
+  "pollTimeoutSeconds": 20,
+  "concurrentExecLimit": 4,
+  "inputKeys": [
+    "request_id"
+  ],
+  "outputKeys": [
+    "request_id",
+    "worker_id",
+    "host_id",
+    "version",
+    "status",
+    "task_types",
+    "concurrency",
+    "resources",
+    "conductor_connected"
+  ]
+}
