@@ -4,7 +4,6 @@ import asyncio
 import getpass
 import os
 import platform
-import pwd
 import socket
 import stat
 from dataclasses import dataclass, field
@@ -459,6 +458,8 @@ async def _sql_probe_checks(config: AppConfig, collector: _Collector) -> None:
 def _account_uid(account: str) -> int | None:
     if os.name == "nt":
         return None
+    import pwd
+
     try:
         return pwd.getpwnam(account).pw_uid
     except KeyError:
@@ -494,6 +495,25 @@ def _permission_checks(config: AppConfig, collector: _Collector) -> None:
     expected_uid = _account_uid(account)
     if expected_uid is None:
         expected_uid = _account_uid(default_service_account(config.host.instance_id))
+    if expected_uid is None:
+        collector.fail(
+            "state_permissions",
+            "identity",
+            f"Service account {account!r} could not be resolved on this host",
+            cause="Configured POSIX service account/group does not exist",
+            remediation="Create the per-instance service account or fix host.service_account.",
+        )
+        collector.skip(
+            "config_permissions",
+            "identity",
+            "Service account could not be resolved for ownership verification",
+        )
+        collector.skip(
+            "credential_permissions",
+            "identity",
+            "Service account could not be resolved for ownership verification",
+        )
+        return
 
     state_dir = config.host.state_dir
     if not state_dir.exists():

@@ -203,6 +203,10 @@ def test_systemd_live_install_coexists_and_uninstall_leaves_peer(
     monkeypatch.setattr(systemd.os, "geteuid", lambda: 0)
     monkeypatch.setattr(systemd.os, "chown", lambda *args, **kwargs: None)
     monkeypatch.setattr(systemd.shutil, "which", lambda name: "/usr/bin/systemctl")
+    canonical_default = tmp_path / "canonical" / "sales-a" / "credentials" / "credential.json"
+    monkeypatch.setattr(
+        systemd, "default_credential_path", lambda *, instance_id: canonical_default
+    )
     commands: list[list[str]] = []
     monkeypatch.setattr(systemd, "_run", lambda args, check=True: commands.append(args))
     monkeypatch.setattr(
@@ -227,7 +231,8 @@ def test_systemd_live_install_coexists_and_uninstall_leaves_peer(
     assert stat.S_IMODE(path_a.stat().st_mode) == 0o640
     assert stat.S_IMODE(env_a.stat().st_mode) == 0o600
     assert stat.S_IMODE(config_a.host.state_dir.stat().st_mode) == 0o700
-    assert stat.S_IMODE((config_a.host.state_dir / "credentials").stat().st_mode) == 0o700
+    assert result_a["credential_path"] == str(canonical_default)
+    assert stat.S_IMODE(canonical_default.parent.stat().st_mode) == 0o700
     env_text = env_a.read_text(encoding="utf-8")
     assert "cw_" not in env_text and "COMEX_WORKER_PASSWORD" not in env_text
     assert "COMEX_INSTANCE=sales-a" in env_text
@@ -273,6 +278,12 @@ def test_systemd_status_uses_instance_unit(monkeypatch: pytest.MonkeyPatch) -> N
     assert result["instance_id"] == "sales-a"
     assert result["installed"] is True and result["active"] == "active"
     assert captured and captured[0][2] == "comex-worker@sales-a.service"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="systemd is Linux-only")
+def test_systemd_status_rejects_invalid_instance() -> None:
+    with pytest.raises(WorkerRuntimeError, match="invalid instance_id"):
+        systemd.service_status(instance_id="Bad_ID")
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="POSIX permissions are Linux-only")

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from comex_worker.core.config import AppConfig, load_config
-from comex_worker.core.errors import ComexError
+from comex_worker.core.errors import ComexError, ConfigError
 from comex_worker.security.credentials import default_credential_path
 
 INSTANCE_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{1,31}$")
@@ -40,13 +40,21 @@ def default_service_account(instance_id: str) -> str:
     return f"cw-{digest}-{instance_id[:12]}"
 
 
-def credential_path(config: AppConfig) -> Path | None:
+def credential_path(config: AppConfig, *, credential_source: Path | None = None) -> Path | None:
     ref = config.conductor.credential_ref
-    scheme, target = ref.split(":", 1)
+    scheme, separator, target = ref.partition(":")
+    if not separator:
+        raise ConfigError("conductor.credential_ref is invalid")
     if scheme == "credential":
         return default_credential_path(instance_id=config.host.instance_id)
     if scheme in {"file", "dpapi"}:
         return Path(target)
+    if scheme == "systemd":
+        if credential_source is not None:
+            if not credential_source.is_absolute():
+                raise ConfigError("systemd LoadCredential source must be an absolute path")
+            return credential_source.resolve()
+        return (DEFAULT_CONFIG_DIR / "credentials" / config.host.instance_id / target).resolve()
     return None
 
 
@@ -62,7 +70,12 @@ class InstanceInfo:
     unit_name: str
 
 
-def describe_instance(config: AppConfig, config_path: Path) -> InstanceInfo:
+def describe_instance(
+    config: AppConfig,
+    config_path: Path,
+    *,
+    credential_source: Path | None = None,
+) -> InstanceInfo:
     account = config.host.service_account or default_service_account(config.host.instance_id)
     group = config.host.service_group or account
     return InstanceInfo(
@@ -70,7 +83,7 @@ def describe_instance(config: AppConfig, config_path: Path) -> InstanceInfo:
         config_path=config_path.resolve(),
         state_dir=config.host.state_dir.resolve(),
         control_port=config.supervisor.control_port,
-        credential_path=credential_path(config),
+        credential_path=credential_path(config, credential_source=credential_source),
         service_account=account,
         service_group=group,
         unit_name=instance_unit_name(config.host.instance_id),
@@ -132,8 +145,13 @@ def instance_conflicts(current: InstanceInfo, siblings: list[InstanceInfo]) -> l
     return conflicts
 
 
-def preflight_instance(config: AppConfig, config_path: Path) -> list[str]:
-    current = describe_instance(config, config_path)
+def preflight_instance(
+    config: AppConfig,
+    config_path: Path,
+    *,
+    credential_source: Path | None = None,
+) -> list[str]:
+    current = describe_instance(config, config_path, credential_source=credential_source)
     siblings, _errors = scan_instance_configs(
         current.config_path.parent, exclude=current.config_path
     )

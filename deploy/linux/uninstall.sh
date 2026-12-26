@@ -24,7 +24,7 @@ CONFIG_FILE="${CONFIG_FILE:-${CONFIG_DIR}/${INSTANCE_ID}.yaml}"
 ENV_FILE="${ENV_FILE:-${CONFIG_DIR}/${INSTANCE_ID}.env}"
 STATE_DIR="${STATE_DIR:-/var/lib/comex-worker/${INSTANCE_ID}}"
 LOG_DIR="${LOG_DIR:-/var/log/comex-worker}"
-LOG_FILE="${LOG_FILE:-${LOG_DIR}/${INSTANCE_ID}.log}"
+LOG_FILE="${LOG_FILE:-${LOG_DIR}/${INSTANCE_ID}/comex-worker.log}"
 UNIT_NAME="comex-worker@${INSTANCE_ID}.service"
 PURGE="${PURGE:-0}"
 
@@ -36,7 +36,7 @@ if [[ "${PURGE}" == "1" ]]; then
   rm -f "${CONFIG_FILE}" "${ENV_FILE}" "${LOG_FILE}"
   rm -rf "${STATE_DIR}"
   rmdir "${LOG_DIR}/${INSTANCE_ID}" 2>/dev/null || true
-  peer_configs=$(find "${CONFIG_DIR}" -maxdepth 1 -type f -name '*.yaml' 2>/dev/null | wc -l)
+  peer_configs=$(find "${CONFIG_DIR}" -maxdepth 1 -type f \( -name '*.yaml' -o -name '*.yml' \) 2>/dev/null | wc -l)
   if [[ "${peer_configs}" -eq 0 ]]; then
     rm -rf "${INSTALL_DIR}" "${CONFIG_DIR}" "${LOG_DIR}"
     if id "${SERVICE_USER}" >/dev/null 2>&1; then

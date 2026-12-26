@@ -239,7 +239,7 @@ StateDirectory creates `/var/lib/comex-worker/<instance>` owned by the service u
 6. **Service user mismatch:** `install.sh`/live `service install` create the configured per-instance account/group and reject root; verify account creation and permissions on the target host `[V]`/`[O]`.
 7. **Log file vs journald:** target default journald-only vs file handler; `comex-worker logs` only reads files; central collector choice `[O]`.
 8. **Resolved by ADR-0010 (instance install):** `install.sh`/`service install` now use `comex-worker@<instance>.service`, `/etc/comex-worker/<instance>.yaml`, per-instance env/state/credential/log paths, sibling preflight and start/stop/restart/status/uninstall that leave peers healthy `[V]`; live multi-instance systemd validation remains `[O]`.
-9. **Upgrade/rollback:** versioned venv swap or in-place pip upgrade with backup and state schema compatibility `[O]`.
+9. **Upgrade/rollback:** operator-driven per-instance workflow documented in runbook §5 (drain/stop, back up config/state and artifact, replace/install, doctor, start; rollback restores previous artifact/config/state and verifies doctor); venv swap/pip upgrade with state-schema compatibility `[V]` documented `[O]` live validation.
 10. **Permissions tightening:** baseline documented (config 0640, env/credential file 0600, state/credential dir 0700, unit 0644) and `doctor` verifies state/config/credential permissions; live `stat`/`namei` and token/outbox/artifact checks under the service account remain `[O]`.
 
 ## 19. Dependencies on other architecture documents

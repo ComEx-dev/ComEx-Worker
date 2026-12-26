@@ -31,7 +31,7 @@ CONFIG_FILE="${CONFIG_FILE:-${CONFIG_DIR}/${INSTANCE_ID}.yaml}"
 ENV_FILE="${ENV_FILE:-${CONFIG_DIR}/${INSTANCE_ID}.env}"
 STATE_DIR="${STATE_DIR:-/var/lib/comex-worker/${INSTANCE_ID}}"
 LOG_DIR="${LOG_DIR:-/var/log/comex-worker}"
-LOG_FILE="${LOG_FILE:-${LOG_DIR}/${INSTANCE_ID}.log}"
+LOG_FILE="${LOG_FILE:-${LOG_DIR}/${INSTANCE_ID}/comex-worker.log}"
 ARTIFACTS_DIR="${ARTIFACTS_DIR:-${STATE_DIR}/artifacts}"
 QUERIES_DIR="${QUERIES_DIR:-${CONFIG_DIR}/queries}"
 CONFIG_SRC="${CONFIG_SRC:-${REPO_DIR}/config/examples/production.yaml}"
@@ -55,7 +55,7 @@ fi
 
 install -d -m 0750 -o root -g "${SERVICE_GROUP}" "${CONFIG_DIR}" "${QUERIES_DIR}" "${CONFIG_DIR}/trust"
 install -d -m 0700 -o "${SERVICE_USER}" -g "${SERVICE_GROUP}" "${STATE_DIR}" "${STATE_DIR}/credentials" "${ARTIFACTS_DIR}"
-install -d -m 0750 -o "${SERVICE_USER}" -g "${SERVICE_GROUP}" "${LOG_DIR}"
+install -d -m 0750 -o "${SERVICE_USER}" -g "${SERVICE_GROUP}" "${LOG_DIR}/${INSTANCE_ID}"
 install -d -m 0755 "${INSTALL_DIR}"
 
 if [[ ! -f "${CONFIG_FILE}" ]]; then

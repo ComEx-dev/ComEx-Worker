@@ -4,6 +4,8 @@ import os
 import re
 from pathlib import Path
 
+from comex_worker.core.errors import ConfigError
+
 _INSTANCE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,31}$")
 
 
@@ -13,7 +15,7 @@ def default_credential_path(
     instance_id: str = "default",
 ) -> Path:
     if not _INSTANCE_ID_RE.fullmatch(instance_id):
-        raise ValueError("instance_id is invalid")
+        raise ConfigError("instance_id is invalid")
     env = environ if environ is not None else dict(os.environ)
     override = env.get("COMEX_WORKER_CREDENTIAL_PATH")
     if override:

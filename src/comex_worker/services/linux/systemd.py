@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import grp
 import os
-import pwd
 import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -183,7 +182,8 @@ def render_unit(
     ]
     lines.extend(_hardening_lines(config, state_dir, instance_id))
     if load_credential_name is not None:
-        assert credential_load_source is not None
+        if credential_load_source is None:
+            raise WorkerRuntimeError("systemd LoadCredential source is unresolved")
         lines.append(f"LoadCredential={load_credential_name}:{_unit_value(credential_load_source)}")
     if config.supervisor.memory_max_mb:
         lines.append(f"MemoryMax={config.supervisor.memory_max_mb}M")
@@ -221,6 +221,9 @@ def _require_linux(action: str, *, root: bool = True) -> None:
 
 
 def _ensure_service_identity(account: str, group: str, home_dir: Path) -> tuple[int, int]:
+    import grp
+    import pwd
+
     if account == "root" or group == "root":
         raise WorkerRuntimeError("service account/group must not be root")
     try:
@@ -258,6 +261,8 @@ def _ensure_service_identity(account: str, group: str, home_dir: Path) -> tuple[
 
 def _prepare_directory(path: Path, mode: int, uid: int, gid: int) -> None:
     try:
+        if path.is_symlink():
+            raise WorkerRuntimeError("Service directory must not be a symlink")
         path.mkdir(parents=True, exist_ok=True)
         os.chown(path, uid, gid)
         os.chmod(path, mode)
@@ -270,11 +275,33 @@ def _prepare_directory(path: Path, mode: int, uid: int, gid: int) -> None:
 def _write_private_file(path: Path, content: str, mode: int, gid: int) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
+        if path.parent.is_symlink() or path.is_symlink():
+            raise WorkerRuntimeError("Restricted service file must not be a symlink")
+        fd, temporary = tempfile.mkstemp(prefix=".comex-", suffix=".tmp", dir=str(path.parent))
+        temp_path = Path(temporary)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.chown(temp_path, 0, gid)
+            os.chmod(temp_path, mode)
+            os.replace(temp_path, path)
+        except Exception:
+            temp_path.unlink(missing_ok=True)
+            raise
+    except OSError as exc:
+        raise WorkerRuntimeError("Cannot write restricted service configuration") from exc
+
+
+def _restrict_existing_file(path: Path, mode: int, gid: int, label: str) -> None:
+    if path.is_symlink():
+        raise WorkerRuntimeError(f"{label} must not be a symlink")
+    try:
         os.chown(path, 0, gid)
         os.chmod(path, mode)
     except OSError as exc:
-        raise WorkerRuntimeError("Cannot write restricted service configuration") from exc
+        raise WorkerRuntimeError(f"Cannot restrict {label} permissions") from exc
 
 
 def _env_template(
@@ -348,7 +375,7 @@ def install_service(
     cred_path, load_credential_name, load_source = _credential_details(
         config, instance_id, credential_source
     )
-    conflicts = preflight_instance(config, config_resolved)
+    conflicts = preflight_instance(config, config_resolved, credential_source=credential_source)
     if conflicts:
         raise WorkerRuntimeError("Instance preflight failed: " + "; ".join(conflicts))
     unit_content = render_unit(
@@ -389,16 +416,16 @@ def install_service(
         raise WorkerRuntimeError("LoadCredential source file is missing")
     _prepare_directory(state_dir, 0o700, expected_uid, gid)
     if config.conductor.credential_ref == "credential:default":
-        credentials_dir = state_dir / "credentials"
-        _prepare_directory(credentials_dir, 0o700, expected_uid, gid)
-        result["credential_path"] = str(credentials_dir / "credential.json")
+        if cred_path is None:
+            raise WorkerRuntimeError("Default credential path is unresolved")
+        _prepare_directory(cred_path.parent, 0o700, expected_uid, gid)
     elif cred_path is not None:
         _validate_existing_file(cred_path, expected_uid=expected_uid, label="Credential file")
     if config.logging.file is not None:
         log_parent = config.logging.file.parent.resolve()
         if log_parent != Path("/var/log/comex-worker") / instance_id:
             _prepare_directory(log_parent, 0o700, expected_uid, gid)
-    _write_private_file(config_resolved, config_resolved.read_text(encoding="utf-8"), 0o640, gid)
+    _restrict_existing_file(config_resolved, 0o640, gid, "Configuration file")
     if not env_path.exists():
         _write_private_file(
             env_path,
@@ -407,7 +434,7 @@ def install_service(
             gid,
         )
     else:
-        _write_private_file(env_path, env_path.read_text(encoding="utf-8"), 0o600, gid)
+        _restrict_existing_file(env_path, 0o600, gid, "Environment file")
     try:
         target_unit_dir.mkdir(parents=True, exist_ok=True)
         unit_path.write_text(unit_content, encoding="utf-8")
@@ -501,11 +528,7 @@ def service_status(
         config.host.instance_id if config is not None else (instance_id or "default")
     )
     if not INSTANCE_ID_PATTERN.fullmatch(resolved_instance):
-        return {
-            "platform": "linux",
-            "supported": False,
-            "error": "invalid instance_id",
-        }
+        raise WorkerRuntimeError("invalid instance_id")
     unit_name = instance_unit_name(resolved_instance)
     if sys.platform != "linux":
         return {"platform": "linux", "supported": False, "error": "not Linux"}

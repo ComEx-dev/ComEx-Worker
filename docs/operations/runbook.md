@@ -261,6 +261,23 @@ DNS and proxy remain pending validation on a target Linux host. The rendered
 unit passes local `systemd-analyze verify`; this is syntax validation, not live
 service evidence.
 
+Per-instance upgrade and rollback (operator-driven, no WM-triggered upgrade):
+
+1. Record `comex-worker version` and stop only the target unit
+   (`service stop` or `systemctl stop comex-worker@<instance>.service`) so
+   workers drain; peer instances keep running.
+2. Back up the instance config/env and `state_dir` (keep credentials in place
+   or exclude them from ordinary backups per ADR-0010; they are non-portable
+   and re-enrollment is the recovery path). Save the current wheel/venv
+   artifact or image reference.
+3. Install the replacement artifact with `install.sh` (it upgrades the shared
+   venv without touching peer configs/units/state) or replace the configured
+   artifact; run `config validate` and `doctor`, then `service start` and
+   verify `service status` + journald health.
+4. Rollback: stop the unit, restore the previous config/env/state snapshot and
+   previous artifact, run `doctor`, start, and verify health. State schema
+   downgrades are unsupported; confirm compatibility before rollback.
+
 ## 6. Docker
 
 One container is one supervisor instance and one enrolled worker identity/API
