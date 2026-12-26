@@ -1,10 +1,13 @@
 [CmdletBinding()]
 param(
-    [string]$ConfigPath = 'C:\ProgramData\ComEx\Worker\comex-worker.yaml',
+    [string]$Instance = 'default',
+    [string]$ConfigPath = '',
     [string]$InstallRoot = 'C:\Program Files\ComEx\Worker',
-    [string]$ServiceName = 'ComExWorker'
+    [string]$ServiceName = ''
 )
 
+if (-not $ConfigPath) { $ConfigPath = "C:\ProgramData\ComEx\Worker\instances\$Instance\comex-worker.yaml" }
+if (-not $ServiceName) { $ServiceName = "ComExWorker-$Instance" }
 $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
 if (-not $svc) {
     Write-Host "Service $ServiceName is not installed."

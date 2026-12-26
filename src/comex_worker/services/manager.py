@@ -54,22 +54,91 @@ def uninstall_service(
     raise WorkerRuntimeError("Service removal is supported on Windows and systemd Linux only")
 
 
-def start_service(config: AppConfig, *, dry_run: bool = False) -> dict[str, Any]:
+def start_service(
+    config: AppConfig,
+    *,
+    dry_run: bool = False,
+    instance_id: str | None = None,
+) -> dict[str, Any]:
     if sys.platform == "linux":
         return systemd.start_service(config, dry_run=dry_run)
-    raise WorkerRuntimeError("Service start is supported on systemd Linux only")
+    if sys.platform == "win32":
+        return scm.start_service(config, dry_run=dry_run, instance_id=instance_id)
+    raise WorkerRuntimeError("Service start is supported on Windows and systemd Linux only")
 
 
-def stop_service(config: AppConfig, *, dry_run: bool = False) -> dict[str, Any]:
+def stop_service(
+    config: AppConfig,
+    *,
+    dry_run: bool = False,
+    instance_id: str | None = None,
+) -> dict[str, Any]:
     if sys.platform == "linux":
         return systemd.stop_service(config, dry_run=dry_run)
-    raise WorkerRuntimeError("Service stop is supported on systemd Linux only")
+    if sys.platform == "win32":
+        return scm.stop_service(config, dry_run=dry_run, instance_id=instance_id)
+    raise WorkerRuntimeError("Service stop is supported on Windows and systemd Linux only")
 
 
-def restart_service(config: AppConfig, *, dry_run: bool = False) -> dict[str, Any]:
+def restart_service(
+    config: AppConfig,
+    *,
+    dry_run: bool = False,
+    instance_id: str | None = None,
+) -> dict[str, Any]:
     if sys.platform == "linux":
         return systemd.restart_service(config, dry_run=dry_run)
-    raise WorkerRuntimeError("Service restart is supported on systemd Linux only")
+    if sys.platform == "win32":
+        return scm.restart_service(config, dry_run=dry_run, instance_id=instance_id)
+    raise WorkerRuntimeError("Service restart is supported on Windows and systemd Linux only")
+
+
+def upgrade_service(
+    config: AppConfig,
+    config_path: Path,
+    *,
+    dry_run: bool = False,
+    start: bool = True,
+    backup_dir: Path | None = None,
+    artifact_dir: Path | None = None,
+) -> dict[str, Any]:
+    if sys.platform == "win32":
+        return scm.upgrade_service(
+            config,
+            config_path,
+            dry_run=dry_run,
+            start=start,
+            backup_dir=backup_dir,
+            artifact_dir=artifact_dir,
+        )
+    raise WorkerRuntimeError("Service upgrade is supported on Windows only")
+
+
+def rollback_service(
+    config: AppConfig,
+    config_path: Path,
+    *,
+    backup_dir: Path,
+    dry_run: bool = False,
+    start: bool = True,
+    artifact_dir: Path | None = None,
+) -> dict[str, Any]:
+    if sys.platform == "win32":
+        return scm.rollback_service(
+            config,
+            config_path,
+            backup_dir=backup_dir,
+            dry_run=dry_run,
+            start=start,
+            artifact_dir=artifact_dir,
+        )
+    raise WorkerRuntimeError("Service rollback is supported on Windows only")
+
+
+def preflight_service(config: AppConfig, config_path: Path) -> dict[str, Any]:
+    if sys.platform == "win32":
+        return scm.preflight_windows(config, config_path)
+    raise WorkerRuntimeError("Service preflight is supported on Windows only")
 
 
 def service_status(
@@ -80,7 +149,7 @@ def service_status(
     if sys.platform == "linux":
         return systemd.service_status(config, instance_id=instance_id)
     if sys.platform == "win32":
-        return scm.service_status()
+        return scm.service_status(config, instance_id=instance_id)
     return {
         "platform": sys.platform,
         "supported": False,

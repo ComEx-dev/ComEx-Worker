@@ -6,10 +6,12 @@ import os
 import platform
 import socket
 import stat
+import sys
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
+from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
 from urllib.request import getproxies, proxy_bypass
@@ -133,6 +135,8 @@ def current_identity() -> str:
 
 
 def _account_matches(expected: str, actual: str) -> bool:
+    if expected.startswith(".\\"):
+        expected = expected[2:]
     if expected.lower() == actual.lower():
         return True
     if "\\" not in expected:
@@ -867,6 +871,207 @@ def build_support_bundle(config: AppConfig, doctor: dict[str, Any]) -> dict[str,
     }
 
 
+def _windows_platform_checks(config: AppConfig, collector: _Collector) -> None:
+    from comex_worker.credentials.store import dpapi_roundtrip_probe
+    from comex_worker.services.windows import scm
+
+    config_path = config.source_path or scm.default_config_path(config.host.instance_id)
+    try:
+        status = scm.service_status(config)
+    except ComexError as exc:
+        collector.fail(
+            "windows_service",
+            "platform",
+            f"Windows service status unavailable ({exc.code.value}: {exc.message})",
+            cause="SCM status could not be read",
+            remediation="Install or repair the Windows service and verify administrator rights.",
+        )
+    else:
+        if status.get("installed") and status.get("state") == "RUNNING":
+            collector.pass_(
+                "windows_service",
+                "platform",
+                f"service={status.get('service_name')}; state=RUNNING; "
+                f"account={status.get('service_account') or '-'}",
+            )
+        elif status.get("installed"):
+            collector.fail(
+                "windows_service",
+                "platform",
+                f"service={status.get('service_name')} is installed but not RUNNING "
+                f"(state={status.get('state')})",
+                cause="The Windows service is stopped or unhealthy",
+                remediation="Start the service and inspect logs/Event Log for startup errors.",
+            )
+        else:
+            collector.fail(
+                "windows_service",
+                "platform",
+                f"service={status.get('service_name')} is not installed",
+                cause="Windows service registration is missing",
+                remediation="Run 'comex-worker service install' as an elevated administrator.",
+            )
+    try:
+        preflight = scm.preflight_windows(config, config_path)
+    except ComexError as exc:
+        collector.fail(
+            "windows_preflight",
+            "configuration",
+            f"Windows service preflight failed ({exc.code.value}: {exc.message})",
+            remediation="Fix the service account, instance id and per-instance paths/ports.",
+        )
+    else:
+        if preflight.get("ok"):
+            detail = f"instance={preflight.get('instance_id')}; scanned_siblings={preflight.get('scanned')}"
+            warnings = preflight.get("warnings") or []
+            if warnings:
+                collector.warn(
+                    "windows_preflight", "configuration", detail + "; " + "; ".join(warnings)
+                )
+            else:
+                collector.pass_("windows_preflight", "configuration", detail)
+        else:
+            collector.fail(
+                "windows_preflight",
+                "configuration",
+                "Windows service preflight failed: " + "; ".join(preflight.get("issues", [])),
+                cause="Service account or sibling instance uniqueness/isolation check failed",
+                remediation="Assign a unique instance id, state directory, credential path and control port, and a dedicated non-admin service account.",
+            )
+    try:
+        is_admin = scm.current_is_admin()
+    except ComexError as exc:
+        collector.warn(
+            "service_account_privilege",
+            "identity",
+            f"Administrative token state could not be determined ({exc.code.value})",
+        )
+    else:
+        if is_admin:
+            collector.fail(
+                "service_account_privilege",
+                "identity",
+                "Doctor is running with an administrative token; the service must run under a dedicated non-admin account",
+                cause="Service identity is over-privileged",
+                remediation="Run doctor under the configured service account (for example verify-connectivity.ps1 -Credential).",
+            )
+        else:
+            collector.pass_(
+                "service_account_privilege",
+                "identity",
+                "Process token is non-administrative",
+            )
+    try:
+        probe = dpapi_roundtrip_probe()
+    except ComexError as exc:
+        collector.fail(
+            "dpapi",
+            "identity",
+            f"DPAPI protect/unprotect roundtrip failed ({exc.code.value}: {exc.message})",
+            cause="DPAPI is unavailable for the current service account profile",
+            remediation="Ensure the service account has a loaded local profile and run doctor under that account.",
+        )
+    else:
+        if probe:
+            collector.pass_(
+                "dpapi",
+                "identity",
+                "DPAPI protect/unprotect roundtrip succeeded for the current account",
+            )
+        else:
+            collector.fail(
+                "dpapi",
+                "identity",
+                "DPAPI protect/unprotect roundtrip returned unexpected data",
+                remediation="Re-enroll after verifying the service account profile and DPAPI availability.",
+            )
+    try:
+        acl_issues = scm.verify_acls(config, config_path)
+    except ComexError as exc:
+        collector.fail(
+            "windows_acl",
+            "security",
+            f"Windows ACL verification failed ({exc.code.value}: {exc.message})",
+            remediation="Re-run 'comex-worker service install' as an elevated administrator to apply ACLs.",
+        )
+    else:
+        if acl_issues:
+            collector.fail(
+                "windows_acl",
+                "security",
+                "Windows ACL verification failed: " + "; ".join(acl_issues[:5]),
+                cause="Configuration/state/credential/log ACLs are missing or over-broad",
+                remediation="Re-run 'comex-worker service install' as an elevated administrator to apply ACLs.",
+            )
+        else:
+            collector.pass_(
+                "windows_acl",
+                "security",
+                "Configuration, state, credential and log ACLs are restrictive and verified",
+            )
+    bundle = config.conductor.ca_bundle
+    if bundle is not None:
+        if Path(bundle).is_file():
+            collector.pass_("ca_bundle", "tls", f"Approved CA bundle present: {Path(bundle).name}")
+        else:
+            collector.fail(
+                "ca_bundle",
+                "tls",
+                f"conductor.ca_bundle is not a readable file: {Path(bundle).name}",
+                cause="Configured corporate CA bundle is missing",
+                remediation="Install the approved CA bundle and set conductor.ca_bundle without disabling TLS verification.",
+            )
+    else:
+        env_bundle = os.environ.get("SSL_CERT_FILE")
+        if env_bundle:
+            if Path(env_bundle).is_file():
+                collector.pass_(
+                    "ca_bundle", "tls", f"SSL_CERT_FILE bundle present: {Path(env_bundle).name}"
+                )
+            else:
+                collector.fail(
+                    "ca_bundle",
+                    "tls",
+                    "SSL_CERT_FILE does not point to a readable file",
+                    remediation="Fix SSL_CERT_FILE or configure conductor.ca_bundle.",
+                )
+        else:
+            collector.warn(
+                "ca_bundle",
+                "tls",
+                "No conductor.ca_bundle or SSL_CERT_FILE configured; relying on the Windows trust store",
+            )
+    if config.logging.event_log:
+        try:
+            registered = scm.event_log_source_registered()
+        except ComexError as exc:
+            collector.fail(
+                "event_log",
+                "logging",
+                f"Windows Event Log source check failed ({exc.code.value}: {exc.message})",
+            )
+        else:
+            if registered:
+                collector.pass_(
+                    "event_log",
+                    "logging",
+                    f"Event Log source is registered: {scm.EVENT_LOG_SOURCE}",
+                )
+            else:
+                collector.fail(
+                    "event_log",
+                    "logging",
+                    f"Event Log source is not registered: {scm.EVENT_LOG_SOURCE}",
+                    remediation="Re-run 'comex-worker service install' as an elevated administrator to register the Event Log source.",
+                )
+    else:
+        collector.warn(
+            "event_log",
+            "logging",
+            "logging.event_log is disabled; Windows Event Log output is not enabled",
+        )
+
+
 async def run_doctor(
     config: AppConfig,
     *,
@@ -931,6 +1136,8 @@ async def run_doctor(
     _fixed_endpoints_check(config, collector)
     _permission_checks(config, collector)
     _ca_bundle_check(config, collector)
+    if sys.platform == "win32":
+        _windows_platform_checks(config, collector)
     heartbeat = read_heartbeat_state(config)
     if not isinstance(heartbeat, dict) or not heartbeat.get("present"):
         collector.skip(

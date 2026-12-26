@@ -1,7 +1,8 @@
 [CmdletBinding()]
-param([string]$ServiceName = 'ComExWorker')
+param([string]$Instance = 'default', [string]$ServiceName = '')
 
 $ErrorActionPreference = 'Stop'
+if (-not $ServiceName) { $ServiceName = "ComExWorker-$Instance" }
 $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
 if (-not $svc) { throw "Service $ServiceName is not installed." }
 Set-Service -Name $ServiceName -StartupType Automatic

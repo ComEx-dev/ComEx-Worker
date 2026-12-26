@@ -148,6 +148,7 @@ def test_retired_worker_register_does_not_touch_config(tmp_path: Path) -> None:
     assert "not active yet" in message
     assert config_path.read_text(encoding="utf-8") == before
 
+
 def test_worker_onboarding_and_tracking_commands_end_to_end(tmp_path: Path) -> None:
     config_path = write_project(tmp_path)
 

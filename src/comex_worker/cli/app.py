@@ -67,11 +67,14 @@ from comex_worker.security.secrets import SecretResolver
 from comex_worker.security.sql_policy import validate_sql_policy
 from comex_worker.services.manager import (
     install_service,
+    preflight_service,
     restart_service,
+    rollback_service,
     service_status,
     start_service,
     stop_service,
     uninstall_service,
+    upgrade_service,
 )
 from comex_worker.supervisor.control import control_request, supervisor_health
 from comex_worker.supervisor.heartbeat import (
@@ -1121,42 +1124,6 @@ def service_uninstall(
         )
 
 
-@service_app.command("start")
-def service_start(
-    ctx: typer.Context,
-    dry_run: bool = typer.Option(False, "--dry-run", help="Print the service command only."),
-) -> None:
-    """Start this instance's systemd unit."""
-    with error_boundary(ctx):
-        config = load_app_config(ctx)
-        result = start_service(config, dry_run=dry_run)
-        emit(ctx, result, lambda data: Console().print(json.dumps(data, indent=2, default=str)))
-
-
-@service_app.command("stop")
-def service_stop(
-    ctx: typer.Context,
-    dry_run: bool = typer.Option(False, "--dry-run", help="Print the service command only."),
-) -> None:
-    """Stop this instance's systemd unit and drain workers."""
-    with error_boundary(ctx):
-        config = load_app_config(ctx)
-        result = stop_service(config, dry_run=dry_run)
-        emit(ctx, result, lambda data: Console().print(json.dumps(data, indent=2, default=str)))
-
-
-@service_app.command("restart")
-def service_restart(
-    ctx: typer.Context,
-    dry_run: bool = typer.Option(False, "--dry-run", help="Print the service command only."),
-) -> None:
-    """Restart this instance's systemd unit."""
-    with error_boundary(ctx):
-        config = load_app_config(ctx)
-        result = restart_service(config, dry_run=dry_run)
-        emit(ctx, result, lambda data: Console().print(json.dumps(data, indent=2, default=str)))
-
-
 @service_app.command("status")
 def service_status_cmd(
     ctx: typer.Context,
@@ -1174,6 +1141,120 @@ def service_status_cmd(
             result,
             lambda data: Console().print(json.dumps(data, indent=2, default=str)),
         )
+
+
+@service_app.command("start")
+def service_start(
+    ctx: typer.Context,
+    dry_run: bool = typer.Option(False, "--dry-run", help="Print the service command only."),
+) -> None:
+    """Start this instance's OS service."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        result = start_service(config, dry_run=dry_run)
+        emit(ctx, result, lambda data: Console().print(json.dumps(data, indent=2, default=str)))
+
+
+@service_app.command("stop")
+def service_stop(
+    ctx: typer.Context,
+    dry_run: bool = typer.Option(False, "--dry-run", help="Print the service command only."),
+) -> None:
+    """Stop this instance's OS service and drain workers."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        result = stop_service(config, dry_run=dry_run)
+        emit(ctx, result, lambda data: Console().print(json.dumps(data, indent=2, default=str)))
+
+
+@service_app.command("restart")
+def service_restart(
+    ctx: typer.Context,
+    dry_run: bool = typer.Option(False, "--dry-run", help="Print the service command only."),
+) -> None:
+    """Restart this instance's OS service."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        result = restart_service(config, dry_run=dry_run)
+        emit(ctx, result, lambda data: Console().print(json.dumps(data, indent=2, default=str)))
+
+
+@service_app.command("preflight")
+def service_preflight(ctx: typer.Context) -> None:
+    """Check Windows service account, instance uniqueness and path isolation."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        config_path = config.source_path or state_from(ctx).config_path
+        result = preflight_service(config, config_path)
+        emit(ctx, result, lambda data: Console().print(json.dumps(data, indent=2, default=str)))
+        if not result.get("ok"):
+            raise typer.Exit(code=1)
+
+
+@service_app.command("upgrade")
+def service_upgrade(
+    ctx: typer.Context,
+    dry_run: bool = typer.Option(False, "--dry-run", help="Print the upgrade plan only."),
+    no_start: bool = typer.Option(
+        False, "--no-start", help="Stop and back up, then leave the service stopped."
+    ),
+    backup_dir: Path | None = typer.Option(
+        None, "--backup-dir", help="Optional explicit backup directory."
+    ),
+    artifact_dir: Path | None = typer.Option(
+        None, "--artifact-dir", help="Optional installed artifact directory to snapshot."
+    ),
+) -> None:
+    """Drain/stop, back up config and state, then restart this instance."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        config_path = config.source_path or state_from(ctx).config_path
+        result = upgrade_service(
+            config,
+            config_path,
+            dry_run=dry_run,
+            start=not no_start,
+            backup_dir=backup_dir,
+            artifact_dir=artifact_dir,
+        )
+        if not dry_run and result.get("state") == "RUNNING":
+            doctor = asyncio.run(run_doctor(config))
+            result["doctor"] = {"healthy": doctor["healthy"], "summary": doctor["summary"]}
+        emit(ctx, result, lambda data: Console().print(json.dumps(data, indent=2, default=str)))
+        if result.get("doctor") and not result["doctor"]["healthy"]:
+            raise typer.Exit(code=1)
+
+
+@service_app.command("rollback")
+def service_rollback(
+    ctx: typer.Context,
+    backup_dir: Path = typer.Option(..., "--backup-dir", help="Backup directory to restore."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Print the rollback plan only."),
+    no_start: bool = typer.Option(
+        False, "--no-start", help="Stop and restore, then leave the service stopped."
+    ),
+    artifact_dir: Path | None = typer.Option(
+        None, "--artifact-dir", help="Installed artifact directory to restore when backed up."
+    ),
+) -> None:
+    """Stop, restore config and state from a backup, then restart this instance."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        config_path = config.source_path or state_from(ctx).config_path
+        result = rollback_service(
+            config,
+            config_path,
+            backup_dir=backup_dir,
+            dry_run=dry_run,
+            start=not no_start,
+            artifact_dir=artifact_dir,
+        )
+        if not dry_run and result.get("state") == "RUNNING":
+            doctor = asyncio.run(run_doctor(config))
+            result["doctor"] = {"healthy": doctor["healthy"], "summary": doctor["summary"]}
+        emit(ctx, result, lambda data: Console().print(json.dumps(data, indent=2, default=str)))
+        if result.get("doctor") and not result["doctor"]["healthy"]:
+            raise typer.Exit(code=1)
 
 
 # ---- Logs and metrics -----------------------------------------------------

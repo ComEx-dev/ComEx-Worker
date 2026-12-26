@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
-    [string]$ConfigPath = 'C:\ProgramData\ComEx\Worker\comex-worker.yaml',
+    [string]$Instance = 'default',
+    [string]$ConfigPath = '',
     [string]$InstallRoot = 'C:\Program Files\ComEx\Worker',
     [string]$CliPath = '',
     [pscredential]$Credential,
@@ -8,6 +9,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if (-not $ConfigPath) { $ConfigPath = "C:\ProgramData\ComEx\Worker\instances\$Instance\comex-worker.yaml" }
 if (-not $CliPath) { $CliPath = Join-Path $InstallRoot 'venv\Scripts\comex-worker.exe' }
 if (-not (Test-Path $CliPath)) { throw "comex-worker CLI not found at $CliPath." }
 if (-not (Test-Path $ConfigPath)) { throw "Configuration not found at $ConfigPath." }

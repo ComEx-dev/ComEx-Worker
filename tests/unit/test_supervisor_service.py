@@ -85,15 +85,16 @@ def test_systemd_install_and_uninstall_dry_run(dev_project: Any, tmp_path: Path)
 def test_windows_service_plan_requires_windows(tmp_path: Path) -> None:
     path = write_project(tmp_path)
     config = load_config(path)
+    plan = windows_scm.install_service(config, path, dry_run=True)
+    assert plan["service_name"] == "ComExWorker-default"
+    assert plan["instance_id"] == "default"
+    assert plan["dry_run"] is True
+    assert plan["preflight"]["ok"] is False
     if sys.platform != "win32":
         with pytest.raises(Exception):
-            windows_scm.install_service(config, path, dry_run=True)
+            windows_scm.install_service(config, path, dry_run=False)
         with pytest.raises(Exception):
             windows_scm.service_status()
-    else:
-        plan = windows_scm.install_service(config, path, dry_run=True)
-        assert plan["service_name"] == "ComExWorker"
-        assert plan["dry_run"] is True
 
 
 def test_unsupported_service_platform(monkeypatch: pytest.MonkeyPatch) -> None:

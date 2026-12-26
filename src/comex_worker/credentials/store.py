@@ -225,6 +225,12 @@ def _dpapi_unprotect(raw: bytes) -> bytes:
     return bytes(plaintext)
 
 
+def dpapi_roundtrip_probe() -> bool:
+    marker = b"comex-worker-dpapi-probe"
+    protected = _dpapi_protect(marker)
+    return _dpapi_unprotect(protected) == marker
+
+
 class CredentialStore:
     def __init__(
         self,

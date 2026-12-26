@@ -162,7 +162,7 @@ class HostConfig(BaseModel):
     @field_validator("service_account", "service_group")
     @classmethod
     def validate_service_identity(cls, value: str | None) -> str | None:
-        if value is not None and not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.@\\-]{0,63}", value):
+        if value is not None and not re.fullmatch(r"[A-Za-z0-9_.][A-Za-z0-9_.@\\-]{0,63}", value):
             raise ValueError("service_account/service_group contains unsupported characters")
         return value
 

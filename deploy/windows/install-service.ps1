@@ -1,11 +1,13 @@
 [CmdletBinding()]
 param(
-    [string]$ConfigPath = 'C:\ProgramData\ComEx\Worker\comex-worker.yaml',
+    [string]$Instance = 'default',
+    [string]$ConfigPath = '',
     [string]$InstallRoot = 'C:\Program Files\ComEx\Worker',
     [pscredential]$Credential
 )
 
 $ErrorActionPreference = 'Stop'
+if (-not $ConfigPath) { $ConfigPath = "C:\ProgramData\ComEx\Worker\instances\$Instance\comex-worker.yaml" }
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -17,6 +19,8 @@ if (-not (Test-Path $ConfigPath)) { throw "Configuration not found at $ConfigPat
 
 & $cli --config $ConfigPath config validate
 if ($LASTEXITCODE -ne 0) { throw 'Configuration validation failed.' }
+& $cli --config $ConfigPath service preflight
+if ($LASTEXITCODE -ne 0) { throw 'Service preflight failed.' }
 
 $raw = Get-Content -Raw -Path $ConfigPath
 $match = [regex]::Match($raw, '(?m)^\s*service_account:\s*["'']?([^"''\r\n#]+)')
@@ -43,4 +47,4 @@ try {
         $env:COMEX_WINDOWS_SERVICE_PASSWORD = $oldPassword
     }
 }
-& (Join-Path $PSScriptRoot 'status-service.ps1') -ConfigPath $ConfigPath -InstallRoot $InstallRoot
+& (Join-Path $PSScriptRoot 'status-service.ps1') -Instance $Instance -ConfigPath $ConfigPath -InstallRoot $InstallRoot
