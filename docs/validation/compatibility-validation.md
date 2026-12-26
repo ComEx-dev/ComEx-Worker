@@ -86,7 +86,9 @@ distinguish implemented vs target and call out the gap above. [V]
 ## 5. Backward compatibility of document/contract changes
 
 - Existing CLI commands, JSON envelope and exit codes stay unchanged where
-  not conflicting; `worker register` deprecation has a warning window. [P]
+  not conflicting; in issue #6 `worker register` was retired immediately with
+  an `E_VALIDATION` error pointing to `worker add` (no config mutation), rather
+  than kept behind a warning window. [V]
 - Existing config `schema_version: 1` should remain readable through the
   migration window (either additive optional fields or explicit migration to v2
   with validation error guiding conversion). Decision open. [P]/[O]

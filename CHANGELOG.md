@@ -3,6 +3,22 @@
 All notable changes to ComEx-Worker are recorded here. The format follows Keep
 a Changelog and the project uses semantic versioning.
 
+## [Unreleased]
+
+### Changed
+
+- CLI `--help` now lists the target top-level commands (`register`,
+  `unregister`, `start`, `stop`, `restart`, `status`, `list`, `doctor`).
+  Enrollment/lifecycle top-level commands are reserved and exit with
+  `E_WORKER_RUNTIME` without side effects; `doctor` remains active. The local
+  list command is renamed to `comex-worker worker add`; `worker register` is
+  retired with an `E_VALIDATION` error pointing to `worker add` (top-level
+  `register` remains reserved for enrollment).
+- Inline task results are capped at 65536 bytes serialized `outputData`;
+  SQL policy `inline_max_bytes` now defaults to 32768 (maximum 61440,
+  migrating from 1 MiB) and oversized results fail with `E_RESOURCE_LIMIT`
+  directing operators to `comex.sql.extract` or artifact destinations.
+
 ## [0.1.0] - 2026-12-25
 
 ### Added
