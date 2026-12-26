@@ -4,6 +4,7 @@ import asyncio
 import os
 import sys
 import time
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -30,8 +31,14 @@ from comex_worker.supervisor.control import (
     ControlServer,
     rotate_control_token,
 )
+from comex_worker.supervisor.heartbeat import (
+    HeartbeatLoop,
+    InstanceSnapshot,
+    build_instance_snapshot,
+    load_instance_credential,
+)
 from comex_worker.supervisor.lock import InstanceLock
-from comex_worker.supervisor.status import build_host_status
+from comex_worker.supervisor.status import build_host_status, build_worker_views
 
 logger = structlog.get_logger(__name__)
 
@@ -46,6 +53,8 @@ class Supervisor:
         config_path: Path,
         *,
         registry: Registry | None = None,
+        credential_loader: Callable[[], Any | None] | None = None,
+        heartbeat_client: Any | None = None,
     ) -> None:
         self.config = config
         self.identity = identity
@@ -65,6 +74,12 @@ class Supervisor:
         self._action_locks: dict[str, asyncio.Lock] = {}
         self._stopping = False
         self._shutdown_started = False
+        self._credential_loader = credential_loader or (
+            lambda: load_instance_credential(self.config)
+        )
+        self._heartbeat_client = heartbeat_client
+        self._heartbeat_loop: HeartbeatLoop | None = None
+        self._heartbeat_task: asyncio.Task[None] | None = None
 
     # ---- Lifecycle --------------------------------------------------------
     def request_shutdown(self) -> None:
@@ -136,6 +151,7 @@ class Supervisor:
                     )
                     self._schedule_restart(worker.id)
             self._monitor_task = asyncio.create_task(self._monitor_loop())
+            self._start_heartbeat()
             logger.info(
                 "supervisor.started",
                 host_id=self.host_id,
@@ -165,11 +181,71 @@ class Supervisor:
             with suppress(asyncio.CancelledError, Exception):
                 await self._monitor_task
         await self._stop_all_processes()
+        await self._stop_heartbeat()
         if self._lock.held:
             with suppress(ComexError):
                 self.registry.set_host_status(self.host_id, status="STOPPED")
             self._lock.release()
         logger.info("supervisor.stopped")
+
+    def _start_heartbeat(self) -> None:
+        try:
+            credential = self._credential_loader()
+        except Exception as exc:
+            logger.warning(
+                "heartbeat.credential_unavailable",
+                error_type=type(exc).__name__,
+            )
+            return
+        if credential is None:
+            logger.info("heartbeat.disabled", reason="not_enrolled")
+            return
+        try:
+            loop = HeartbeatLoop(
+                self.config,
+                credential,
+                self._heartbeat_snapshot,
+                client=self._heartbeat_client,
+            )
+        except Exception as exc:
+            logger.error("heartbeat.start_failed", error_type=type(exc).__name__)
+            return
+        self._heartbeat_loop = loop
+        self._heartbeat_task = asyncio.create_task(loop.run(), name="wm-heartbeat")
+        logger.info(
+            "heartbeat.started",
+            worker_id=str(getattr(credential, "worker_id", "")),
+            instance_id=getattr(self.config.host, "instance_id", None) or "default",
+        )
+
+    def _heartbeat_snapshot(self) -> InstanceSnapshot:
+        workers, _controls = build_worker_views(self.config, self.registry)
+        return build_instance_snapshot(
+            self.config,
+            workers,
+            stopping=self._stopping,
+            host_id=self.host_id,
+        )
+
+    def _notify_heartbeat(self) -> None:
+        if self._heartbeat_loop is not None:
+            self._heartbeat_loop.notify_state_change()
+
+    async def _stop_heartbeat(self) -> None:
+        loop = self._heartbeat_loop
+        task = self._heartbeat_task
+        self._heartbeat_loop = None
+        self._heartbeat_task = None
+        if loop is None:
+            return
+        if task is not None and not task.done():
+            task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await task
+        with suppress(Exception):
+            await asyncio.wait_for(loop.run_once(), timeout=2.0)
+        with suppress(Exception):
+            await loop.aclose()
 
     async def _stop_all_processes(self) -> None:
         items = list(self._processes.items())
@@ -281,6 +357,7 @@ class Supervisor:
         self.registry.prepare_worker_launch(worker.id, pid=proc.pid, concurrency=effective)
         watcher = asyncio.create_task(self._watch_worker(worker, proc, effective))
         self._watchers[worker.id] = watcher
+        self._notify_heartbeat()
         logger.info(
             "supervisor.worker_spawned",
             worker_id=worker.id,
@@ -350,6 +427,7 @@ class Supervisor:
                 restart_attempt=attempts + 1,
             )
         self._watchers.pop(worker_id, None)
+        self._notify_heartbeat()
 
     async def _monitor_loop(self) -> None:
         interval = max(0.5, self.config.supervisor.heartbeat_interval_seconds)
@@ -516,6 +594,7 @@ class Supervisor:
         except Exception as exc:
             self._schedule_restart(worker.id)
             raise WorkerRuntimeError("Failed to start worker process") from exc
+        self._notify_heartbeat()
 
     async def _stop_worker_locked(self, worker: WorkerConfig, *, command: str) -> None:
         self.registry.set_desired_state(worker.id, "stopped")
@@ -525,6 +604,7 @@ class Supervisor:
         if proc is not None and proc.returncode is None:
             self._expected_stop.add(worker.id)
             await self._send_control(proc, command)
+            self._notify_heartbeat()
             exited = await self._wait_exit(
                 proc, timeout=self.config.supervisor.shutdown_timeout_seconds + 5.0
             )

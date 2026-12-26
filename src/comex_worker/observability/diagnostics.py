@@ -24,6 +24,7 @@ from comex_worker.core.identity import os_name
 from comex_worker.security.secrets import SecretResolver
 from comex_worker.security.templates import load_templates
 from comex_worker.storage.manager import StorageManager
+from comex_worker.supervisor.heartbeat import read_heartbeat_state
 
 CheckStatus = Literal["pass", "fail", "skip", "warn"]
 
@@ -92,6 +93,9 @@ class _Collector:
 
     def skip(self, name: str, category: str, detail: str) -> None:
         self.add(Check(name, category, "skip", "unavailable", detail))
+
+    def warn(self, name: str, category: str, detail: str) -> None:
+        self.add(Check(name, category, "warn", "measured", detail))
 
 
 def current_identity() -> str:
@@ -433,6 +437,43 @@ async def run_doctor(
         "platform",
         f"python={platform.python_version()}; os={os_name()}; host={socket.gethostname()}",
     )
+    heartbeat = read_heartbeat_state(config)
+    if not isinstance(heartbeat, dict) or not heartbeat.get("present"):
+        collector.skip(
+            "heartbeat",
+            "platform",
+            "No Worker Management heartbeat state recorded for this instance",
+        )
+    else:
+        heartbeat_detail = (
+            f"state={heartbeat.get('state')} last_success={heartbeat.get('last_success_at') or '-'} "
+            f"rotation_requested={heartbeat.get('rotation_requested')} "
+            f"upgrade_required={heartbeat.get('upgrade_required')} "
+            f"min_worker_version={heartbeat.get('min_worker_version') or '-'} "
+            f"contract_version={heartbeat.get('contract_version') or '-'} "
+            f"contract_version_supported={heartbeat.get('contract_version_supported')} "
+            f"clock_skew_seconds={heartbeat.get('clock_skew_seconds')}"
+        )
+        if heartbeat.get("auth_failed"):
+            collector.fail(
+                "heartbeat",
+                "authentication",
+                heartbeat_detail + " auth_failed=true",
+                cause="Worker Management rejected the heartbeat API key",
+                remediation=(
+                    "Re-enroll or rotate this instance credential through the documented flow; "
+                    "do not retry a revoked key in a tight loop."
+                ),
+                owner="platform",
+            )
+        elif (
+            heartbeat.get("upgrade_required")
+            or heartbeat.get("rotation_requested")
+            or abs(float(heartbeat.get("clock_skew_seconds") or 0)) > 60
+        ):
+            collector.warn("heartbeat", "platform", heartbeat_detail)
+        else:
+            collector.pass_("heartbeat", "platform", heartbeat_detail)
     try:
         templates = load_templates(
             config.host.queries_dir or config.host.state_dir / "queries", config.sql_policies
@@ -537,5 +578,6 @@ async def run_doctor(
         "summary": summary,
         "checks": [check.to_dict() for check in collector.checks],
         "identity": identity,
+        "heartbeat": heartbeat,
         "generated_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
     }

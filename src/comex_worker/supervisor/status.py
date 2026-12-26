@@ -9,6 +9,7 @@ from comex_worker.core.config import AppConfig
 from comex_worker.core.constants import READY_STATES, VERSION, WorkerState
 from comex_worker.core.identity import HostIdentity, read_host_identity
 from comex_worker.registry.store import Registry
+from comex_worker.supervisor.heartbeat import read_heartbeat_state
 
 
 def iso_time(epoch: float | None) -> str | None:
@@ -188,6 +189,7 @@ def build_host_status(
         "workers": workers,
         "pending_updates": registry.pending_update_count(),
         "healthy": healthy,
+        "heartbeat": read_heartbeat_state(config),
         "generated_at": iso_time(current),
     }
     return host_status

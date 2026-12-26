@@ -467,6 +467,22 @@ def _render_host_status(status: dict[str, Any]) -> None:
         f"sql_connections {cap['configured_connection_pools']}/{cap['max_sql_connections']} "
         f"pending_updates={status['pending_updates']}"
     )
+    heartbeat = status.get("heartbeat")
+    if isinstance(heartbeat, dict) and heartbeat.get("present"):
+        console.print(
+            f"Heartbeat state={heartbeat.get('state')} "
+            f"last_success={heartbeat.get('last_success_at') or '-'} "
+            f"interval={heartbeat.get('heartbeat_interval_seconds')}s "
+            f"offline_after={heartbeat.get('offline_after_seconds')}s "
+            f"rotation_requested={heartbeat.get('rotation_requested')} "
+            f"upgrade_required={heartbeat.get('upgrade_required')} "
+            f"min_worker_version={heartbeat.get('min_worker_version') or '-'} "
+            f"contract_version={heartbeat.get('contract_version') or '-'} "
+            f"auth_failed={heartbeat.get('auth_failed')} "
+            f"error={heartbeat.get('last_error_code') or '-'}"
+        )
+    else:
+        console.print("Heartbeat: not reported")
     _render_workers_table(status["workers"])
 
 
