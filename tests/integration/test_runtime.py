@@ -414,7 +414,7 @@ class WideEscapedConnector(SqlConnector):
         columns = [
             ColumnMeta(name=f"column_{index}_" + "x" * 240, type="string") for index in range(20)
         ]
-        row = tuple('"' * 1500 for _ in columns)
+        row = tuple("中" + '"' * 1499 for _ in columns)
         yield QueryBatch(columns=columns, rows=[row])
 
     def pool_stats(self) -> PoolStats:
@@ -450,6 +450,32 @@ async def test_oversized_serialized_inline_result_fails_before_update(
         assert execution["error_code"] == "E_RESOURCE_LIMIT"
         assert execution["retryable"] == 0
         assert '"' * 20 not in (execution["error_message"] or "")
+    finally:
+        await _stop_runtime(runtime, task)
+
+
+async def test_legacy_oversized_pending_update_is_dropped_before_send(
+    tmp_path: Path, fake_conductor: FakeConductor
+) -> None:
+    config, registry, _parts = _setup(tmp_path, fake_conductor)
+    legacy_output = {"rows": [["x" * 70_000]]}
+    registry.upsert_pending_update(
+        worker_id="dev-worker-1",
+        task_id="task-legacy",
+        workflow_id="wf-legacy",
+        payload={
+            "workflowInstanceId": "wf-legacy",
+            "taskId": "task-legacy",
+            "status": "COMPLETED",
+            "outputData": legacy_output,
+            "workerId": "dev-worker-1",
+        },
+        error_code="E_OLD",
+    )
+    runtime, task = await _start_runtime(config, registry)
+    try:
+        await wait_until(lambda: registry.pending_update_count() == 0, timeout=5)
+        assert fake_conductor.updates == []
     finally:
         await _stop_runtime(runtime, task)
 

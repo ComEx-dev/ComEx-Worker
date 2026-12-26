@@ -13,12 +13,13 @@ from comex_worker.conductor.client import (
     ConductorClient,
     preflight_unauthenticated_request,
 )
-from comex_worker.conductor.models import TaskResultPayload
+from comex_worker.conductor.models import TaskResultPayload, serialized_output_bytes
 from comex_worker.core.config import ConductorConfig
 from comex_worker.core.errors import (
     AuthenticationError,
     AuthorizationError,
     ConfigError,
+    ErrorCode,
     NetworkError,
     ProxyError,
     RequestValidationError,
@@ -239,6 +240,32 @@ async def test_update_claim_next_false_uses_v1_route() -> None:
     assert await client.update_task(_payload(), claim_next=False) is None
     await client.aclose()
     assert paths == ["/api/tasks"]
+
+
+async def test_update_rejects_oversized_output_before_sending_request() -> None:
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, json=_task("task-2"))
+
+    client = _client(handler)
+
+    def payload_of_size(size: int) -> TaskResultPayload:
+        overhead = serialized_output_bytes({"v": ""})
+        output = {"v": "x" * (size - overhead)}
+        assert serialized_output_bytes(output) == size
+        return _payload().model_copy(update={"output_data": output})
+
+    await client.update_task(payload_of_size(65_536))
+    assert len(calls) == 1
+    with pytest.raises(ResourceLimitError) as info:
+        await client.update_task(payload_of_size(65_537))
+    await client.aclose()
+    assert len(calls) == 1
+    assert info.value.code is ErrorCode.RESOURCE_LIMIT
+    assert "comex.sql.extract" in info.value.message
+    assert "artifact" in info.value.message
 
 
 @pytest.mark.parametrize(

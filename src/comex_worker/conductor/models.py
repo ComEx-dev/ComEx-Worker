@@ -5,6 +5,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from comex_worker.core.constants import INLINE_OUTPUT_GUIDANCE, MAX_INLINE_RESULT_BYTES
+from comex_worker.core.errors import ResourceLimitError
+
 TaskResultStatus = Literal[
     "IN_PROGRESS", "FAILED", "FAILED_WITH_TERMINAL_ERROR", "COMPLETED", "CANCELED"
 ]
@@ -56,6 +59,14 @@ def serialized_output_bytes(output_data: dict[str, Any]) -> int:
             "utf-8"
         )
     )
+
+
+def ensure_inline_output_limit(output_data: dict[str, Any]) -> None:
+    if serialized_output_bytes(output_data) > MAX_INLINE_RESULT_BYTES:
+        raise ResourceLimitError(
+            "Inline task result exceeds the 65536-byte serialized output limit; "
+            + INLINE_OUTPUT_GUIDANCE
+        )
 
 
 class PollProbeResult(BaseModel):

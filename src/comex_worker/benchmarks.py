@@ -66,20 +66,20 @@ class _PeakRssSampler:
 PROFILES: dict[str, dict[str, Any]] = {
     "small-query": {
         "mode": "query",
-        "rows": 100,
+        "rows": 1000,
         "format": "json",
         "compression": None,
         "concurrency": 1,
-        "description": "Single bounded inline query (100 synthetic rows)",
+        "description": "Single bounded inline query (1,000 synthetic rows)",
     },
     "concurrent-queries": {
         "mode": "concurrent",
-        "rows": 100,
+        "rows": 1000,
         "format": "json",
         "compression": None,
         "concurrency": 4,
         "tasks": 4,
-        "description": "Four concurrent bounded inline queries against one resource",
+        "description": "Four concurrent bounded queries against one resource",
     },
     "extract-100k": {
         "mode": "extract",
@@ -156,7 +156,7 @@ def _benchmark_config(root: Path, *, rows: int, concurrency: int) -> tuple[Path,
             "timeout_seconds": 900,
             "max_batch_rows": 50_000,
             "inline_max_rows": 1000,
-            "inline_max_bytes": 32_768,
+            "inline_max_bytes": 61_440,
         }
     }
     config["workers"] = [

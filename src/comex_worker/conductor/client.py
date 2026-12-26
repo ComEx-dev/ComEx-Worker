@@ -14,6 +14,7 @@ from comex_worker.conductor.models import (
     ConductorTask,
     PollProbeResult,
     TaskResultPayload,
+    ensure_inline_output_limit,
 )
 from comex_worker.core.config import ConductorConfig
 from comex_worker.core.errors import (
@@ -262,6 +263,7 @@ class ConductorClient:
         ``claim_next=False`` uses the v1 update route so outbox retries cannot
         claim a task that the caller is not ready to process.
         """
+        ensure_inline_output_limit(payload.output_data)
         self._breaker.check()
         attempts = self._config.update_retries + 1
         last_error: Exception | None = None

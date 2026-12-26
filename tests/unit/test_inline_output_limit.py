@@ -2,10 +2,9 @@ from __future__ import annotations
 
 import pytest
 
-from comex_worker.conductor.models import serialized_output_bytes
+from comex_worker.conductor.models import ensure_inline_output_limit, serialized_output_bytes
 from comex_worker.core.constants import MAX_INLINE_RESULT_BYTES
 from comex_worker.core.errors import ErrorCode, ResourceLimitError
-from comex_worker.tasks.executor import ensure_inline_output_limit
 
 
 def _output_of_size(size: int) -> dict[str, object]:

@@ -15,9 +15,14 @@ import psutil
 import structlog
 
 from comex_worker.conductor.client import ConductorClient
-from comex_worker.conductor.models import ConductorTask, TaskResultPayload
+from comex_worker.conductor.models import (
+    ConductorTask,
+    TaskResultPayload,
+    serialized_output_bytes,
+)
 from comex_worker.core.config import AppConfig, WorkerConfig
 from comex_worker.core.constants import (
+    MAX_INLINE_RESULT_BYTES,
     VERSION,
     WorkerState,
 )
@@ -27,6 +32,7 @@ from comex_worker.core.errors import (
     ConflictError,
     ErrorCode,
     InternalError,
+    ResourceLimitError,
     WorkerRuntimeError,
 )
 from comex_worker.core.resilience import backoff_seconds
@@ -858,6 +864,13 @@ class WorkerRuntime:
         output: dict[str, Any],
         reason: str | None,
     ) -> None:
+        if serialized_output_bytes(output) > MAX_INLINE_RESULT_BYTES:
+            logger.error(
+                "task.result_outbox_oversized_skipped",
+                task_id=task.task_id,
+                error_code=ErrorCode.RESOURCE_LIMIT.value,
+            )
+            return
         try:
             payload = TaskResultPayload.model_validate(
                 {
@@ -999,6 +1012,14 @@ class WorkerRuntime:
                         await self.conductor.update_task(payload, claim_next=False)
                     except asyncio.CancelledError:
                         raise
+                    except ResourceLimitError:
+                        self.registry.delete_pending_update(int(row["id"]))
+                        logger.warning(
+                            "task.result_outbox_oversized_dropped",
+                            task_id=payload.task_id,
+                            error_code=ErrorCode.RESOURCE_LIMIT.value,
+                        )
+                        continue
                     except ComexError as exc:
                         self.registry.mark_pending_attempt(
                             int(row["id"]), error_code=exc.code.value
