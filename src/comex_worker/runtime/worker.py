@@ -91,7 +91,9 @@ class WorkerRuntime:
             "status": WorkerState.STARTING.value,
             "conductor_connected": False,
         }
-        self.conductor = conductor or ConductorClient(config.conductor, self.secrets)
+        self.conductor = conductor or ConductorClient(
+            config.conductor, self.secrets, worker_id=config.registration.worker_id
+        )
         if executor is None:
             queries_dir = config.host.queries_dir or (config.host.state_dir / "queries")
             templates = load_templates(queries_dir, config.sql_policies)
@@ -857,6 +859,12 @@ class WorkerRuntime:
     def _reason(error: ComexError) -> str:
         return f"{error.code.value}: {error.message} (diagnostic {error.diagnostic_ref})"
 
+    def _conductor_worker_id(self) -> str:
+        identity = getattr(self.conductor, "worker_id", None)
+        if isinstance(identity, str) and identity:
+            return identity
+        return self.config.conductor.username or self.worker_id
+
     def _store_pending(
         self,
         task: ConductorTask,
@@ -879,7 +887,7 @@ class WorkerRuntime:
                     "status": status,
                     "outputData": output,
                     "reasonForIncompletion": reason,
-                    "workerId": self.config.conductor.username,
+                    "workerId": self._conductor_worker_id(),
                 }
             )
             self.registry.upsert_pending_update(
@@ -908,7 +916,7 @@ class WorkerRuntime:
                     "status": status,
                     "outputData": output,
                     "reasonForIncompletion": reason,
-                    "workerId": self.config.conductor.username,
+                    "workerId": self._conductor_worker_id(),
                 }
             )
         except Exception as exc:

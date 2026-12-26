@@ -73,5 +73,5 @@ class PollProbeResult(BaseModel):
     ok: bool
     http_version: str | None = None
     status_code: int | None = None
-    auth_realm: str | None = None
+    server_time: str | None = None
     detail: str

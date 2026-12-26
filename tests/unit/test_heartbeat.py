@@ -28,6 +28,11 @@ from tests.heartbeat_fakes import FakeHeartbeatServer, make_credential, utc_now_
 from tests.helpers import wait_until, write_project
 
 
+def _bind(config: Any, server: FakeHeartbeatServer) -> Any:
+    config.conductor.heartbeat_url = server.heartbeat_url
+    return make_credential(server)
+
+
 def _snapshot(**overrides: Any) -> InstanceSnapshot:
     values: dict[str, Any] = {
         "state": "running",
@@ -46,7 +51,7 @@ async def test_heartbeat_payload_shape_header_and_response_validation(dev_projec
     with FakeHeartbeatServer() as server:
         loop = HeartbeatLoop(
             config,
-            make_credential(server),
+            _bind(config, server),
             lambda: _snapshot(state="running", active_tasks=2, capacity=4),
             platform_fn=lambda: "docker",
             rng=random.Random(0),
@@ -103,7 +108,7 @@ async def test_heartbeat_omits_optional_metadata_and_rejects_invalid_counts(
     with FakeHeartbeatServer() as server:
         loop = HeartbeatLoop(
             config,
-            make_credential(server),
+            _bind(config, server),
             lambda: _snapshot(instance_id=None, host_id=None, service_name=None),
             platform_fn=lambda: "linux",
         )
@@ -176,7 +181,7 @@ async def test_heartbeat_transient_backoff_is_bounded_and_resets(
     with FakeHeartbeatServer() as server:
         loop = HeartbeatLoop(
             config,
-            make_credential(server),
+            _bind(config, server),
             _snapshot,
             platform_fn=lambda: "linux",
             rng=random.Random(7),
@@ -229,7 +234,7 @@ async def test_heartbeat_auth_failure_stops_without_retry_storm(
         server.push_response(status_code, "Unauthorized", headers={"Content-Type": "text/plain"})
         loop = HeartbeatLoop(
             config,
-            make_credential(server),
+            _bind(config, server),
             _snapshot,
             platform_fn=lambda: "linux",
             sleeper=sleeper,
@@ -259,7 +264,7 @@ async def test_heartbeat_surfaces_hints_in_logs_status_and_doctor(dev_project: A
         )
         loop = HeartbeatLoop(
             config,
-            make_credential(server),
+            _bind(config, server),
             _snapshot,
             platform_fn=lambda: "linux",
         )
@@ -311,7 +316,7 @@ async def test_heartbeat_response_mismatch_and_invalid_payloads_are_recorded(
     with FakeHeartbeatServer() as server:
         loop = HeartbeatLoop(
             config,
-            make_credential(server),
+            _bind(config, server),
             _snapshot,
             platform_fn=lambda: "linux",
         )
@@ -349,7 +354,7 @@ async def test_heartbeat_loop_uses_server_interval_and_wakes_on_state_change(
 
         loop = HeartbeatLoop(
             config,
-            make_credential(server),
+            _bind(config, server),
             lambda: InstanceSnapshot(**holder),
             platform_fn=lambda: "linux",
             sleeper=sleeper,
@@ -361,7 +366,7 @@ async def test_heartbeat_loop_uses_server_interval_and_wakes_on_state_change(
     with FakeHeartbeatServer(interval=30) as server:
         loop = HeartbeatLoop(
             config,
-            make_credential(server),
+            _bind(config, server),
             lambda: InstanceSnapshot(**holder),
             platform_fn=lambda: "linux",
         )
@@ -409,7 +414,7 @@ async def test_supervisor_runs_one_heartbeat_loop_and_sends_final_stopped(
     identity = read_host_identity(config.host.state_dir)
     assert identity is not None
     with FakeHeartbeatServer(interval=30) as server:
-        credential = make_credential(server)
+        credential = _bind(config, server)
 
         async def no_spawn(self: Supervisor, worker: Any) -> None:
             del self, worker

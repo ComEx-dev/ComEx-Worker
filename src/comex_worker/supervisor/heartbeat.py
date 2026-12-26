@@ -22,7 +22,7 @@ import structlog
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from comex_worker.core.config import AppConfig
-from comex_worker.core.constants import VERSION
+from comex_worker.core.constants import CANONICAL_HEARTBEAT_URL, CONTRACT_VERSION, VERSION
 from comex_worker.core.errors import ConfigError, StorageError
 from comex_worker.core.redaction import GLOBAL_REDACTOR
 from comex_worker.core.resilience import backoff_seconds
@@ -30,8 +30,7 @@ from comex_worker.security.tls import build_ssl_context
 
 logger = structlog.get_logger(__name__)
 
-CANONICAL_HEARTBEAT_URL = "https://worker.hecvncomex.com/heartbeat/v1"
-SUPPORTED_CONTRACT_VERSION = "1.0.0"
+SUPPORTED_CONTRACT_VERSION = CONTRACT_VERSION
 HEARTBEAT_CONNECT_TIMEOUT_SECONDS = 5.0
 HEARTBEAT_READ_TIMEOUT_SECONDS = 10.0
 HEARTBEAT_MAX_BACKOFF_SECONDS = 300.0
@@ -118,7 +117,6 @@ class HeartbeatResponse(BaseModel):
 
 
 class HeartbeatCredential(Protocol):
-    heartbeat_url: str
     api_key: str
     worker_id: str
 
@@ -297,7 +295,7 @@ class HeartbeatClient:
     ) -> None:
         self._config = config
         self._credential = credential
-        self._url = credential.heartbeat_url.strip()
+        self._url = config.conductor.heartbeat_url.strip()
         allow_http = config.host.environment == "development"
         parts = urlsplit(self._url)
         if parts.scheme not in ("http", "https") or not parts.hostname:
@@ -786,8 +784,9 @@ class HeartbeatLoop:
 
 
 def load_instance_credential(config: AppConfig) -> Any | None:
-    try:
-        from comex_worker.credentials.store import CredentialStore
-    except ImportError:
-        return None
-    return CredentialStore.default(config).read()
+    from comex_worker.security.credentials import load_worker_credential
+
+    return load_worker_credential(
+        config.conductor.credential_ref,
+        expected_worker_id=config.registration.worker_id,
+    )

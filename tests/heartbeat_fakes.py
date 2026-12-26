@@ -17,7 +17,6 @@ def utc_now_iso(offset_seconds: float = 0.0) -> str:
 
 @dataclass
 class FakeCredential:
-    heartbeat_url: str
     api_key: str
     worker_id: str
     credential_version: int = 1
@@ -189,7 +188,6 @@ class FakeHeartbeatServer:
 
 def make_credential(server: FakeHeartbeatServer) -> FakeCredential:
     return FakeCredential(
-        heartbeat_url=server.heartbeat_url,
         api_key=server.api_key,
         worker_id=server.worker_id,
         credential_version=2,

@@ -50,9 +50,9 @@ def dev_config(root: Path, *, environment: str = "development") -> dict[str, Any
         },
         "conductor": {
             "base_url": "http://127.0.0.1:8080/api",
+            "auth_mode": "basic",
             "username": "dev-worker-1",
             "password_ref": "env:COMEX_WORKER_PASSWORD",
-            "expected_auth_realm": "ComEx worker",
             "verify": True,
             "http2": False,
             "poll_timeout_ms": 1000,

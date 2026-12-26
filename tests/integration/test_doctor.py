@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -7,6 +9,7 @@ import pytest
 
 from comex_worker.core.config import load_config
 from comex_worker.observability.diagnostics import run_doctor
+from tests.fakes import FakeConductor
 from tests.helpers import write_project
 
 
@@ -67,3 +70,42 @@ async def test_doctor_missing_secret_reports_auth_failure(
     assert checks["conductor_auth"]["status"] == "fail"
     assert checks["conductor_auth"]["evidence"] == "measured"
     assert result["healthy"] is False
+
+
+async def test_doctor_api_key_mode_uses_key_auth_probe_and_clock(tmp_path: Path) -> None:
+    api_key = "cw_" + "E" * 43
+    worker_id = "11111111-1111-4111-8111-111111111111"
+    credential_path = tmp_path / "credential.json"
+    credential_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "worker_id": worker_id,
+                "server_url": "https://worker.example.test/api",
+                "credential_version": 1,
+                "api_key": api_key,
+            }
+        ),
+        encoding="utf-8",
+    )
+    os.chmod(credential_path, 0o600)
+    with FakeConductor(api_key=api_key) as fake:
+
+        def mutate(raw: dict[str, Any]) -> None:
+            raw["conductor"].pop("auth_mode")
+            raw["conductor"].pop("username")
+            raw["conductor"].pop("password_ref")
+            raw["conductor"]["credential_ref"] = f"file:{credential_path}"
+            raw["registration"] = {"worker_id": worker_id}
+
+        path = write_project(tmp_path, conductor_url=fake.base_url, mutate=mutate)
+        config = load_config(path)
+        result = await run_doctor(config)
+        checks = {check["name"]: check for check in result["checks"]}
+        assert checks["tls_conductor"]["status"] == "pass"
+        assert "realm" not in checks["tls_conductor"]["detail"].lower()
+        assert checks["conductor_auth"]["status"] == "pass"
+        assert checks["clock"]["status"] in {"pass", "warn"}
+        assert fake.claimed == []
+        assert api_key not in json.dumps(result)
+        assert result["healthy"] is True

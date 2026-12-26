@@ -266,3 +266,58 @@ def test_inline_policy_migrates_off_legacy_one_mib_cap(tmp_path: Path) -> None:
     too_high["sql_policies"]["demo-read"]["inline_max_bytes"] = MAX_INLINE_POLICY_BYTES + 1
     with pytest.raises(ConfigError, match="inline_max_bytes"):
         load_config(_write_raw(tmp_path, too_high))
+
+
+def test_api_key_mode_rejects_basic_credentials_and_validates_credential_ref(
+    tmp_path: Path,
+) -> None:
+    raw = dev_config(tmp_path)
+    raw["conductor"].pop("auth_mode")
+    raw["conductor"].pop("username")
+    raw["conductor"].pop("password_ref")
+    raw["conductor"]["credential_ref"] = f"file:{tmp_path / 'credential.json'}"
+    config = load_config(_write_raw(tmp_path, raw))
+    assert config.conductor.auth_mode == "api_key"
+    assert config.conductor.credential_ref == f"file:{tmp_path / 'credential.json'}"
+
+    raw_basic = dev_config(tmp_path)
+    raw_basic["conductor"].pop("auth_mode")
+    with pytest.raises(ConfigError, match="not allowed in api_key mode"):
+        load_config(_write_raw(tmp_path, raw_basic))
+
+    for bad in (
+        "env:COMEX_WORKER_API_KEY",
+        "credential:other",
+        "file:relative/credential.json",
+        "vault:secret",
+    ):
+        raw_bad = dev_config(tmp_path)
+        raw_bad["conductor"]["credential_ref"] = bad
+        with pytest.raises(ConfigError, match="credential_ref"):
+            load_config(_write_raw(tmp_path, raw_bad))
+
+
+def test_registration_worker_id_and_urls_validate(tmp_path: Path) -> None:
+    raw = dev_config(tmp_path)
+    raw["registration"] = {
+        "base_url": "https://worker.hecvncomex.com/registration",
+        "management_url": "https://conductor.hecvncomex.com/workers",
+        "worker_id": "11111111-1111-4111-8111-111111111111",
+    }
+    config = load_config(_write_raw(tmp_path, raw))
+    assert config.registration.worker_id == "11111111-1111-4111-8111-111111111111"
+
+    bad = dev_config(tmp_path)
+    bad["registration"] = {"worker_id": "not-a-uuid"}
+    with pytest.raises(ConfigError, match="worker_id"):
+        load_config(_write_raw(tmp_path, bad))
+
+    bad_url = dev_config(tmp_path)
+    bad_url["registration"] = {"base_url": "https://user:pass@worker.hecvncomex.com/registration"}
+    with pytest.raises(ConfigError, match="credentials"):
+        load_config(_write_raw(tmp_path, bad_url))
+
+    bad_heartbeat = dev_config(tmp_path)
+    bad_heartbeat["conductor"]["heartbeat_url"] = "ftp://worker.hecvncomex.com/heartbeat/v1"
+    with pytest.raises(ConfigError, match="heartbeat_url"):
+        load_config(_write_raw(tmp_path, bad_heartbeat))
