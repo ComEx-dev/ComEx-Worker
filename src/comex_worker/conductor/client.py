@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import random
+import socket
 import ssl
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -23,6 +25,7 @@ from comex_worker.core.constants import MAX_POLL_COUNT, MAX_POLL_TIMEOUT_MS
 from comex_worker.core.errors import (
     AuthenticationError,
     AuthorizationError,
+    ComexError,
     ConfigError,
     ConflictError,
     NetworkError,
@@ -39,6 +42,17 @@ from comex_worker.security.tls import build_ssl_context
 USER_AGENT = "comex-worker/0.1.0 (HTTP/1.1)"
 
 
+def _exception_chain(exc: BaseException) -> list[BaseException]:
+    chain: list[BaseException] = []
+    current: BaseException | None = exc
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        chain.append(current)
+        current = current.__cause__ or current.__context__
+    return chain
+
+
 def _tls_failure(exc: BaseException) -> bool:
     current: BaseException | None = exc
     seen: set[int] = set()
@@ -50,6 +64,171 @@ def _tls_failure(exc: BaseException) -> bool:
             return True
         current = current.__cause__ or current.__context__
     return False
+
+
+def _exception_text(exc: BaseException) -> str:
+    return " ".join(str(item).lower() for item in _exception_chain(exc))
+
+
+def _legacy_zscaler_root(exc: BaseException) -> bool:
+    text = _exception_text(exc)
+    return (
+        "basic constraints" in text
+        and ("not marked critical" in text or "x509_v_err_ca_bcons_not_critical" in text)
+    ) or "ca_bcons_not_critical" in text
+
+
+def _dns_failure(exc: BaseException) -> bool:
+    for item in _exception_chain(exc):
+        if isinstance(item, socket.gaierror):
+            return True
+    text = _exception_text(exc)
+    return any(
+        fragment in text
+        for fragment in (
+            "name or service not known",
+            "nodename nor servname",
+            "temporary failure in name resolution",
+            "getaddrinfo failed",
+            "errno -2",
+            "errno -3",
+        )
+    )
+
+
+def _proxy_auth_failure(exc: BaseException) -> bool:
+    text = _exception_text(exc)
+    return (
+        "proxy authentication" in text
+        or "proxy-authenticate" in text
+        or "407 proxy" in text
+        or "status code 407" in text
+    )
+
+
+FAILURE_REMEDIATION: dict[str, str] = {
+    "dns": (
+        "Verify corporate DNS/proxy resolution for the Conductor worker hostname; "
+        "do not bypass Zscaler with NO_PROXY or a VPN."
+    ),
+    "connect_timeout": (
+        "Verify outbound TCP 443, the configured proxy endpoint and connect_timeout_seconds; "
+        "corporate egress must reach the proxy without bypassing Zscaler."
+    ),
+    "read_timeout": (
+        "The gateway or proxy did not answer within read_timeout_seconds; "
+        "check proxy latency and keep read_timeout_seconds above poll_timeout_ms by >= 1s."
+    ),
+    "proxy_auth": (
+        "Supply proxy credentials only in percent-encoded HTTP_PROXY/HTTPS_PROXY environment "
+        "variables; HTTPX supports Basic proxy auth, not NTLM/Kerberos. Do not put credentials in YAML."
+    ),
+    "proxy": (
+        "Verify HTTP_PROXY/HTTPS_PROXY/conductor.proxy, proxy reachability and outbound access "
+        "to the proxy; never bypass the required corporate proxy."
+    ),
+    "tls_trust": (
+        "Install the approved corporate CA chain in conductor.ca_bundle or the OS trust store, "
+        "verify the hostname and clock, and keep TLS verification enabled."
+    ),
+    "legacy_zscaler_root": (
+        "Replace the legacy Zscaler root (Basic Constraints not critical) with the renewed "
+        "2025 root from the managed corporate source, restart the worker, and never disable TLS verification."
+    ),
+    "http_version": (
+        "The gateway or proxy must negotiate HTTP/1.1; keep conductor.http2=false and verify the route."
+    ),
+    "redirect": (
+        "Redirects are disabled for worker requests; fix conductor.base_url, the gateway route, "
+        "or the proxy/SSO interception so the endpoint answers directly."
+    ),
+    "basic_auth_challenge": (
+        "Worker routes require APISIX key-auth: unauthenticated requests must return HTTP/1.1 401 "
+        "without a Basic realm; fix the gateway route or the configured endpoint."
+    ),
+    "http_401": (
+        "The API key was rejected or revoked; verify the worker is active and rotate or re-enroll "
+        "the credential. Never loop retries against a revoked key."
+    ),
+    "http_403": (
+        "Verify the worker is active, the consumer restriction allows the route/task type, "
+        "and the server-issued worker ID matches registration.worker_id."
+    ),
+    "http_429": (
+        "The gateway rate-limited the worker; honor Retry-After and retry with bounded backoff."
+    ),
+    "http_5xx": (
+        "The gateway or platform upstream is unavailable; retry with bounded backoff and check "
+        "Conductor/Worker Management availability."
+    ),
+    "http_426": ("The platform rejected this worker version; upgrade comex-worker and restart."),
+    "http_4xx": (
+        "The gateway rejected the request; verify the fixed endpoint, route and worker configuration."
+    ),
+    "unexpected_status": (
+        "The gateway returned an unexpected status; verify the fixed endpoint and route."
+    ),
+}
+
+
+def _remediation_for(category: str) -> str | None:
+    return FAILURE_REMEDIATION.get(category)
+
+
+def _elapsed_ms(started: float) -> float:
+    return round((time.perf_counter() - started) * 1000.0, 3)
+
+
+def _probe_failure(
+    category: str,
+    detail: str,
+    *,
+    started: float,
+    status_code: int | None = None,
+    http_version: str | None = None,
+    server_time: str | None = None,
+) -> PollProbeResult:
+    return PollProbeResult(
+        ok=False,
+        http_version=http_version,
+        status_code=status_code,
+        server_time=server_time,
+        detail=detail,
+        category=category,
+        remediation=_remediation_for(category),
+        latency_ms=_elapsed_ms(started),
+    )
+
+
+def _classify_transport_error(
+    exc: BaseException, config: ConductorConfig, url: str
+) -> tuple[str, str]:
+    via_proxy = _proxy_in_use(config, url)
+    if isinstance(exc, httpx.TimeoutException):
+        if isinstance(exc, httpx.ConnectTimeout):
+            if via_proxy:
+                return (
+                    "connect_timeout",
+                    "Connect timeout through the configured proxy before TLS",
+                )
+            return "connect_timeout", "Connect timeout to the Conductor endpoint before TLS"
+        return "read_timeout", "Read timeout waiting for the Conductor endpoint"
+    if _proxy_auth_failure(exc):
+        return "proxy_auth", "Proxy authentication failed (HTTP 407)"
+    if _tls_failure(exc):
+        if _legacy_zscaler_root(exc):
+            return (
+                "legacy_zscaler_root",
+                "TLS verification failed: legacy Zscaler root CA (Basic Constraints not critical)",
+            )
+        return "tls_trust", "TLS certificate verification failed for the Conductor endpoint"
+    if _dns_failure(exc):
+        if via_proxy:
+            return "dns", "DNS resolution failed for the proxy or Conductor endpoint"
+        return "dns", "DNS resolution failed for the Conductor hostname"
+    if isinstance(exc, httpx.ProxyError) or via_proxy:
+        return "proxy", "Connection through the configured proxy failed"
+    return "connect", "TCP connection to the Conductor endpoint failed"
 
 
 def _proxy_in_use(config: ConductorConfig, url: str) -> bool:
@@ -223,6 +402,10 @@ class ConductorClient:
                 headers={"X-Request-Id": uuid.uuid4().hex},
             )
         except httpx.ProxyError as exc:
+            if _proxy_auth_failure(exc):
+                raise ProxyError(
+                    "Conductor proxy authentication failed (HTTP 407); check proxy credentials"
+                ) from exc
             raise ProxyError("Conductor connection failed through the configured proxy") from exc
         except httpx.TimeoutException as exc:
             if isinstance(exc, httpx.ConnectTimeout) and _proxy_in_use(self._config, url):
@@ -232,8 +415,18 @@ class ConductorClient:
             raise NetworkError("Conductor request timed out", retryable=True) from exc
         except httpx.ConnectError as exc:
             if _tls_failure(exc):
+                if _legacy_zscaler_root(exc):
+                    raise TlsError(
+                        "TLS certificate verification failed for Conductor: legacy Zscaler "
+                        "root CA (Basic Constraints not critical); install the renewed approved root"
+                    ) from exc
                 raise TlsError(
                     "TLS certificate verification failed for Conductor; check the approved CA bundle"
+                ) from exc
+            if _dns_failure(exc):
+                raise NetworkError(
+                    "Unable to resolve Conductor hostname; check corporate DNS/proxy resolution",
+                    retryable=True,
                 ) from exc
             if _proxy_in_use(self._config, url):
                 raise ProxyError(
@@ -292,6 +485,10 @@ class ConductorClient:
             return tasks
         code = _error_code(response)
         suffix = f" [{code}]" if code else ""
+        if 300 <= status < 400:
+            raise ConfigError(
+                f"Conductor returned a redirect (HTTP {status}); redirects are disabled"
+            )
         if status == 401:
             raise AuthenticationError(f"Conductor rejected worker credentials (HTTP 401{suffix})")
         if status == 403:
@@ -414,6 +611,10 @@ class ConductorClient:
                 raise ConfigError(
                     f"Conductor requires a supported worker version (HTTP 426{suffix})"
                 )
+            if 300 <= status < 400:
+                raise ConfigError(
+                    f"Conductor returned a redirect (HTTP {status}); redirects are disabled"
+                )
             if status == 429 or status >= 500:
                 self._breaker.record_failure()
                 last_error = NetworkError(
@@ -446,42 +647,129 @@ class ConductorClient:
 
     async def probe_authenticated(self, task_type: str) -> PollProbeResult:
         """Authenticated count=0 poll; verifies credentials without claiming work."""
+        started = time.perf_counter()
+        url = self._poll_url(task_type)
         try:
-            response = await self._client.get(
-                self._poll_url(task_type),
+            response = await self._request(
+                "GET",
+                url,
                 params={"workerid": self._worker_id, "count": 0, "timeout": 0},
-                headers={"X-Request-Id": uuid.uuid4().hex},
             )
-        except httpx.TimeoutException:
-            return PollProbeResult(ok=False, detail="Authenticated poll probe timed out")
-        except httpx.ConnectError as exc:
-            if _tls_failure(exc):
-                return PollProbeResult(ok=False, detail="TLS verification failed during poll probe")
-            if _proxy_in_use(self._config, self._base_url):
-                return PollProbeResult(ok=False, detail="Proxy connection failed during poll probe")
-            return PollProbeResult(ok=False, detail="Cannot connect for poll probe")
-        except httpx.HTTPError:
-            return PollProbeResult(ok=False, detail="Authenticated poll probe transport failed")
-        ok = response.status_code == 200
-        detail = (
-            "Authenticated poll route accepted credentials (count=0, no task claimed)"
-            if ok
-            else f"Authenticated poll probe returned HTTP {response.status_code}"
-        )
+        except ComexError as exc:
+            cause: BaseException = exc.__cause__ or exc
+            category, detail = _classify_transport_error(cause, self._config, url)
+            if isinstance(exc, TlsError):
+                category = "legacy_zscaler_root" if _legacy_zscaler_root(cause) else "tls_trust"
+            if isinstance(exc, ProxyError) and _proxy_auth_failure(cause):
+                category = "proxy_auth"
+                detail = "Proxy authentication failed during authenticated poll probe (HTTP 407)"
+            return _probe_failure(
+                category, f"Authenticated poll probe failed: {detail}", started=started
+            )
+        except httpx.HTTPError as exc:
+            category, detail = _classify_transport_error(exc, self._config, url)
+            return _probe_failure(
+                category, f"Authenticated poll probe failed: {detail}", started=started
+            )
+        status = response.status_code
+        elapsed = _elapsed_ms(started)
+        if 300 <= status < 400:
+            return _probe_failure(
+                "redirect",
+                f"Authenticated poll probe returned redirect HTTP {status}; redirects are disabled",
+                started=started,
+                status_code=status,
+                http_version=response.http_version,
+            )
+        if status == 401:
+            return _probe_failure(
+                "http_401",
+                "Authenticated poll probe was rejected (HTTP 401)",
+                started=started,
+                status_code=status,
+                http_version=response.http_version,
+            )
+        if status == 403:
+            return _probe_failure(
+                "http_403",
+                "Authenticated poll probe was forbidden (HTTP 403)",
+                started=started,
+                status_code=status,
+                http_version=response.http_version,
+            )
+        if status == 429:
+            return _probe_failure(
+                "http_429",
+                "Authenticated poll probe was rate-limited (HTTP 429)",
+                started=started,
+                status_code=status,
+                http_version=response.http_version,
+            )
+        if status >= 500:
+            return _probe_failure(
+                "http_5xx",
+                f"Authenticated poll probe failed with HTTP {status}",
+                started=started,
+                status_code=status,
+                http_version=response.http_version,
+            )
+        if status == 426:
+            return PollProbeResult(
+                ok=False,
+                http_version=response.http_version,
+                status_code=status,
+                detail=(
+                    "Worker version is not supported by the platform "
+                    "(HTTP 426 WORKER_VERSION_UNSUPPORTED); upgrade comex-worker and restart"
+                ),
+                category="http_426",
+                remediation=_remediation_for("http_426"),
+                latency_ms=elapsed,
+            )
+        if status != 200:
+            category = "http_4xx" if 400 <= status < 500 else "unexpected_status"
+            return _probe_failure(
+                category,
+                f"Authenticated poll probe returned HTTP {status}",
+                started=started,
+                status_code=status,
+                http_version=response.http_version,
+            )
+        ok = True
+        detail = "Authenticated poll route accepted credentials (count=0, no task claimed)"
         if response.status_code == 200:
             try:
                 data = response.json()
                 if data != []:
                     ok = False
                     detail = "Authenticated poll probe unexpectedly returned tasks"
+                    return PollProbeResult(
+                        ok=False,
+                        http_version=response.http_version,
+                        status_code=status,
+                        detail=detail,
+                        category="unexpected_status",
+                        remediation=_remediation_for("unexpected_status"),
+                        latency_ms=elapsed,
+                    )
             except ValueError:
                 ok = False
                 detail = "Authenticated poll probe returned a non-JSON response"
+                return PollProbeResult(
+                    ok=False,
+                    http_version=response.http_version,
+                    status_code=status,
+                    detail=detail,
+                    category="unexpected_status",
+                    remediation=_remediation_for("unexpected_status"),
+                    latency_ms=elapsed,
+                )
         return PollProbeResult(
             ok=ok,
             http_version=response.http_version,
-            status_code=response.status_code,
+            status_code=status,
             detail=detail,
+            latency_ms=elapsed,
         )
 
     async def aclose(self) -> None:
@@ -492,6 +780,7 @@ async def preflight_unauthenticated_request(
     config: ConductorConfig, task_type: str
 ) -> PollProbeResult:
     """Credential-free HTTPS/1.1 key-auth challenge check against the Conductor gateway."""
+    started = time.perf_counter()
     base_url = config.base_url.rstrip("/")
     url = f"{base_url}/tasks/poll/batch/{quote(task_type, safe='')}"
     kwargs: dict[str, object] = {
@@ -523,32 +812,83 @@ async def preflight_unauthenticated_request(
             response = await client.get(
                 url, params={"count": 0, "timeout": 0}, headers={"X-Request-Id": uuid.uuid4().hex}
             )
-    except httpx.TimeoutException:
-        return PollProbeResult(ok=False, detail="HTTPS preflight timed out")
-    except httpx.ConnectError as exc:
-        if _tls_failure(exc):
-            return PollProbeResult(
-                ok=False, detail="TLS verification failed during HTTPS preflight"
-            )
-        return PollProbeResult(ok=False, detail="Cannot connect for HTTPS preflight")
-    except httpx.HTTPError:
-        return PollProbeResult(ok=False, detail="HTTPS preflight transport failed")
+    except httpx.HTTPError as exc:
+        category, detail = _classify_transport_error(exc, config, url)
+        return _probe_failure(category, detail, started=started)
+    elapsed = _elapsed_ms(started)
+    http_version = response.http_version
+    status = response.status_code
+    server_time = response.headers.get("date")
+    if 300 <= status < 400:
+        return _probe_failure(
+            "redirect",
+            f"Gateway returned redirect HTTP {status}; redirects are disabled",
+            started=started,
+            status_code=status,
+            http_version=http_version,
+            server_time=server_time,
+        )
     basic_challenge = "basic" in response.headers.get("www-authenticate", "").lower()
-    detail = (
-        f"expected HTTP/1.1 401 key-auth challenge; "
-        f"got HTTP/{response.http_version} {response.status_code}"
-    )
     if basic_challenge and config.auth_mode == "api_key":
-        detail = "Gateway returned a Basic-auth challenge; expected APISIX key-auth"
-    ok = (
-        response.http_version == "HTTP/1.1"
-        and response.status_code == 401
-        and (config.auth_mode == "basic" or not basic_challenge)
-    )
-    return PollProbeResult(
-        ok=ok,
-        http_version=response.http_version,
-        status_code=response.status_code,
-        server_time=response.headers.get("date"),
-        detail="HTTPS/1.1 gateway challenge verified" if ok else detail,
+        return _probe_failure(
+            "basic_auth_challenge",
+            "Gateway returned a Basic-auth challenge; expected APISIX key-auth",
+            started=started,
+            status_code=status,
+            http_version=http_version,
+            server_time=server_time,
+        )
+    if http_version != "HTTP/1.1":
+        return _probe_failure(
+            "http_version",
+            f"Expected HTTP/1.1, got HTTP/{http_version or 'unknown'} (status {status})",
+            started=started,
+            status_code=status,
+            http_version=http_version,
+            server_time=server_time,
+        )
+    if status == 401:
+        return PollProbeResult(
+            ok=True,
+            http_version=http_version,
+            status_code=status,
+            server_time=server_time,
+            detail="HTTPS/1.1 gateway challenge verified",
+            latency_ms=elapsed,
+        )
+    if status == 403:
+        return _probe_failure(
+            "http_403",
+            "Expected HTTP/1.1 401 key-auth challenge; got HTTP 403",
+            started=started,
+            status_code=status,
+            http_version=http_version,
+            server_time=server_time,
+        )
+    if status == 429:
+        return _probe_failure(
+            "http_429",
+            "Expected HTTP/1.1 401 key-auth challenge; got HTTP 429",
+            started=started,
+            status_code=status,
+            http_version=http_version,
+            server_time=server_time,
+        )
+    if status >= 500:
+        return _probe_failure(
+            "http_5xx",
+            f"Expected HTTP/1.1 401 key-auth challenge; got HTTP {status}",
+            started=started,
+            status_code=status,
+            http_version=http_version,
+            server_time=server_time,
+        )
+    category = "http_4xx" if 400 <= status < 500 else "unexpected_status"
+    return _probe_failure(
+        category,
+        f"Expected HTTP/1.1 401 key-auth challenge; got HTTP/{http_version} {status}",
+        started=started,
+        status_code=status,
+        http_version=http_version,
+        server_time=server_time,
     )

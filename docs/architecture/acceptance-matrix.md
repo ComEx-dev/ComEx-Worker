@@ -23,7 +23,7 @@ not yet demonstrated in the target environment.
 | 14 | Logs, metrics, execution durations available | structlog JSON/redaction tests, CLI logs/metrics tests, Prometheus output, timing fields in e2e/runtime tests, optional tracing | Verified locally |
 | 15 | Config/task contracts machine-readable | Generated JSON Schemas (`--check`), Conductor metadata validator, CLI config/task validate tests | Verified locally |
 | 16 | Security and cross-platform tests pass | 224 tests pass on Linux; Windows CI job configured; real Windows run pending | Linux verified; Windows pending |
-| 17 | Corporate proxy and TLS diagnostics | `doctor` tests incl. fake gateway, real self-signed TLS reject/trust test, proxy failure test, Linux CA bundle/permission checks | Verified locally; live Zscaler pending |
+| 17 | Corporate proxy and TLS diagnostics | `doctor` tests incl. fake gateway, real self-signed TLS reject/trust test, local fake proxy-auth 407 and redirect tests, classified DNS/TLS/timeout/HTTP failures, redacted proxy credentials and network facts/timings, fixed endpoint config validation, `support-bundle` redaction, Linux CA bundle/permission checks | Verified locally; live Zscaler pending |
 | 18 | Deployment/operations documentation complete | README, AGENTS, SECURITY, ADRs, threat model, runbook, benchmarks, corporate dependencies | Documented |
 | 19 | Worker API-key transport and server-issued identity | `apikey` header, canonical credential store/worker ID, key-auth preflight + count=0 doctor probe, 401/403/426/429/5xx classification, redaction; `tests/security/test_api_key_auth.py`; live APISIX/Zscaler gateway pending | Implemented; live gateway pending |
 

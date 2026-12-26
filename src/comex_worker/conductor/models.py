@@ -112,3 +112,6 @@ class PollProbeResult(BaseModel):
     status_code: int | None = None
     server_time: str | None = None
     detail: str
+    category: str | None = None
+    remediation: str | None = None
+    latency_ms: float | None = None

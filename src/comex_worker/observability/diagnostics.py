@@ -6,6 +6,7 @@ import os
 import platform
 import socket
 import stat
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -18,7 +19,13 @@ from comex_worker.conductor.client import (
     preflight_unauthenticated_request,
 )
 from comex_worker.connectors.factory import create_connector
-from comex_worker.core.config import AppConfig, ConductorConfig
+from comex_worker.core.config import AppConfig, ConductorConfig, config_to_public_dict
+from comex_worker.core.constants import (
+    CANONICAL_HEARTBEAT_URL,
+    CANONICAL_MANAGEMENT_URL,
+    CANONICAL_REGISTRATION_URL,
+    CANONICAL_SERVER_URL,
+)
 from comex_worker.core.errors import (
     ComexError,
     ErrorCode,
@@ -183,11 +190,48 @@ async def _tcp(host: str, port: int, timeout: float = 5.0) -> None:
         pass
 
 
-async def _network_checks(config: AppConfig, collector: _Collector, task_type: str) -> None:
+async def _network_checks(
+    config: AppConfig, collector: _Collector, task_type: str
+) -> dict[str, Any]:
+    started = time.perf_counter()
     conductor = config.conductor
     host, port, via_proxy = _conductor_target(conductor)
     # Proxy resolution and reachability
     proxy_details = _proxy_details(conductor)
+    facts: dict[str, Any] = {
+        "conductor_url": _sanitized_url(conductor.base_url),
+        "heartbeat_url": _sanitized_url(conductor.heartbeat_url),
+        "registration_url": _sanitized_url(config.registration.base_url),
+        "host": host,
+        "port": port,
+        "via_proxy": via_proxy,
+        "proxy_sources": [{"source": source, "url": url} for source, url in proxy_details],
+        "timings_ms": {},
+    }
+    timings: dict[str, float] = facts["timings_ms"]
+    proxy_env = getproxies()
+    proxy_env_configured = any(
+        proxy_env.get(key) for key in (conductor.base_url.split(":", 1)[0], "http", "https", "all")
+    )
+    if conductor.trust_env and proxy_env_configured and proxy_bypass(host):
+        collector.fail(
+            "proxy_bypass",
+            "network",
+            f"{host} is excluded by NO_PROXY while a proxy is configured; worker traffic "
+            "must not bypass the required corporate proxy/Zscaler path",
+            cause="NO_PROXY bypasses the configured corporate proxy for the Conductor host",
+            remediation=(
+                "Remove the Conductor worker host from NO_PROXY/NO_PROXY env; never bypass "
+                "Zscaler for worker traffic. Keep only local loopback exclusions."
+            ),
+            owner="corporate-it",
+        )
+    else:
+        collector.pass_(
+            "proxy_bypass",
+            "network",
+            f"{host} is not bypassing the configured proxy path",
+        )
     if not proxy_details:
         collector.skip(
             "proxy",
@@ -195,6 +239,7 @@ async def _network_checks(config: AppConfig, collector: _Collector, task_type: s
             "No explicit or environment HTTP proxy is configured for Conductor; direct connection path",
         )
     else:
+        proxy_started = time.perf_counter()
         proxy_hosts: list[tuple[str, int, str]] = []
         for source, url in proxy_details:
             parts = urlsplit(url)
@@ -206,9 +251,14 @@ async def _network_checks(config: AppConfig, collector: _Collector, task_type: s
         for proxy_host, proxy_port, source in proxy_hosts:
             try:
                 await _resolve(proxy_host, proxy_port)
+            except (OSError, TimeoutError) as exc:
+                failures.append(f"{proxy_host}:{proxy_port} ({source}; DNS {type(exc).__name__})")
+                continue
+            try:
                 await _tcp(proxy_host, proxy_port)
             except (OSError, TimeoutError) as exc:
-                failures.append(f"{proxy_host}:{proxy_port} ({source}; {type(exc).__name__})")
+                failures.append(f"{proxy_host}:{proxy_port} ({source}; TCP {type(exc).__name__})")
+        timings["proxy_check_ms"] = round((time.perf_counter() - proxy_started) * 1000.0, 3)
         if failures:
             collector.fail(
                 "proxy",
@@ -228,14 +278,19 @@ async def _network_checks(config: AppConfig, collector: _Collector, task_type: s
             )
 
     # DNS
+    dns_started = time.perf_counter()
     try:
         addresses = await _resolve(host, port)
+        timings["dns_ms"] = round((time.perf_counter() - dns_started) * 1000.0, 3)
+        facts["dns_addresses"] = addresses[:3]
         collector.pass_(
             "dns_conductor",
             "network",
             f"Resolved {host} to {len(addresses)} address(es): {', '.join(addresses[:3])}",
         )
     except (OSError, TimeoutError) as exc:
+        timings["dns_ms"] = round((time.perf_counter() - dns_started) * 1000.0, 3)
+        facts["dns_failure"] = type(exc).__name__
         collector.fail(
             "dns_conductor",
             "network",
@@ -255,10 +310,13 @@ async def _network_checks(config: AppConfig, collector: _Collector, task_type: s
             "Conductor is routed through the configured proxy; proxy TCP reachability is checked separately",
         )
     else:
+        tcp_started = time.perf_counter()
         try:
             await _tcp(host, port)
+            timings["tcp_ms"] = round((time.perf_counter() - tcp_started) * 1000.0, 3)
             collector.pass_("tcp_conductor", "network", f"TCP {host}:{port} connected")
         except (OSError, TimeoutError) as exc:
+            timings["tcp_ms"] = round((time.perf_counter() - tcp_started) * 1000.0, 3)
             collector.fail(
                 "tcp_conductor",
                 "network",
@@ -270,20 +328,31 @@ async def _network_checks(config: AppConfig, collector: _Collector, task_type: s
             )
 
     # TLS + HTTP/1.1 + gateway challenge, without credentials
+    preflight_started = time.perf_counter()
     preflight = await preflight_unauthenticated_request(conductor, task_type)
+    preflight_latency = preflight.latency_ms
+    if preflight_latency is None:
+        preflight_latency = round((time.perf_counter() - preflight_started) * 1000.0, 3)
+    timings["preflight_ms"] = preflight_latency
+    facts["http_version"] = preflight.http_version
+    facts["status_code"] = preflight.status_code
+    facts["tls_failure_category"] = preflight.category
     if preflight.ok:
         collector.pass_(
             "tls_conductor",
             "tls",
-            f"{preflight.detail}; http_version={preflight.http_version}; status={preflight.status_code}",
+            f"{preflight.detail}; http_version={preflight.http_version}; "
+            f"status={preflight.status_code}; latency_ms={preflight_latency}",
         )
     else:
         collector.fail(
             "tls_conductor",
             "tls",
-            preflight.detail,
-            cause="Conductor HTTPS/1.1 preflight failed (transport, certificate chain, redirect, or key-auth challenge)",
-            remediation=(
+            f"{preflight.detail}; category={preflight.category}; latency_ms={preflight_latency}",
+            cause=preflight.category
+            or "Conductor HTTPS/1.1 preflight failed (transport, certificate chain, redirect, or key-auth challenge)",
+            remediation=preflight.remediation
+            or (
                 "Confirm the approved corporate CA bundle includes the issuing chain, TLS verification stays enabled, "
                 "HTTP/2 is disabled for the worker, and the gateway returns an APISIX key-auth HTTP/1.1 401 without a Basic realm."
             ),
@@ -319,6 +388,7 @@ async def _network_checks(config: AppConfig, collector: _Collector, task_type: s
                 )
 
     # Authenticated count=0 poll: validates credentials without claiming work
+    auth_started = time.perf_counter()
     try:
         client = ConductorClient(
             conductor,
@@ -341,6 +411,12 @@ async def _network_checks(config: AppConfig, collector: _Collector, task_type: s
     else:
         try:
             auth = await client.probe_authenticated(task_type)
+            auth_latency = auth.latency_ms
+            if auth_latency is None:
+                auth_latency = round((time.perf_counter() - auth_started) * 1000.0, 3)
+            timings["auth_ms"] = auth_latency
+            facts["auth_status_code"] = auth.status_code
+            facts["auth_failure_category"] = auth.category
             if auth.ok:
                 collector.pass_(
                     "conductor_auth",
@@ -351,9 +427,10 @@ async def _network_checks(config: AppConfig, collector: _Collector, task_type: s
                 collector.fail(
                     "conductor_auth",
                     "authentication",
-                    auth.detail,
-                    cause="Gateway rejected the worker identity or poll route",
-                    remediation=(
+                    f"{auth.detail}; category={auth.category}; latency_ms={auth_latency}",
+                    cause=auth.category or "Gateway rejected the worker identity or poll route",
+                    remediation=auth.remediation
+                    or (
                         "Verify the instance API key/credential is active, the worker ID matches the server-issued "
                         "identity, and the task type is allowed for this worker."
                     ),
@@ -388,6 +465,8 @@ async def _network_checks(config: AppConfig, collector: _Collector, task_type: s
                 owner="corporate-it",
                 retryable=True,
             )
+    timings["total_ms"] = round((time.perf_counter() - started) * 1000.0, 3)
+    return facts
 
 
 async def _sql_probe_checks(config: AppConfig, collector: _Collector) -> None:
@@ -656,12 +735,19 @@ def _ca_bundle_check(config: AppConfig, collector: _Collector) -> None:
             f"{exc.code.value}: {exc.message}",
             cause="Configured CA bundle is missing, unreadable or invalid",
             remediation=(
-                "Install the approved corporate CA bundle at the configured path and keep TLS verification enabled."
+                "Install the approved corporate CA bundle at the configured path; include the renewed "
+                "Zscaler root with critical Basic Constraints (the legacy root fails strict OpenSSL "
+                "verification). Keep TLS verification enabled and restart/reload the service."
             ),
             owner="corporate-it",
         )
     else:
-        collector.pass_("ca_bundle", "tls", f"CA bundle loaded and verified from {bundle}")
+        collector.pass_(
+            "ca_bundle",
+            "tls",
+            f"CA bundle loaded and verified from {bundle}; TLS verification stays enabled "
+            "(legacy Zscaler root without critical Basic Constraints is rejected by OpenSSL)",
+        )
 
 
 def _instance_preflight_check(config: AppConfig, collector: _Collector) -> None:
@@ -687,6 +773,68 @@ def _instance_preflight_check(config: AppConfig, collector: _Collector) -> None:
             "configuration",
             f"Instance {config.host.instance_id!r} has unique paths, port and credential",
         )
+
+
+def _fixed_endpoints_check(config: AppConfig, collector: _Collector) -> None:
+    if config.host.environment == "development":
+        collector.skip(
+            "fixed_endpoints",
+            "configuration",
+            "Development environment allows local non-canonical endpoint URLs",
+        )
+        return
+    expected = (
+        ("conductor.base_url", config.conductor.base_url, CANONICAL_SERVER_URL),
+        ("conductor.heartbeat_url", config.conductor.heartbeat_url, CANONICAL_HEARTBEAT_URL),
+        ("registration.base_url", config.registration.base_url, CANONICAL_REGISTRATION_URL),
+        (
+            "registration.management_url",
+            config.registration.management_url,
+            CANONICAL_MANAGEMENT_URL,
+        ),
+    )
+    mismatches = [
+        f"{label} must equal {canonical}"
+        for label, actual, canonical in expected
+        if actual != canonical
+    ]
+    if mismatches:
+        collector.fail(
+            "fixed_endpoints",
+            "configuration",
+            "; ".join(mismatches),
+            cause="Worker endpoint configuration differs from the fixed corporate endpoints",
+            remediation=(
+                "Use the fixed worker endpoints: "
+                f"{CANONICAL_SERVER_URL}, {CANONICAL_HEARTBEAT_URL}, "
+                f"{CANONICAL_REGISTRATION_URL}; do not derive URLs from WM_* env."
+            ),
+        )
+    else:
+        collector.pass_(
+            "fixed_endpoints",
+            "configuration",
+            "Worker, heartbeat and registration URLs match the fixed endpoints",
+        )
+
+
+def build_support_bundle(config: AppConfig, doctor: dict[str, Any]) -> dict[str, Any]:
+    """Redacted support bundle: config references, platform facts, doctor network diagnostics."""
+    from comex_worker import __version__
+
+    return {
+        "schema_version": 1,
+        "generated_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+        "version": __version__,
+        "platform": {
+            "python": platform.python_version(),
+            "os": os_name(),
+            "hostname": socket.gethostname(),
+        },
+        "config": config_to_public_dict(config),
+        "doctor": doctor,
+        "redaction": "Secrets, credentials, SQL text/parameters/rows, registry and outbox are excluded",
+    }
 
 
 async def run_doctor(
@@ -719,6 +867,7 @@ async def run_doctor(
         f"python={platform.python_version()}; os={os_name()}; host={socket.gethostname()}",
     )
     _instance_preflight_check(config, collector)
+    _fixed_endpoints_check(config, collector)
     _permission_checks(config, collector)
     _ca_bundle_check(config, collector)
     heartbeat = read_heartbeat_state(config)
@@ -836,6 +985,13 @@ async def run_doctor(
                     retryable=exc.retryable,
                 )
 
+    network: dict[str, Any] = {
+        "conductor_url": _sanitized_url(config.conductor.base_url),
+        "heartbeat_url": _sanitized_url(config.conductor.heartbeat_url),
+        "registration_url": _sanitized_url(config.registration.base_url),
+        "timings_ms": {},
+        "skipped": offline,
+    }
     if offline:
         collector.skip(
             "network",
@@ -844,7 +1000,7 @@ async def run_doctor(
         )
     else:
         task_type = config.workers[0].task_types[0]
-        await _network_checks(config, collector, task_type)
+        network = await _network_checks(config, collector, task_type)
         if include_sql:
             await _sql_probe_checks(config, collector)
         else:
@@ -868,5 +1024,6 @@ async def run_doctor(
         "identity": identity,
         "heartbeat": heartbeat,
         "credential": credential_meta,
+        "network": network,
         "generated_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
     }

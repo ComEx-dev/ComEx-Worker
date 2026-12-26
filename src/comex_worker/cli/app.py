@@ -52,7 +52,7 @@ from comex_worker.core.identity import (
 )
 from comex_worker.core.scaffold import init_project
 from comex_worker.credentials.store import CredentialStore
-from comex_worker.observability.diagnostics import run_doctor
+from comex_worker.observability.diagnostics import build_support_bundle, run_doctor
 from comex_worker.observability.logging import configure_logging
 from comex_worker.observability.metrics import compute_metrics, render_prometheus
 from comex_worker.registration.enroll import enroll_worker
@@ -380,6 +380,56 @@ def doctor(
         emit(ctx, result, _render_doctor)
         if not result["healthy"]:
             raise typer.Exit(code=1)
+
+
+def _render_support_bundle(data: dict[str, Any]) -> None:
+    doctor_data = data["doctor"]
+    Console().print(
+        f"support-bundle version={data['version']} healthy={doctor_data['healthy']} "
+        f"summary={json.dumps(doctor_data['summary'], sort_keys=True)}"
+    )
+    Console().print(f"network={json.dumps(doctor_data.get('network', {}), sort_keys=True)}")
+
+
+@app.command("support-bundle")
+def support_bundle(
+    ctx: typer.Context,
+    output: Path | None = typer.Option(
+        None, "--output", "-o", help="Write the redacted JSON bundle to this file."
+    ),
+    offline: bool = typer.Option(
+        False, "--offline", help="Skip all network/SQL authentication probes."
+    ),
+    skip_sql: bool = typer.Option(False, "--skip-sql", help="Skip SQL login probes."),
+) -> None:
+    """Produce a redacted support bundle with config references, network facts and timings."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        doctor_result = asyncio.run(run_doctor(config, offline=offline, include_sql=not skip_sql))
+        bundle = build_support_bundle(config, doctor_result)
+        if output is None:
+            emit(ctx, bundle, _render_support_bundle)
+            return
+        output = output.expanduser()
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(json.dumps(bundle, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        try:
+            output.chmod(0o600)
+        except OSError:
+            pass
+        summary = {
+            "output": str(output),
+            "healthy": doctor_result["healthy"],
+            "summary": doctor_result["summary"],
+            "network": doctor_result.get("network", {}),
+        }
+        emit(
+            ctx,
+            summary,
+            lambda data: Console().print(
+                f"Support bundle written to {data['output']} healthy={data['healthy']}"
+            ),
+        )
 
 
 # ---- Reserved contract 1.0.0 top-level commands ---------------------------

@@ -107,6 +107,7 @@ Global options: `--config/-c PATH` (default `comex-worker.yaml`, env
 | `config validate [--check-files]` | Validate YAML, policies, templates | [V] |
 | `config show` | Effective config, secret references only | [V] |
 | `doctor [--offline] [--skip-sql]` | Local/network/SQL diagnostics | [V] |
+| `support-bundle [--offline] [--skip-sql] [-o PATH]` | Redacted JSON support bundle: config references, platform facts, doctor + network facts/timings | [V] |
 | `server register NAME --base-url --username --password-ref` | Store a Conductor server entry | [V] |
 | `server switch NAME` | Select active server | [V] |
 | `host status` / `host inspect` | Supervisor/host state | [V] |

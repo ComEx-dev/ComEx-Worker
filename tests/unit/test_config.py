@@ -74,6 +74,9 @@ def test_production_requires_https_and_keeps_verification(tmp_path: Path) -> Non
     config = load_config(_write_raw(tmp_path, raw))
     assert config.conductor.verify is True
     assert config.conductor.http2 is False
+    raw["conductor"]["base_url"] = "https://other.example.com/api"
+    with pytest.raises(ConfigError, match="fixed worker endpoint"):
+        load_config(_write_raw(tmp_path, raw))
 
 
 def test_synthetic_resource_rejected_outside_development(tmp_path: Path) -> None:

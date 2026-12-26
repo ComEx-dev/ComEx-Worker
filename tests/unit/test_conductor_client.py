@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import socket
 import ssl
 import tempfile
 from collections.abc import Callable
@@ -722,3 +723,159 @@ async def test_update_surfaces_unsupported_field_error_code() -> None:
     await client.aclose()
     assert "UNSUPPORTED_FIELD" in str(info.value)
     assert info.value.retryable is False
+
+
+async def _preflight_with_transport(
+    handler: Callable[[httpx.Request], httpx.Response], **overrides: Any
+) -> Any:
+    transport = httpx.MockTransport(handler)
+    config = _config(**overrides)
+    original_init = httpx.AsyncClient.__init__
+
+    def patched_init(self: httpx.AsyncClient, *args: Any, **kwargs: Any) -> None:
+        kwargs["transport"] = transport
+        original_init(self, *args, **kwargs)
+
+    httpx.AsyncClient.__init__ = patched_init  # type: ignore[method-assign]
+    try:
+        return await preflight_unauthenticated_request(config, "comex.sql.query")
+    finally:
+        httpx.AsyncClient.__init__ = original_init  # type: ignore[method-assign]
+
+
+@pytest.mark.parametrize(
+    ("category", "remediation_fragment", "exception_factory"),
+    [
+        (
+            "connect_timeout",
+            "TCP 443",
+            lambda request: httpx.ConnectTimeout("connect timed out", request=request),
+        ),
+        (
+            "read_timeout",
+            "read_timeout_seconds",
+            lambda request: httpx.ReadTimeout("read timed out", request=request),
+        ),
+        (
+            "proxy_auth",
+            "HTTP_PROXY",
+            lambda request: httpx.ProxyError("407 Proxy Authentication Required", request=request),
+        ),
+        (
+            "proxy",
+            "proxy",
+            lambda request: httpx.ProxyError("proxy connect failed", request=request),
+        ),
+    ],
+)
+async def test_preflight_classifies_transport_failures(
+    category: str, remediation_fragment: str, exception_factory: Any
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise exception_factory(request)
+
+    result = await _preflight_with_transport(handler)
+    assert result.ok is False
+    assert result.category == category
+    assert result.remediation is not None
+    assert remediation_fragment in result.remediation
+    assert result.latency_ms is not None and result.latency_ms >= 0
+
+
+async def test_preflight_classifies_dns_failure_without_leaking_details() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        error = httpx.ConnectError("getaddrinfo failed secret-host", request=request)
+        error.__cause__ = socket.gaierror(-2, "Name or service not known")
+        raise error
+
+    result = await _preflight_with_transport(handler)
+    assert result.category == "dns"
+    assert "DNS" in (result.remediation or "")
+    assert result.detail == "DNS resolution failed for the Conductor hostname"
+
+
+@pytest.mark.parametrize(
+    ("error_text", "category"),
+    [
+        ("certificate verify failed", "tls_trust"),
+        (
+            "Basic Constraints of CA cert not marked critical",
+            "legacy_zscaler_root",
+        ),
+    ],
+)
+async def test_preflight_classifies_tls_trust_and_legacy_zscaler_root(
+    error_text: str, category: str
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        error = httpx.ConnectError("connect failed", request=request)
+        error.__cause__ = ssl.SSLError(1, error_text)
+        raise error
+
+    result = await _preflight_with_transport(handler)
+    assert result.category == category
+    assert result.remediation is not None
+    if category == "legacy_zscaler_root":
+        assert "renewed" in result.remediation
+        assert "never disable TLS verification" in result.remediation
+    else:
+        assert "CA" in result.remediation
+
+
+async def test_preflight_classifies_redirect_and_http_statuses_without_body_leak() -> None:
+    redirect = await _preflight_with_transport(
+        lambda request: httpx.Response(
+            302, headers={"Location": "https://sso.example.test/login"}, text="secret-body"
+        )
+    )
+    assert redirect.category == "redirect"
+    assert "redirects are disabled" in redirect.detail
+    assert "secret-body" not in json.dumps(redirect.model_dump())
+
+    for status, category in ((403, "http_403"), (429, "http_429"), (503, "http_5xx")):
+        result = await _preflight_with_transport(
+            lambda request, code=status: httpx.Response(code, text="secret-body")
+        )
+        assert result.category == category
+        assert "secret-body" not in json.dumps(result.model_dump())
+
+
+async def test_preflight_rejects_basic_realm_for_api_key_and_accepts_key_auth_401() -> None:
+    basic = await _preflight_with_transport(
+        lambda request: httpx.Response(
+            401, headers={"WWW-Authenticate": 'Basic realm="ComEx worker"'}
+        )
+    )
+    assert basic.ok is False
+    assert basic.category == "basic_auth_challenge"
+    assert "Basic realm" in (basic.remediation or "")
+
+    key_auth = await _preflight_with_transport(
+        lambda request: httpx.Response(401, headers={"Date": "Fri, 26 Dec 2026 06:00:00 GMT"})
+    )
+    assert key_auth.ok is True
+    assert key_auth.category is None
+    assert key_auth.status_code == 401
+
+
+async def test_preflight_rejects_non_http11_gateway() -> None:
+    result = await _preflight_with_transport(
+        lambda request: httpx.Response(401, extensions={"http_version": b"HTTP/2"})
+    )
+    assert result.ok is False
+    assert result.category == "http_version"
+
+
+async def test_authenticated_probe_classifies_401_403_429_and_5xx() -> None:
+    for status, category in (
+        (401, "http_401"),
+        (403, "http_403"),
+        (429, "http_429"),
+        (503, "http_5xx"),
+    ):
+        client = _client(lambda request, code=status: httpx.Response(code))
+        result = await client.probe_authenticated("comex.sql.query")
+        await client.aclose()
+        assert result.ok is False
+        assert result.category == category
+        assert result.remediation

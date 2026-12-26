@@ -24,6 +24,7 @@ from comex_worker.core.constants import (
     CANONICAL_HEARTBEAT_URL,
     CANONICAL_MANAGEMENT_URL,
     CANONICAL_REGISTRATION_URL,
+    CANONICAL_SERVER_URL,
     DEFAULT_ALLOWED_FUNCTIONS,
     DEFAULT_INLINE_MAX_BYTES,
     HARD_DENIED_FUNCTIONS,
@@ -838,6 +839,11 @@ class AppConfig(BaseModel):
         if self.host.environment != "development":
             if urlsplit(self.conductor.base_url).scheme != "https":
                 raise ValueError("conductor.base_url must use https outside development")
+            if self.conductor.base_url != CANONICAL_SERVER_URL:
+                raise ValueError(
+                    "conductor.base_url must equal the fixed worker endpoint "
+                    f"{CANONICAL_SERVER_URL}"
+                )
             if urlsplit(self.conductor.heartbeat_url).scheme != "https":
                 raise ValueError("conductor.heartbeat_url must use https outside development")
             if urlsplit(self.registration.base_url).scheme != "https":

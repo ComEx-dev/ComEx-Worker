@@ -125,6 +125,14 @@ Edit `C:\ProgramData\ComEx\Worker\comex-worker.yaml`:
   `LocalMachine\Root` after thumbprint match and copies the HTTPX bundle.
   ODBC Driver 18 uses the Windows certificate store; HTTPX uses
   `conductor.ca_bundle`/`SSL_CERT_FILE`. They are separate trust configurations.
+- proxy settings: Python/HTTPX does **not** read WinHTTP/WinINET or PAC settings
+  automatically. Set `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` in the service
+  account environment or explicit `conductor.proxy` (never credentials in
+  YAML); WinHTTP/PAC behavior applies to OS tools, not the worker. `doctor`
+  reports the effective proxy source, rejects `NO_PROXY` bypassing the
+  Conductor host, and never prints proxy credentials. HTTPX supports Basic
+  proxy auth from percent-encoded env URLs, not NTLM/Kerberos: confirm the
+  corporate proxy path with Corporate IT if a non-transparent proxy is used.
 - provide secrets through the service environment or DPAPI.file references.
   The service account needs read access to secret/DPAPI files and the state/log
   directories. Avoid machine-wide `COMEX_WORKER_PASSWORD` where a secret file or
@@ -415,28 +423,63 @@ networking only (no public worker port).
 
 Order of checks:
 
-1. `comex-worker doctor --json` shows each check's status, evidence and owner.
-2. Proxy: `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` are honored by HTTPX; explicit
-   `conductor.proxy` disables env-proxy guesswork and requires no embedded
-   credentials (use env for authenticated proxy). Never put proxy credentials
-   in YAML.
-3. HTTPS trust: `conductor.ca_bundle` (or `SSL_CERT_FILE`) must contain the
-   approved chain. `TLS`/`E_TLS` failures are nonretryable and never disabled.
-   `preflight_unauthenticated` expects HTTP/1.1 `401` + `Basic realm="ComEx worker"`.
-4. SQL TLS trust: install approved CA into OS store used by ODBC Driver 18
-   (Windows `LocalMachine\Root`; Linux system CA store). HTTPX CA bundle does
-   not configure ODBC.
-5. Network: DNS/TCP checks use direct paths for SQL; Conductor check follows
-   configured proxy. `NO_PROXY` must not accidentally bypass required proxy.
-6. Auth: `conductor_auth` sends authenticated `count=0` poll, so failure does not
-   depend on claiming a task. Verify gateway htpasswd user matches
-   `conductor.username` and password ref resolves.
+1. `comex-worker doctor --json` (or `comex-worker support-bundle --output
+   bundle.json`) shows each check's status, evidence, owner, cause/remediation
+   and redacted `network` facts with per-stage timings. The bundle contains
+   config references, platform facts and doctor output only; never credentials,
+   tokens, raw logs, registry/outbox rows, SQL text/parameters or artifact data.
+2. Fixed endpoints: production requires the exact canonical URLs
+   (`https://worker.hecvncomex.com/api`, `.../heartbeat/v1`,
+   `.../registration`, `https://conductor.hecvncomex.com/workers`), HTTPS/1.1
+   only, outbound TCP 443 and redirects disabled. `verify: false`,
+   `http2: true`, config proxy credentials and Zscaler bypasses are rejected.
+3. Proxy: `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` are honored by HTTPX; explicit
+   `conductor.proxy` overrides env for Conductor and must not embed credentials
+   (use percent-encoded env for Basic proxy auth). `doctor` distinguishes DNS,
+   connect timeout, read timeout, proxy auth (HTTP 407), proxy reachability and
+   `NO_PROXY` bypass; HTTPX does not support NTLM/Kerberos proxy auth or
+   automatically read Windows WinHTTP/WinINET/PAC settings. The service account
+   environment must carry the proxy variables (or explicit `conductor.proxy`).
+   On Docker, Compose passes `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` (default
+   `127.0.0.1,localhost`); on Linux set them in the per-instance env file.
+4. HTTPS trust: `conductor.ca_bundle` (or `SSL_CERT_FILE`) is additive to the
+   OS trust store and must contain the approved chain. On Windows the CA script
+   verifies the thumbprint, imports to `LocalMachine\Root` and copies the PEM
+   bundle for HTTPX; ODBC uses the Windows certificate store, not the HTTPX
+   bundle. On Linux install the approved CA in the OS trust store for ODBC
+   Driver 18 and configure `conductor.ca_bundle`/`SSL_CERT_FILE` for HTTPX.
+   In Docker the combined bundle is mounted read-only over
+   `/etc/ssl/certs/ca-certificates.crt` with `SSL_CERT_FILE` and
+   `AWS_CA_BUNDLE` (boto3/S3); ODBC uses that OS trust path. Restart/reload the
+   service after a CA change. Never generate a replacement Zscaler CA, set
+   `verify=False`, use `TrustServerCertificate=yes`, or bypass Zscaler/VPN.
+5. Zscaler root: use the renewed managed root (critical Basic Constraints).
+   The legacy 2014 root fails strict OpenSSL verification with
+   `CERTIFICATE_VERIFY_FAILED: Basic Constraints of CA cert not marked critical`
+   (`X509_V_ERR_CA_BCONS_NOT_CRITICAL`); `doctor` classifies this as
+   `legacy_zscaler_root` and instructs replacing the root from the managed
+   source. Do not remove strict checks or disable verification.
+6. Preflight and auth: unauthenticated `tls_conductor` expects HTTP/1.1
+   without an HTTP/2 ALPN fallback, then gateway `401` without a Basic realm
+   for API-key auth; a Basic-auth challenge is classified as
+   `basic_auth_challenge`, never success. `conductor_auth` sends an
+   authenticated `count=0&timeout=0` poll so failure never claims a task.
+   Failures are classified as DNS, connect/read timeout, proxy auth, proxy,
+   TLS trust, legacy Zscaler root, HTTP 401/403/429/5xx/426, redirect or
+   HTTP/1.1 mismatch, with owner and remediation.
+7. SQL TLS trust is separate from HTTP trust (OS store used by ODBC Driver 18;
+   Windows `LocalMachine\Root`, Linux system store, Docker combined bundle).
+8. Clock: `doctor` compares gateway `Date` against local UTC and warns above
+   60s skew; enable NTP on worker hosts.
 
 `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` are not interchangeable for this
 runtime: HTTPX uses the built verified SSL context (OS store +
 `conductor.ca_bundle`/`SSL_CERT_FILE`); the SDK is not used at runtime.
 
-Record the `diagnostic_ref` from failures and correlate with sanitized logs.
+Record the `diagnostic_ref` from failures and correlate with sanitized logs
+and gateway `X-Request-Id` values. For support, attach `support-bundle`
+JSON/doctor `--json`, never credential files, env files, registry/outbox
+databases, SQL parameters/rows or artifact data.
 
 ## 8. Daily operations
 
@@ -530,11 +573,22 @@ returns 1 for any failed check.
   or increase approved disk; tasks fail closed with resource/storage errors.
 - Network/proxy/TLS failure: fix proxy/DNS/CA/credential; no verification
   bypass. Run doctor.
+- Version compatibility denial (`upgrade_required=true` or HTTP 426
+  `WORKER_VERSION_UNSUPPORTED`): supported window is contract `1.0.0`, worker
+  `>= 0.2.0`, no upper bound in v1. The worker stops claiming tasks, stays
+  `DEGRADED`, keeps heartbeat running and retains results in the outbox; it
+  does not restart-loop. Upgrade per Windows §4, Linux §5 or Docker §6, run
+  `doctor`, then start and verify `host status`. Roll back only to a version
+  inside the supported window with a compatible state schema; never delete
+  state or credential volumes.
 
 ## 11. Change and release
 
 - Code release: run full CI, build wheel/container, validate schemas/metadata,
-  update changelog/ADRs; pin container by digest for deployment.
+  update changelog/ADRs; pin container by digest for deployment. Package,
+  package `__version__`, `core/constants.py` `VERSION` and `pyproject.toml`
+  must report the same version (`0.2.0` currently); `comex-worker version`
+  prints the contract version and supported worker window.
 - Conductor upgrade: re-validate routes, `count=0` semantics, poll timeout limit,
   `update-v2` behavior and task result fields; run compatibility tests and
   `doctor`.

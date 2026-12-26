@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import json
+import socket
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +32,16 @@ async def test_doctor_network_checks_against_fake_gateway(
     assert fake_conductor.auth_challenges >= 1
     # No work is claimed by doctor: the authenticated probe uses count=0.
     assert fake_conductor.claimed == []
+    network = result["network"]
+    assert network["conductor_url"] == f"http://127.0.0.1:{fake_conductor.port}"
+    assert network["via_proxy"] is False
+    assert network["http_version"] == "HTTP/1.1"
+    assert network["status_code"] == 401
+    assert network["tls_failure_category"] is None
+    assert network["auth_failure_category"] is None
+    assert network["timings_ms"]["preflight_ms"] >= 0
+    assert network["timings_ms"]["auth_ms"] >= 0
+    assert network["timings_ms"]["total_ms"] >= 0
 
 
 async def test_doctor_reports_auth_failure_but_preflight_passes(
@@ -43,6 +56,9 @@ async def test_doctor_reports_auth_failure_but_preflight_passes(
     assert checks["tls_conductor"]["status"] == "pass"  # 401 challenge still proves gateway/TLS
     assert checks["conductor_auth"]["status"] == "fail"
     assert checks["conductor_auth"]["owner"] == "corporate-it"
+    assert checks["conductor_auth"]["cause"] == "http_401"
+    assert "rotate" in (checks["conductor_auth"]["remediation"] or "")
+    assert result["network"]["auth_failure_category"] == "http_401"
 
 
 async def test_doctor_offline_skips_network(tmp_path: Path) -> None:
@@ -56,6 +72,8 @@ async def test_doctor_offline_skips_network(tmp_path: Path) -> None:
     assert any(
         check["name"] == "odbc_driver" and check["status"] == "skip" for check in result["checks"]
     )
+    assert result["network"]["skipped"] is True
+    assert result["network"]["timings_ms"] == {}
 
 
 async def test_doctor_missing_secret_reports_auth_failure(
@@ -96,3 +114,82 @@ async def test_doctor_api_key_mode_uses_key_auth_probe_and_clock(tmp_path: Path)
         assert fake.claimed == []
         assert api_key not in json.dumps(result)
         assert result["healthy"] is True
+
+
+async def test_doctor_redacts_proxy_credentials_and_records_proxy_source(
+    tmp_path: Path, fake_conductor: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        dead_proxy_port = sock.getsockname()[1]
+    monkeypatch.setenv("HTTP_PROXY", f"http://alice:topsecret@127.0.0.1:{dead_proxy_port}")
+    monkeypatch.setenv("HTTPS_PROXY", f"http://bob:hunter2@127.0.0.1:{dead_proxy_port}")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("ALL_PROXY", raising=False)
+    path = write_project(tmp_path, conductor_url=fake_conductor.base_url)
+    config = load_config(path)
+    result = await run_doctor(config, include_sql=False)
+    serialized = json.dumps(result)
+    assert "topsecret" not in serialized
+    assert "hunter2" not in serialized
+    assert "alice" not in serialized
+    assert "bob" not in serialized
+    checks = {check["name"]: check for check in result["checks"]}
+    assert checks["proxy"]["status"] == "fail"
+    network = result["network"]
+    assert network["via_proxy"] is True
+    assert network["proxy_sources"]
+    assert all("127.0.0.1" in source["url"] for source in network["proxy_sources"])
+    assert network["auth_failure_category"] == "proxy"
+
+
+async def test_doctor_rejects_no_proxy_bypassing_configured_proxy(
+    tmp_path: Path, fake_conductor: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        dead_proxy_port = sock.getsockname()[1]
+    monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{dead_proxy_port}")
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    path = write_project(tmp_path, conductor_url=fake_conductor.base_url)
+    config = load_config(path)
+    result = await run_doctor(config, include_sql=False)
+    checks = {check["name"]: check for check in result["checks"]}
+    assert checks["proxy_bypass"]["status"] == "fail"
+    assert "NO_PROXY" in (checks["proxy_bypass"]["remediation"] or "")
+    assert result["network"]["via_proxy"] is False
+
+
+class _RedirectGateway(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: Any) -> None:
+        return
+
+    def do_GET(self) -> None:
+        self.send_response(302)
+        self.send_header("Location", "https://sso.example.test/login")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+
+async def test_doctor_classifies_redirect_failure_with_guidance(tmp_path: Path) -> None:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _RedirectGateway)
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+    )
+    thread.start()
+    port = int(server.server_address[1])
+    try:
+        path = write_project(tmp_path, conductor_url=f"http://127.0.0.1:{port}/api")
+        config = load_config(path)
+        result = await run_doctor(config, include_sql=False)
+        checks = {check["name"]: check for check in result["checks"]}
+        assert checks["tls_conductor"]["status"] == "fail"
+        assert checks["tls_conductor"]["cause"] == "redirect"
+        assert "redirects are disabled" in (checks["tls_conductor"]["remediation"] or "").lower()
+        assert result["network"]["tls_failure_category"] == "redirect"
+    finally:
+        server.shutdown()
+        server.server_close()
