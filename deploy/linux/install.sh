@@ -53,7 +53,7 @@ if ! id "${SERVICE_USER}" >/dev/null 2>&1; then
   useradd --system --gid "${SERVICE_GROUP}" --home-dir "${STATE_DIR}" --shell /usr/sbin/nologin "${SERVICE_USER}"
 fi
 
-install -d -m 0750 -o root -g "${SERVICE_GROUP}" "${CONFIG_DIR}" "${QUERIES_DIR}" "${CONFIG_DIR}/trust"
+install -d -m 0755 -o root -g root "${CONFIG_DIR}" "${QUERIES_DIR}" "${CONFIG_DIR}/trust"
 install -d -m 0700 -o "${SERVICE_USER}" -g "${SERVICE_GROUP}" "${STATE_DIR}" "${STATE_DIR}/credentials" "${ARTIFACTS_DIR}"
 install -d -m 0750 -o "${SERVICE_USER}" -g "${SERVICE_GROUP}" "${LOG_DIR}/${INSTANCE_ID}"
 install -d -m 0755 "${INSTALL_DIR}"
@@ -65,7 +65,7 @@ fi
 for template in "${QUERIES_SRC}"/*.yaml; do
   [[ -e "${template}" ]] || continue
   if [[ ! -f "${QUERIES_DIR}/$(basename "${template}")" ]]; then
-    install -m 0640 -o root -g "${SERVICE_GROUP}" "${template}" "${QUERIES_DIR}/"
+    install -m 0644 -o root -g root "${template}" "${QUERIES_DIR}/"
   fi
 done
 

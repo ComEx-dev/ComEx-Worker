@@ -199,6 +199,10 @@ environment file template, then calls `service install`. Standard paths are:
 | logs | journald identifier `comex-worker-<instance>`; optional `/var/log/comex-worker/<instance>/comex-worker.log` |
 | control/health/metrics | `127.0.0.1:<supervisor.control_port>`, explicit and unique per host instance |
 
+Shared `/etc/comex-worker`, `queries` and `trust` directories are root-owned
+0755 with query templates 0644 so every instance service account can read
+them; per-instance config/env files stay restricted to the instance group.
+
 Set `host.instance_id` in the YAML to the same value as `INSTANCE_ID`, and give
 each host-local instance a unique `state_dir` and `supervisor.control_port`.
 `service install` and `doctor` scan sibling `*.yaml` files in the config
@@ -268,6 +272,12 @@ reboot, journald capture and `ProtectSystem=strict` behavior with pyodbc/ODBC 18
 DNS and proxy remain pending validation on a target Linux host. The rendered
 unit passes local `systemd-analyze verify`; this is syntax validation, not live
 service evidence.
+
+Live systemd 249 validation on 2026-12-26 used two isolated instances, verified
+install/start/status, doctor permissions, journald, graceful drain (359 ms),
+crash restart (~5.6 s), static `LoadCredential`, multi-instance coexistence and
+peer-safe uninstall; test instances were cleaned up. Reboot recovery remains
+open pending explicit host reboot authorization/change window.
 
 Per-instance upgrade and rollback (operator-driven, no WM-triggered upgrade):
 

@@ -15,8 +15,13 @@ a Changelog and the project uses semantic versioning.
   id/state/control port/credential path, `service install|uninstall|start|stop|
   restart|status` commands, static `LoadCredential` support, restrictive
   permission and CA bundle doctor checks, and updated Linux install/uninstall
-  scripts and operations runbook. Live systemd/reboot/journald validation
-  remains open.
+  scripts and operations runbook. Live systemd 249 validation (two isolated
+  instances) covered install/start/status, doctor, journald, permissions,
+  graceful drain (359 ms), crash restart (~5.6 s), static `LoadCredential` and
+  peer-safe uninstall; fixed systemd 249 `RestartSteps`/`RestartMaxDelaySec`
+  incompatibility, systemd read-only `0400` credential files, and shared
+  config/query directory ownership across instances. Reboot recovery remains
+  open pending explicit reboot authorization.
 - Docker runtime packaging per ADR-0010: digest-pinned base images, read-only
   rootfs with tmpfs/state/log/credential volumes, combined corporate CA mount
   with `SSL_CERT_FILE`/`AWS_CA_BUNDLE`/`conductor.ca_bundle`, per-instance

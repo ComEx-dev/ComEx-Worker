@@ -36,6 +36,28 @@ def test_systemd_credential_store_accepts_systemd_read_only_mode(
     assert record.worker_id == "11111111-1111-4111-8111-111111111111"
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="POSIX checks are Linux-only")
+async def test_doctor_skips_systemd_credential_permissions_outside_unit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    account = os.environ.get("USER") or "root"
+
+    def mutate(raw: dict[str, Any]) -> None:
+        raw["host"]["service_account"] = account
+        raw["conductor"]["credential_ref"] = "systemd:comex-api-key"
+
+    config_path = write_project(tmp_path, mutate=mutate)
+    config = load_config(config_path)
+    config.host.state_dir.chmod(0o700)
+    config_path.chmod(0o640)
+    monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
+    result = await run_doctor(config, offline=True)
+    checks = {check["name"]: check for check in result["checks"]}
+    assert checks["credential_permissions"]["status"] == "skip"
+    assert result["healthy"] is True
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="systemd is Linux-only")
 def test_rendered_unit_and_env_template_never_include_api_key(tmp_path: Path) -> None:
     config_path = write_project(tmp_path)
