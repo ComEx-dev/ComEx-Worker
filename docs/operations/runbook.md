@@ -56,7 +56,7 @@ Secrets are refs only:
 - `env:NAME` — service environment or Docker secret env;
 - `file:/absolute/path` — mode 0600/0640 approved file; trailing newline trimmed;
 - `systemd:NAME` — systemd `LoadCredential` under `$CREDENTIALS_DIRECTORY`;
-- `dpapi:/absolute/path` — Windows DPAPI machine-scope protected file.
+- `dpapi:/absolute/path` — Windows DPAPI-protected file (current resolver is user-scope for the service account; target service-account-scoped DPAPI per W-03/ADR-0009).
 
 Validate without network:
 
@@ -165,32 +165,101 @@ start and successful `doctor`.
 ## 5. Linux (systemd)
 
 ```bash
-sudo ./deploy/linux/install.sh
-sudo editor /etc/comex-worker/comex-worker.env   # secrets and proxy values
-sudo systemctl restart comex-worker
-sudo systemctl status comex-worker
-sudo -u comex-worker /opt/comex-worker/venv/bin/comex-worker \
-  --config /etc/comex-worker/comex-worker.yaml doctor
-sudo journalctl -u comex-worker -o cat
+sudo INSTANCE_ID=sales-a ./deploy/linux/install.sh
+sudo editor /etc/comex-worker/sales-a.yaml      # host.instance_id, state_dir, control_port
+sudo editor /etc/comex-worker/sales-a.env       # proxy/CA values and SQL secret only
+sudo -u comex-worker-sales-a /opt/comex-worker/venv/bin/comex-worker \
+  --config /etc/comex-worker/sales-a.yaml register
+sudo systemctl restart comex-worker@sales-a.service
+sudo systemctl status comex-worker@sales-a.service
+sudo -u comex-worker-sales-a /opt/comex-worker/venv/bin/comex-worker \
+  --config /etc/comex-worker/sales-a.yaml doctor
+sudo journalctl -u comex-worker@sales-a.service -o cat
 ```
 
-`install.sh` creates the `comex-worker` system user, venv, config/queries,
-environment file template and calls `service install`. To inspect before
-installing:
+`install.sh` creates a dedicated `comex-worker-<instance>` account/group (the
+legacy `comex-worker` account for `default`), the venv, per-instance paths and
+environment file template, then calls `service install`. Standard paths are:
+
+| Item | Path |
+|---|---|
+| unit | `/etc/systemd/system/comex-worker@<instance>.service` |
+| config | `/etc/comex-worker/<instance>.yaml` (0640 root:<group>) |
+| env | `/etc/comex-worker/<instance>.env` (0600 root:<group>) |
+| state | `/var/lib/comex-worker/<instance>` (0700 `<account>:<group>`) |
+| credential | `/var/lib/comex-worker/<instance>/credentials/credential.json` (dir 0700, file 0600) |
+| logs | journald identifier `comex-worker-<instance>`; optional `/var/log/comex-worker/<instance>/comex-worker.log` |
+| control/health/metrics | `127.0.0.1:<supervisor.control_port>`, explicit and unique per host instance |
+
+Set `host.instance_id` in the YAML to the same value as `INSTANCE_ID`, and give
+each host-local instance a unique `state_dir` and `supervisor.control_port`.
+`service install` and `doctor` scan sibling `*.yaml` files in the config
+directory and fail on duplicate instance id, state dir, control port or
+credential path. Multiple instances coexist as separate units; installing,
+stopping or uninstalling one does not overwrite or stop a peer. To inspect a
+plan before installing:
 
 ```bash
-comex-worker --config config/examples/production.yaml service install --dry-run
+comex-worker --config /etc/comex-worker/sales-a.yaml service install --dry-run
+comex-worker --config /etc/comex-worker/sales-a.yaml service start --dry-run
+comex-worker --config /etc/comex-worker/sales-a.yaml service stop --dry-run
+comex-worker --config /etc/comex-worker/sales-a.yaml service restart --dry-run
+comex-worker --config /etc/comex-worker/sales-a.yaml service status
+comex-worker --config /etc/comex-worker/sales-a.yaml service uninstall --dry-run
 ```
 
-The rendered unit uses `User=comex-worker`, `EnvironmentFile=-...`,
-`Restart=on-failure`, journald stdout, `TimeoutStopSec=shutdown+15`,
-`NoNewPrivileges`, `ProtectSystem=full`, `PrivateTmp`, `RestrictSUIDSGID`, and
-optional `MemoryMax` from `supervisor.memory_max_mb`.
-`uninstall.sh` removes the unit but keeps config/state/logs unless `PURGE=1`.
-Prefer systemd `LoadCredential` + `systemd:name` refs for secrets where
-possible; restricted file refs or environment are also supported.
+The rendered unit runs as the instance's non-admin account and includes
+`StateDirectory=comex-worker/<instance>` (0700), `LogsDirectory=comex-worker/<instance>`,
+journald stdout/stderr with `SyslogIdentifier=comex-worker-<instance>`,
+`Restart=on-failure` with `RestartSec=5`/`RestartSteps=5`/`RestartMaxDelaySec=60`
+and `StartLimitIntervalSec`/`StartLimitBurst`, `RestartPreventExitStatus=2` for
+config errors, `KillSignal=SIGTERM`/`KillMode=mixed` with
+`TimeoutStopSec=shutdown_timeout_seconds+15` for graceful drain, and optional
+`MemoryMax` from `supervisor.memory_max_mb`. Hardening includes
+`NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`,
+`PrivateDevices`, kernel/clock/hostname/namespace restrictions,
+`CapabilityBoundingSet=`, `AmbientCapabilities=`, `UMask=0077` and explicit
+`ReadWritePaths` for non-default state/log/artifact roots. On failure systemd
+restarts at most `StartLimitBurst` times per interval; the supervisor still
+backs off worker-process restarts. Enablement makes instances recover after
+reboot; `systemctl stop` drains workers before exit. Health `/health` and
+`/metrics` remain on the instance's loopback `control_port` (for example
+`curl -fsS http://127.0.0.1:8765/health` and `comex-worker --config ... metrics`).
 
-Real systemd installation is pending target-host validation.
+The worker API key is never placed in the unit, environment file, command line
+or journald. Enroll into the per-instance store (`credential:default` resolves
+to `/var/lib/comex-worker/<instance>/credentials/credential.json`), or use the
+static systemd credential alternative:
+
+```yaml
+conductor:
+  credential_ref: systemd:comex-api-key
+```
+
+The unit then emits `LoadCredential=comex-api-key:/etc/comex-worker/credentials/<instance>/comex-api-key`
+(override with `service install --credential-source <absolute-path>`).
+`LoadCredential` is read-only/static: replace the source file and restart the
+unit to rotate; the default service-owned file supports atomic hot-reload
+rotation without restart. `doctor` verifies service identity, state/config/
+credential permissions, sibling-instance preflight and CA bundle trust.
+
+Linux CA and proxy semantics: put `HTTPS_PROXY`/`NO_PROXY` (and
+`HTTP_PROXY` if required) in the per-instance env file; explicit
+`conductor.proxy` is also honored and must not contain credentials (use env for
+proxy auth). `conductor.ca_bundle` or `SSL_CERT_FILE` provides the approved
+corporate/Zscaler PEM bundle additive to the OS trust store for HTTPX; ODBC
+Driver 18/SQL Server TLS uses the OS trust store only (install the approved CA
+with the OS tooling; do not set `TrustServerCertificate=yes`). `doctor` surfaces
+proxy, DNS, TCP, TLS, CA bundle, SQL network/TLS and clock-skew failures with
+owner/remediation and never disables verification or prints secret values.
+
+`INSTANCE_ID=sales-a ./deploy/linux/uninstall.sh` removes only that instance's
+unit and keeps config/state/logs unless `PURGE=1`; with peer configs present,
+shared install/config/log directories remain. Real systemd installation,
+reboot, journald capture and `ProtectSystem=strict` behavior with pyodbc/ODBC 18,
+DNS and proxy remain pending validation on a target Linux host. The rendered
+unit passes local `systemd-analyze verify`; this is syntax validation, not live
+service evidence.
 
 ## 6. Docker
 
@@ -462,6 +531,7 @@ returns 1 for any failed check.
 - Windows: `uninstall-service.ps1`; remove config/state only after backup and
   approval. Delete the dedicated service account/secret files through change
   control.
-- Linux: `uninstall.sh` (set `PURGE=1` only with approval).
+- Linux: `INSTANCE_ID=<instance> ./deploy/linux/uninstall.sh` removes only that
+  unit; set `PURGE=1` only with approval and only for the intended instance.
 - Docker: `docker compose -f ... down`; remove named volumes only when data
   retention/approval allows.

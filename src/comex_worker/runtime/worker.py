@@ -36,6 +36,7 @@ from comex_worker.core.errors import (
     WorkerRuntimeError,
 )
 from comex_worker.core.resilience import backoff_seconds
+from comex_worker.credentials.store import CredentialStore
 from comex_worker.observability.tracing import TracingHandle
 from comex_worker.registry.store import Registry
 from comex_worker.security.secrets import SecretResolver
@@ -92,7 +93,10 @@ class WorkerRuntime:
             "conductor_connected": False,
         }
         self.conductor = conductor or ConductorClient(
-            config.conductor, self.secrets, worker_id=config.registration.worker_id
+            config.conductor,
+            self.secrets,
+            worker_id=config.registration.worker_id,
+            credential_store=CredentialStore.default(config),
         )
         if executor is None:
             queries_dir = config.host.queries_dir or (config.host.state_dir / "queries")

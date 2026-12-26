@@ -146,7 +146,7 @@ is also accepted. No literal key syntax is accepted in YAML. [P]
 
 | Platform | Default path | Protection |
 |---|---|---|
-| Linux | `/var/lib/comex-worker/<instance>/credentials/credential.json` | dir 0700, file 0600, owner `comex-worker` |
+| Linux | `/var/lib/comex-worker/<instance>/credentials/credential.json` | dir 0700, file 0600, owner `comex-worker` or `comex-worker-<instance>` |
 | Linux (systemd credential) | `$CREDENTIALS_DIRECTORY/<name>` (read-only) | systemd-managed; initial/static key only |
 | Windows | `C:\ProgramData\ComEx\Worker\instances\<instance>\credentials\credential.json.dpapi` | DPAPI user-scope for the instance service account + ACL |
 | Docker | `/var/lib/comex-worker/credentials/credential.json` on writable volume | 0600 UID/GID 10001, volume owned by service |

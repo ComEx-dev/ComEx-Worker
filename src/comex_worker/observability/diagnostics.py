@@ -4,7 +4,9 @@ import asyncio
 import getpass
 import os
 import platform
+import pwd
 import socket
+import stat
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -26,6 +28,11 @@ from comex_worker.core.identity import os_name
 from comex_worker.credentials.store import CredentialStore
 from comex_worker.security.secrets import SecretResolver
 from comex_worker.security.templates import load_templates
+from comex_worker.security.tls import build_ssl_context, resolve_ca_bundle
+from comex_worker.services.instances import (
+    default_service_account,
+    preflight_instance,
+)
 from comex_worker.storage.manager import StorageManager
 from comex_worker.supervisor.heartbeat import read_heartbeat_state
 
@@ -315,7 +322,10 @@ async def _network_checks(config: AppConfig, collector: _Collector, task_type: s
     # Authenticated count=0 poll: validates credentials without claiming work
     try:
         client = ConductorClient(
-            conductor, SecretResolver(), worker_id=config.registration.worker_id
+            conductor,
+            SecretResolver(),
+            worker_id=config.registration.worker_id,
+            credential_store=CredentialStore.default(config),
         )
     except ComexError as exc:
         collector.fail(
@@ -446,6 +456,219 @@ async def _sql_probe_checks(config: AppConfig, collector: _Collector) -> None:
                 await connector.aclose()
 
 
+def _account_uid(account: str) -> int | None:
+    if os.name == "nt":
+        return None
+    try:
+        return pwd.getpwnam(account).pw_uid
+    except KeyError:
+        return None
+
+
+def _mode(value: int) -> str:
+    return oct(stat.S_IMODE(value))
+
+
+def _permission_checks(config: AppConfig, collector: _Collector) -> None:
+    if os.name == "nt":
+        collector.skip("permissions", "identity", "POSIX permission checks are Linux-only")
+        return
+    account = config.host.service_account
+    if account is None:
+        collector.skip(
+            "state_permissions",
+            "identity",
+            "host.service_account is not pinned; POSIX permission verification skipped",
+        )
+        collector.skip(
+            "config_permissions",
+            "identity",
+            "host.service_account is not pinned; POSIX permission verification skipped",
+        )
+        collector.skip(
+            "credential_permissions",
+            "identity",
+            "host.service_account is not pinned; POSIX permission verification skipped",
+        )
+        return
+    expected_uid = _account_uid(account)
+    if expected_uid is None:
+        expected_uid = _account_uid(default_service_account(config.host.instance_id))
+
+    state_dir = config.host.state_dir
+    if not state_dir.exists():
+        collector.fail(
+            "state_permissions",
+            "identity",
+            f"State directory {state_dir} is missing",
+            cause="State directory was not created for this instance",
+            remediation="Run service install/install.sh for this instance and verify ownership.",
+        )
+    else:
+        info = state_dir.stat()
+        problems: list[str] = []
+        if stat.S_IMODE(info.st_mode) != 0o700:
+            problems.append(f"mode={_mode(info.st_mode)} expected=0o700")
+        if expected_uid is not None and info.st_uid != expected_uid:
+            problems.append(f"owner_uid={info.st_uid} expected={expected_uid}")
+        if problems:
+            collector.fail(
+                "state_permissions",
+                "identity",
+                f"State directory {state_dir} has unsafe permissions: " + ", ".join(problems),
+                cause="State directory is not restricted to the service account",
+                remediation="Set state_dir mode 0700 owned by the instance service account.",
+            )
+        else:
+            collector.pass_(
+                "state_permissions",
+                "identity",
+                f"State directory {state_dir} mode={_mode(info.st_mode)} owner_uid={info.st_uid}",
+            )
+
+    config_path = config.source_path
+    if config_path is None:
+        collector.skip("config_permissions", "identity", "Configuration source path is unavailable")
+    elif not config_path.exists():
+        collector.fail(
+            "config_permissions",
+            "identity",
+            "Configuration file is missing",
+            remediation="Point --config at the installed per-instance YAML file.",
+        )
+    else:
+        info = config_path.stat()
+        mode = stat.S_IMODE(info.st_mode)
+        problems = []
+        if mode & 0o007:
+            problems.append(f"world_access={_mode(mode)}")
+        if mode & 0o020:
+            problems.append(f"group_writable={_mode(mode)}")
+        if expected_uid is not None and info.st_uid not in {0, expected_uid}:
+            problems.append(f"owner_uid={info.st_uid} expected=0 or {expected_uid}")
+        if problems:
+            collector.fail(
+                "config_permissions",
+                "identity",
+                "Configuration file permissions are unsafe: " + ", ".join(problems),
+                cause="Configuration file is accessible beyond the service account/administrators",
+                remediation="Set the instance config to 0640 root:<service-group>.",
+            )
+        else:
+            collector.pass_(
+                "config_permissions",
+                "identity",
+                f"Configuration file mode={_mode(mode)} owner_uid={info.st_uid}",
+            )
+
+    store = CredentialStore.default(config)
+    if store.store_type == "systemd":
+        collector.skip(
+            "credential_permissions",
+            "authentication",
+            "systemd credentials are managed read-only by the service manager",
+        )
+        return
+    credential_path = store.path
+    if not credential_path.exists():
+        collector.skip(
+            "credential_permissions",
+            "authentication",
+            "Credential record is not installed yet",
+        )
+        return
+    if credential_path.is_symlink():
+        collector.fail(
+            "credential_permissions",
+            "authentication",
+            "Credential record is a symlink; refusing to trust it",
+            remediation="Replace the symlink with a service-owned 0600 credential file.",
+        )
+        return
+    info = credential_path.stat()
+    problems = []
+    if stat.S_IMODE(info.st_mode) != 0o600:
+        problems.append(f"mode={_mode(info.st_mode)} expected=0o600")
+    if expected_uid is not None and info.st_uid != expected_uid:
+        problems.append(f"owner_uid={info.st_uid} expected={expected_uid}")
+    if config.conductor.credential_ref == "credential:default":
+        parent = credential_path.parent
+        parent_info = parent.stat() if parent.exists() else None
+        if parent_info is None or stat.S_IMODE(parent_info.st_mode) != 0o700:
+            problems.append("credential directory mode must be 0o700")
+        elif expected_uid is not None and parent_info.st_uid != expected_uid:
+            problems.append("credential directory owner must be the service account")
+    if problems:
+        collector.fail(
+            "credential_permissions",
+            "authentication",
+            "Credential permissions are unsafe: " + ", ".join(problems),
+            cause="Credential file/directory is readable beyond the service account",
+            remediation="Set credential directory 0700 and credential file 0600 owned by the service account.",
+        )
+    else:
+        collector.pass_(
+            "credential_permissions",
+            "authentication",
+            f"Credential store permissions are restrictive mode={_mode(info.st_mode)}",
+        )
+
+
+def _ca_bundle_check(config: AppConfig, collector: _Collector) -> None:
+    bundle = resolve_ca_bundle(config.conductor.ca_bundle)
+    if bundle is None:
+        collector.skip(
+            "ca_bundle",
+            "tls",
+            "No explicit CA bundle configured; platform trust store is used",
+        )
+        return
+    try:
+        build_ssl_context(
+            config.conductor.ca_bundle,
+            client_cert=config.conductor.client_cert,
+            client_key=config.conductor.client_key,
+        )
+    except ComexError as exc:
+        collector.fail(
+            "ca_bundle",
+            "tls",
+            f"{exc.code.value}: {exc.message}",
+            cause="Configured CA bundle is missing, unreadable or invalid",
+            remediation=(
+                "Install the approved corporate CA bundle at the configured path and keep TLS verification enabled."
+            ),
+            owner="corporate-it",
+        )
+    else:
+        collector.pass_("ca_bundle", "tls", f"CA bundle loaded and verified from {bundle}")
+
+
+def _instance_preflight_check(config: AppConfig, collector: _Collector) -> None:
+    if config.source_path is None:
+        collector.skip(
+            "instance_preflight",
+            "configuration",
+            "Configuration source path is unavailable for sibling instance scan",
+        )
+        return
+    conflicts = preflight_instance(config, config.source_path)
+    if conflicts:
+        collector.fail(
+            "instance_preflight",
+            "configuration",
+            "Sibling instance conflict: " + "; ".join(conflicts),
+            cause="Another instance config shares instance_id, state_dir, control_port or credential path",
+            remediation="Give each host-local instance a unique instance_id, state_dir, control_port and credential path.",
+        )
+    else:
+        collector.pass_(
+            "instance_preflight",
+            "configuration",
+            f"Instance {config.host.instance_id!r} has unique paths, port and credential",
+        )
+
+
 async def run_doctor(
     config: AppConfig,
     *,
@@ -475,6 +698,9 @@ async def run_doctor(
         "platform",
         f"python={platform.python_version()}; os={os_name()}; host={socket.gethostname()}",
     )
+    _instance_preflight_check(config, collector)
+    _permission_checks(config, collector)
+    _ca_bundle_check(config, collector)
     heartbeat = read_heartbeat_state(config)
     if not isinstance(heartbeat, dict) or not heartbeat.get("present"):
         collector.skip(

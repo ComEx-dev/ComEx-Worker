@@ -1,7 +1,7 @@
 # W-12 — Linux systemd
 
 **Component:** W-12 Linux systemd (unit generation, installation and host packaging).
-**Status:** Unit rendering, install/uninstall dry-run and status helpers are implemented and covered by Linux unit tests; real systemd installation on a target host is pending. Evidence markers: `[V]` verified source, `[A]` assumption, `[P]` proposed, `[O]` open/needs validation.
+**Status:** Per-instance unit rendering, install/uninstall/start/stop/status, dedicated service accounts, instance preflight, permission/CA diagnostics and local tests are implemented; real systemd installation, reboot, journald and hardening behavior on a target host remain pending. Evidence markers: `[V]` verified source, `[A]` assumption, `[P]` proposed, `[O]` open/needs validation.
 
 ## 1. Component identifier and name
 
@@ -23,13 +23,13 @@
 
 | Area | Responsibility | Current implementation |
 |---|---|---|
-| Unit rendering | Render hardened `comex-worker.service` from config | `services/linux/systemd.py` `render_unit` |
-| Installation | Write unit, daemon-reload, enable/start | `install_service`; `deploy/linux/install.sh` |
-| User/paths | Dedicated system user, config/state/log/artifact dirs | `install.sh` |
-| Secrets | Env/file/systemd credential refs; target `LoadCredential` | `security/secrets.py` `systemd:NAME` |
-| Status | Read unit load/active/sub/unit-file state | `service_status`; `service status` CLI |
-| Hardening | Sandboxing directives, resource limit | `render_unit`; target additions |
-| Logging | journald stdout/stderr + optional rotating file | `render_unit`, `observability/logging.py` |
+| Unit rendering | Render hardened `comex-worker@<instance>.service` from config | `services/linux/systemd.py` `render_unit` |
+| Installation | Preflight siblings, create account/dirs, write unit, reload, enable/start | `install_service`; `deploy/linux/install.sh` |
+| User/paths | Per-instance service account/group, config/env/state/credential/log dirs | `install_service`; `install.sh` |
+| Secrets | Per-instance W-03 file default; `LoadCredential` static alternative | `credentials/store.py`; `systemd.render_unit`; `security/secrets.py` |
+| Status/lifecycle | Per-instance status/start/stop/restart/uninstall | `services/linux/systemd.py`; `service` CLI |
+| Hardening | `ProtectSystem=strict`, StateDirectory/LogsDirectory, capability/namespace/clock restrictions | `render_unit` |
+| Logging | journald stdout/stderr with per-instance identifier + optional rotating file | `render_unit`, `observability/logging.py` |
 
 ## 5. Component architecture diagram
 
@@ -72,16 +72,16 @@ flowchart LR
 
 ## 8. Interfaces and integration contracts
 
-**Current unit (`render_unit`)**: `[Unit]` `Description=ComEx Worker Supervisor`, `Documentation=...`, `After=network-online.target`, `Wants=network-online.target`; `[Service]` `Type=simple`, `User=<host.service_account or comex-worker>`, optional `Group=<host.service_group>`, `EnvironmentFile=-<env_file>`, `WorkingDirectory=<host.state_dir>`, `ExecStart=<comex-worker> --config <config path> supervisor run`, `Restart=on-failure`, `RestartSec=5`, `TimeoutStopSec=<shutdown_timeout_seconds + 15>`, `KillSignal=SIGTERM`, `StandardOutput=journal`, `StandardError=journal`, `SyslogIdentifier=comex-worker`, `LimitNOFILE=65536`, `NoNewPrivileges=true`, `PrivateTmp=true`, `ProtectSystem=full`, `ProtectKernelTunables=true`, `ProtectControlGroups=true`, `RestrictSUIDSGID=true`, `LockPersonality=true`, optional `MemoryMax=<memory_max_mb>M`; `[Install]` `WantedBy=multi-user.target` `[V]` `services/linux/systemd.py`.
-**Paths (current defaults)**: unit `/etc/systemd/system/comex-worker.service` (0644); env `/etc/comex-worker/comex-worker.env`; config `/etc/comex-worker/comex-worker.yaml` (0640 root:group); queries `/etc/comex-worker/queries`; CA `/etc/comex-worker/trust/approved-ca-bundle.pem`; venv `/opt/comex-worker/venv`; state `/var/lib/comex-worker`; artifacts `/var/lib/comex-worker/artifacts`; logs `/var/log/comex-worker/comex-worker.log` `[V]` `install.sh`, config examples.
-**CLI result contract**: `service install --dry-run` returns `{platform, dry_run, unit_path, env_file, unit_content, commands, service_user}`; live install sets `installed: true`; `service uninstall --dry-run` returns plan; `service status` returns `{platform, supported, unit, installed, load_state, active, sub_state, unit_file_state}` or `supported: false` when `systemctl` is unavailable (container/non-systemd) `[V]` `systemd.py`.
-**Runtime controls**: `systemctl status comex-worker`; `journalctl -u comex-worker -o cat`; stop sends SIGTERM, supervisor drains workers and exits; systemd kills after `TimeoutStopSec` `[V]` `systemd.py`, `docs/operations/runbook.md` §5.
-**Credentials (target interface):** the worker API key is stored in the W-03 credential store (service-owned file default; writable for rotation) or supplied via `LoadCredential=<name>:/absolute/source` with config ref `systemd:<name>`; service reads `$CREDENTIALS_DIRECTORY/<name>`. `LoadCredential` is static/read-only and therefore requires restart to rotate; the writable W-03 file is the rotation-friendly default. Current renderer does not emit `LoadCredential=`; operators must add it manually or use file/env refs `[V]` `security/secrets.py` `[P]`.
-**Instance template (proposed):** unit `comex-worker@.service`, enabled as `comex-worker@<instance>.service`; config `/etc/comex-worker/<instance>.yaml`; env `/etc/comex-worker/<instance>.env`; state `/var/lib/comex-worker/<instance>`; logs `/var/log/comex-worker/<instance>.log`; `SyslogIdentifier=comex-worker-%i`; `MemoryMax` per instance; `ExecStart` uses `--config /etc/comex-worker/%i.yaml supervisor run`; instance IDs limited to `^[a-z0-9][a-z0-9-]{1,31}$` `[P]` W-10. One systemd unit/service = one supervisor instance = one enrolled worker identity + API key; local `workers[]` entries inside the unit are task-execution entries sharing that credential; multiple independent identities require multiple units `[P]`.
-**Target template unit excerpt:**
+**Current unit (`render_unit`)**: per-instance concrete unit `comex-worker@<instance>.service`; `[Unit]` `Description=ComEx Worker Supervisor (<instance>)`, `Documentation=...`, `After=network-online.target`, `Wants=network-online.target`, `StartLimitIntervalSec=300`, `StartLimitBurst=5`; `[Service]` `Type=simple`, `User=<host.service_account or comex-worker[-<instance>]>`, `Group=...`, `EnvironmentFile=-/etc/comex-worker/<instance>.env`, `WorkingDirectory=<host.state_dir>`, `StateDirectory=comex-worker/<instance>` (`0700`), `LogsDirectory=comex-worker/<instance>` (`0750`), `ExecStart=<comex-worker> --config <config path> supervisor run`, `Restart=on-failure`, `RestartSec=5`, `RestartSteps=5`, `RestartMaxDelaySec=60`, `RestartPreventExitStatus=2`, `TimeoutStopSec=<shutdown_timeout_seconds + 15>`, `KillSignal=SIGTERM`, `KillMode=mixed`, journald stdout/stderr, `SyslogIdentifier=comex-worker-<instance>`, `LimitNOFILE=65536`, `UMask=0077`, `NoNewPrivileges=true`, `PrivateTmp=true`, `PrivateDevices=true`, `ProtectSystem=strict`, `ProtectHome=true`, kernel/clock/hostname/namespace/realtime restrictions, `CapabilityBoundingSet=`, `AmbientCapabilities=`, `SystemCallArchitectures=native`, explicit `ReadWritePaths=` for non-default state/log/artifact roots, optional `LoadCredential=<name>:<source>`, optional `MemoryMax=<memory_max_mb>M`, `WantedBy=multi-user.target` `[V]` `services/linux/systemd.py`, `services/instances.py`.
+**Paths (defaults)**: unit `/etc/systemd/system/comex-worker@<instance>.service` (0644); env `/etc/comex-worker/<instance>.env` (0600 root:group); config `/etc/comex-worker/<instance>.yaml` (0640 root:group); queries `/etc/comex-worker/queries`; CA `/etc/comex-worker/trust/approved-ca-bundle.pem` or configured `conductor.ca_bundle`; venv `/opt/comex-worker/venv`; state `/var/lib/comex-worker/<instance>` (0700 service); credentials `/var/lib/comex-worker/<instance>/credentials/credential.json` (dir 0700, file 0600 service); artifacts under state or configured local roots; logs journald `comex-worker-<instance>` plus optional `/var/log/comex-worker/<instance>/comex-worker.log` `[V]` `install.sh`, `systemd.py`.
+**CLI result contract**: `service install --dry-run` returns `{platform, dry_run, instance_id, unit_name, unit_path, config_path, env_file, state_dir, credential_path, credential_source, load_credential, service_account, service_group, control_port, unit_content, commands, start_after_install}`; live install sets `installed: true`; `service uninstall --dry-run` returns plan; `service start|stop|restart [--dry-run]` return `{unit_name, action, commands}`; `service status [--instance]` returns `{platform, supported, instance_id, unit, installed, load_state, active, sub_state, unit_file_state}` or `supported: false` when `systemctl` is unavailable (container/non-systemd) `[V]` `systemd.py`.
+**Instance preflight**: `host.instance_id` matches `^[a-z0-9][a-z0-9-]{1,31}$` (default `default`); `service install` and `doctor` scan sibling `*.yaml`/`*.yml` configs in the config directory and fail on duplicate instance id, `state_dir`, `control_port` or credential path `[V]` `services/instances.py`, `observability/diagnostics.py`.
+**Runtime controls**: `systemctl status|start|stop|restart comex-worker@<instance>.service`; `journalctl -u comex-worker@<instance>.service -o cat`; stop sends SIGTERM, supervisor drains workers and exits; systemd escalates after `TimeoutStopSec`; enablement makes instances recover after reboot; `/health` and `/metrics` remain loopback-only on the instance's unique `control_port` `[V]` `systemd.py`, `supervisor/control.py`, `docs/operations/runbook.md` §5.
+**Credentials:** the worker API key is stored in the W-03 credential store (per-instance service-owned file default; writable for atomic hot-reload rotation) or supplied via `LoadCredential=<name>:<source>` with config ref `systemd:<name>`; service reads `$CREDENTIALS_DIRECTORY/<name>`. The renderer emits `LoadCredential` for `systemd:<name>` (source defaults to `/etc/comex-worker/credentials/<instance>/<name>` and can be set with `--credential-source`). `LoadCredential` is static/read-only and requires replacing the file and restarting the unit; no API key is written to the unit, env file, command line or journald `[V]` `security/secrets.py`, `credentials/store.py`, `systemd.py`.
+**Concrete per-instance unit excerpt:**
 ```ini
 [Unit]
-Description=ComEx Worker Supervisor (%i)
+Description=ComEx Worker Supervisor (sales-a)
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=300
@@ -89,24 +89,31 @@ StartLimitBurst=5
 
 [Service]
 Type=simple
-User=comex-worker
-Group=comex-worker
-EnvironmentFile=-/etc/comex-worker/%i.env
-WorkingDirectory=/var/lib/comex-worker/%i
-StateDirectory=comex-worker/%i
+User=comex-worker-sales-a
+Group=comex-worker-sales-a
+EnvironmentFile=-/etc/comex-worker/sales-a.env
+WorkingDirectory=/var/lib/comex-worker/sales-a
+StateDirectory=comex-worker/sales-a
 StateDirectoryMode=0700
-ExecStart=/opt/comex-worker/venv/bin/comex-worker --config /etc/comex-worker/%i.yaml supervisor run
-LoadCredential=comex-api-key:/etc/comex-worker/credentials/%i/api-key
+LogsDirectory=comex-worker/sales-a
+LogsDirectoryMode=0750
+ExecStart=/opt/comex-worker/venv/bin/comex-worker --config /etc/comex-worker/sales-a.yaml supervisor run
+LoadCredential=comex-api-key:/etc/comex-worker/credentials/sales-a/comex-api-key
 Restart=on-failure
 RestartSec=5
+RestartSteps=5
+RestartMaxDelaySec=60
 RestartPreventExitStatus=2
 TimeoutStopSec=45
 KillSignal=SIGTERM
+KillMode=mixed
 StandardOutput=journal
 StandardError=journal
-SyslogIdentifier=comex-worker-%i
+SyslogIdentifier=comex-worker-sales-a
+UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
+PrivateDevices=true
 ProtectSystem=strict
 ProtectHome=true
 ProtectKernelTunables=true
@@ -119,47 +126,48 @@ RestrictNamespaces=true
 LockPersonality=true
 CapabilityBoundingSet=
 AmbientCapabilities=
-UMask=0077
+SystemCallArchitectures=native
 MemoryMax=4096M
 ```
-StateDirectory creates `/var/lib/comex-worker/<instance>` owned by the service user with mode 0700; if a local artifact root lies outside it, add `ReadWritePaths=` for that approved path. `ProtectSystem=strict` needs `LogsDirectory=comex-worker` (or journald-only) if the configured log file is under `/var/log/comex-worker`. Validate hardening directives with `systemd-analyze security` and a real doctor/task run `[P]` `[O]`.
+StateDirectory creates `/var/lib/comex-worker/<instance>` owned by the service user with mode 0700; LogsDirectory creates the per-instance log directory; non-default state/log/artifact roots are added as `ReadWritePaths=`. Validate hardening directives with `systemd-analyze security` and a real doctor/task run `[O]`.
 
 ## 9. Data models and state transitions
 
 **Systemd unit state:** `LoadState` / `ActiveState` / `SubState` / `UnitFileState` read via `systemctl show` `[V]` `systemd.py` `service_status`.
 **Process lifecycle:** `STARTING -> IDLE <-> BUSY`, `DEGRADED` on Conductor failures, `DRAINING -> STOPPING -> STOPPED` on SIGTERM/stop; worker subprocesses are supervised with restart backoff; `UNHEALTHY/CRASHED` are supervisor/status derived states `[V]` `docs/architecture/architecture.md` Lifecycle states, `runtime/worker.py`, `supervisor/status.py`.
-**Installation state:** install creates user/dirs/config/env/venv and writes unit; uninstall removes unit; `PURGE=1` removes paths/user; config/state/logs are retained otherwise `[V]` `install.sh`, `uninstall.sh`.
-**Installed files:** `/etc/systemd/system/comex-worker.service` (0644), `/etc/comex-worker/comex-worker.yaml` (0640 root:group), `/etc/comex-worker/comex-worker.env` (0640 root:group current), queries/trust (0640), venv root-owned non-writable, state/log owned by service `[V]` `install.sh` `[P]` 0600/0700 tightening.
-**Credentials:** file refs read at resolve time; systemd credentials are provided at service start; rotating a credential requires restart; no in-process reload `[V]` `security/secrets.py` `[O]`.
+**Installation state:** live `service install` validates sibling preflight, creates the dedicated account/group if missing, prepares state/credential/log dirs with restrictive ownership, restricts config 0640 and env 0600, writes only its `comex-worker@<instance>.service` unit, runs `daemon-reload` and enables (and starts unless `--no-start`); uninstall disables and removes only that unit; `PURGE=1` in `uninstall.sh` removes only that instance's config/env/state/log and shared dirs/user only when no peer configs remain `[V]` `systemd.py`, `install.sh`, `uninstall.sh`.
+**Installed files:** `/etc/systemd/system/comex-worker@<instance>.service` (0644), `/etc/comex-worker/<instance>.yaml` (0640 root:group), `/etc/comex-worker/<instance>.env` (0600 root:group), queries/trust (0640/0750), venv root-owned non-writable, state `/var/lib/comex-worker/<instance>` (0700 service), credentials dir (0700) and file (0600 service) `[V]` `install.sh`, `systemd.py`.
+**Credentials:** per-instance default file `/var/lib/comex-worker/<instance>/credentials/credential.json`; `CredentialStore.default(config)` resolves `credential:default` from `host.instance_id`; file refs read at resolve time; `systemd:<name>` credentials are read-only and provided at service start; rotating them requires replacing the source and restarting the unit; the default writable file supports atomic hot-reload per ADR-0010 `[V]` `credentials/store.py`, `security/credentials.py`, `O` live rotation evidence.
 
 ## 10. Configuration and environment variables
 
 | Setting | Default / example | Notes |
 |---|---|---|
-| `host.service_account` | `comex-worker` (Linux example) | Unit `User=`; must match created user; install.sh always creates `SERVICE_USER` default `comex-worker` `[V]` |
-| `host.service_group` | `comex-worker` | Optional `Group=` `[V]` |
-| `host.state_dir` | `/var/lib/comex-worker` | `WorkingDirectory`; target `StateDirectory=comex-worker/%i` `[V]`/`[P]` |
+| `host.instance_id` | `default` | Matches `^[a-z0-9][a-z0-9-]{1,31}$`; unit/config/state/log/credential naming and sibling preflight `[V]` |
+| `host.service_account` | `comex-worker` or `comex-worker-<instance>` | Unit `User=`; must match created user; `install.sh`/live `service install` create the dedicated account/group unless set `[V]` |
+| `host.service_group` | same as account | Optional `Group=` `[V]` |
+| `host.state_dir` | `/var/lib/comex-worker/<instance>` | `WorkingDirectory` and `StateDirectory=comex-worker/<instance>`; custom paths get `ReadWritePaths=` `[V]` |
 | `host.queries_dir` | `/etc/comex-worker/queries` | Read-only templates `[V]` |
-| `supervisor.control_port` | 8765 | Loopback; unique per host instance `[V]`/`[P]` W-10 |
+| `supervisor.control_port` | 8765 | Loopback; explicit and unique per host instance, preflight-checked `[V]` W-10 |
 | `supervisor.shutdown_timeout_seconds` | 30 | `TimeoutStopSec` = value + 15 `[V]` |
 | `supervisor.memory_max_mb` | 4096 (example) | Rendered `MemoryMax` only when set `[V]` |
-| `logging.file` | `/var/log/comex-worker/comex-worker.log` | Rotating file; journald also receives stdout `[V]` |
+| `logging.file` | `/var/log/comex-worker/<instance>/comex-worker.log` | Rotating file; journald also receives stdout; LogsDirectory per instance `[V]` |
 | `supervisor.heartbeat_interval_seconds` / stale | 5 / 20 | Local supervisor heartbeat, not WM heartbeat `[V]` |
-| env file | `EnvironmentFile=-/etc/comex-worker/comex-worker.env` | Leading `-` means missing file is tolerated `[V]` |
+| env file | `EnvironmentFile=-/etc/comex-worker/<instance>.env` | Per-instance non-secret env; leading `-` tolerates missing file `[V]` |
 | `HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE` | optional | Proxy/CA; put in env file or systemd drop-in; no secrets in YAML `[V]` `runbook.md` §7 `[P]` |
 | `CREDENTIALS_DIRECTORY` | set by systemd when using credentials | Required for `systemd:NAME` refs `[V]` |
-| `COMEX_WORKER_PASSWORD`, `COMEX_SQL_PASSWORD` | current secrets | Env file current; target API key should use `LoadCredential` `[V]`/`[P]` |
+| `COMEX_SQL_PASSWORD` | optional secret | May use env/file/systemd credential; API key is never an env value `[V]` |
 
-**Install script knobs:** `SERVICE_USER`, `INSTALL_DIR`, `CONFIG_DIR`, `STATE_DIR`, `LOG_DIR`, `ENV_FILE`, `CONFIG_SRC`, `QUERIES_SRC`, `WHEEL_PATH`, `SKIP_START`, `PYTHON_BIN` `[V]` `install.sh`; `PURGE` in `uninstall.sh`. Target adds per-instance/credential options `[P]`.
+**Install script knobs:** `INSTANCE_ID`, `SERVICE_USER`, `SERVICE_GROUP`, `INSTALL_DIR`, `CONFIG_DIR`, `CONFIG_FILE`, `STATE_DIR`, `LOG_DIR`, `ENV_FILE`, `ARTIFACTS_DIR`, `QUERIES_DIR`, `CONFIG_SRC`, `QUERIES_SRC`, `WHEEL_PATH`, `SKIP_START`, `PYTHON_BIN` `[V]` `install.sh`; `INSTANCE_ID`/`PURGE` in `uninstall.sh`. CLI adds `service install|uninstall|start|stop|restart|status` per config and `--credential-source` `[V]`.
 
 ## 11. Authentication and authorization
 
 - **Service identity:** dedicated non-root system user; unit `User=`; `host.service_account` checked by `doctor` against the actual identity; interactive root/user is not the trust boundary `[V]` `observability/diagnostics.py`, `docs/security/threat-model.md`.
-- **Filesystem permissions:** config/state secret material readable only by service account/admins; state dir 0700 target; config 0640 root:group contains no secrets; env/credentials 0600/0640; venv root-owned not writable by service `[V]` `install.sh` `[P]` tightens.
-- **systemd credentials:** `LoadCredential` files supplied by systemd are read-only to the unit; config uses `systemd:<name>`; prefer this over environment for the target API key and SQL password `[P]`; `security/secrets.py` `[V]` support exists, renderer support missing `[O]`.
+- **Filesystem permissions:** config/state secret material readable only by service account/admins; state dir 0700; config 0640 root:group contains no secrets; env 0600; credential dir 0700/file 0600 service-owned; venv root-owned not writable by service; `doctor` verifies identity, state/config/credential permissions `[V]` `install.sh`, `systemd.py`, `diagnostics.py`.
+- **systemd credentials:** `LoadCredential` files supplied by systemd are read-only to the unit; config uses `systemd:<name>`; renderer emits `LoadCredential=<name>:<source>` and `--credential-source` overrides the default source path; static rotation replaces source and restarts; the writable service-owned file is the default `[V]` `security/secrets.py`, `systemd.py`.
 - **Local control:** loopback only; control token 0600; state dir restricted; no network authorization beyond token `[V]` `supervisor/control.py`.
 - **Worker identity (target):** one API key issued per supervisor instance (systemd unit) by WM enrollment, shared by its local `workers[]` entries; stored per service credential; rotation/revocation per instance; a service account compromise exposes that instance only; multiple independent identities require multiple units `[P]` W-03, W-10.
-- **Least privilege units:** `NoNewPrivileges`, dropped capabilities, restricted namespaces/tmp and read-only system `[V]` current partial `[P]` target strict hardening.
+- **Least privilege units:** `NoNewPrivileges`, empty `CapabilityBoundingSet`/`AmbientCapabilities`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, restricted namespaces/kernel/clock/hostname and `UMask=0077` `[V]` `systemd.py`; live compatibility `[O]`.
 
 ## 12. Error handling and failure scenarios
 
@@ -168,24 +176,24 @@ StateDirectory creates `/var/lib/comex-worker/<instance>` owned by the service u
 | Non-root `service install` | Raises `WorkerRuntimeError` (use `--dry-run`) | `[V]` `systemd.py` |
 | `systemctl` unavailable (container) | `service status` returns `supported: false`; live install raises runtime error | `[V]` `systemd.py` `[P]` use Docker healthcheck |
 | Missing env file | `EnvironmentFile=-` tolerated; missing secret refs fail config/start with `E_CONFIG` | `[V]` `systemd.py`, `secrets.py` |
-| Config invalid | Process exits 2; `Restart=on-failure` retries; default start limit eventually fails | `[V]` `core/errors.py`; target `RestartPreventExitStatus=2` `[P]`/`[O]` |
-| Supervisor crash | systemd restarts after 5 s; workers stopped by supervisor/OS; loops until start limit | `[V]` `systemd.py`, `supervisor.py` `[O]` real test |
+| Config invalid | Process exits 2; `RestartPreventExitStatus=2` stops restart loops | `[V]` `systemd.py`, `core/errors.py` `[O]` real test |
+| Supervisor crash | systemd restarts with `RestartSec=5`, `RestartSteps=5`, `RestartMaxDelaySec=60`; bounded by `StartLimitBurst=5/300s` | `[V]` `systemd.py`, `supervisor.py` `[O]` real test |
 | Graceful stop | SIGTERM -> supervisor drains <= 30 s + 5 s grace -> systemd `TimeoutStopSec` 45 s -> SIGKILL | `[V]` code `[O]` real test |
 | Worker crash/unhealthy | Supervisor restarts worker entry with jittered backoff; stale heartbeat marks `UNHEALTHY` | `[V]` `supervisor.py` |
-| Password/credential rotation | Restart service after updating credential file/env; old credential fails closed until restart | `[V]` `runbook.md` §10; target atomic credential swap `[P]` |
+| Credential rotation | Default file supports atomic hot reload per ADR-0010; static `LoadCredential`/file requires operator replace + unit restart | `[V]` `systemd.py`, `credentials/store.py` `[O]` live |
 | Disk full / state write failure | Task fails with `E_RESOURCE_LIMIT`/`E_STORAGE`; registry writes may fail -> supervisor/worker errors; maintenance cleans expired artifacts | `[V]` `storage/manager.py`, `processing/artifacts.py` `[O]` SQLite disk full untested |
-| Missing CA bundle | `TlsError` on HTTPS; service stays `DEGRADED`/retries; doctor fails with remediation; never disables verification | `[V]` `security/tls.py`, `conductor/client.py` |
-| Unit overwritten | `service install` always writes `comex-worker.service`; a second instance overwrites the first | `[V]` `systemd.py` `[O]` W-10 |
-| Invalid instance name | Template unit specifier could be abused; target regex validation required before unit write | `[P]` `[O]` |
+| Missing CA bundle | `TlsError` on HTTPS; service stays `DEGRADED`/retries; doctor `ca_bundle` fails with remediation; never disables verification | `[V]` `security/tls.py`, `diagnostics.py` |
+| Unit overwritten | Per-instance units `comex-worker@<instance>.service`; duplicate instance id/state/port/credential preflight fails; uninstall leaves peers `[V]` `services/instances.py`, tests | `[V]`/`[O]` live multi-instance |
+| Invalid instance name | Schema regex rejects invalid `host.instance_id`; `service status` rejects invalid instance id before unit lookup | `[V]` `core/config.py`, `systemd.py` |
 
 ## 13. Logging, monitoring and audit requirements
 
-- `StandardOutput=journal`, `StandardError=journal`; JSON records from structlog go to journald with `SyslogIdentifier=comex-worker` (target `comex-worker-%i`); `journalctl -u comex-worker -o cat` reads them `[V]` `systemd.py`, `observability/logging.py`, `runbook.md` §5.
+- `StandardOutput=journal`, `StandardError=journal`; JSON records from structlog go to journald with `SyslogIdentifier=comex-worker-<instance>`; `journalctl -u comex-worker@<instance>.service -o cat` reads them; API keys/secret values are never logged `[V]` `systemd.py`, `observability/logging.py`, `runbook.md` §5.
 - Optional rotating file via `logging.file` (default max 10 MB x 5 backups; examples 20 MB x 10) with mode 0600; per-worker files `comex-worker-<worker>.log`; `comex-worker logs` reads file only and errors if no file configured, directing to journalctl `[V]` `logging.py`, `cli/app.py`.
 - journald retention/rate limiting is host policy; no unit-level rate-limit tuning; central shipping via journald forwarder/syslog or file collector is a deployment choice `[V]` `runbook.md` §9 `[O]` approved collector.
 - Metrics: loopback `/metrics` on instance control port; `comex-worker metrics` for the config; no host-wide aggregation `[V]` `supervisor/control.py`; target WM heartbeat `[P]`.
 - Audit: local `executions`/`idempotency`/outbox; JSON log events with IDs; no append-only local audit log; host journald may be rotated; central WM audit does not cover host-local install events `[V]`/`[P]`.
-- `doctor` should be run as the service user (`sudo -u comex-worker ... doctor --json`); evidence includes `service_account` check `[V]` `runbook.md` §5, `diagnostics.py`.
+- `doctor` should be run as the instance service user; evidence includes `service_account`, `instance_preflight`, `state_permissions`, `config_permissions`, `credential_permissions`, `ca_bundle` and proxy/DNS/TLS/clock checks `[V]` `runbook.md` §5, `diagnostics.py`.
 
 ## 14. Performance and resource constraints
 
@@ -207,18 +215,18 @@ StateDirectory creates `/var/lib/comex-worker/<instance>` owned by the service u
 
 ## 16. Testing and acceptance criteria
 
-**Existing evidence:** unit rendering contains hardening and no secrets; install/uninstall dry-run plans; unsupported platform tests; CLI tests for service commands; acceptance matrix says Linux unit rendering/dry-run/status tests exist but actual systemd installation is pending `[V]` `tests/unit/test_supervisor_service.py`, `docs/architecture/acceptance-matrix.md` row 8, `runbook.md` §5.
-**Gaps:** real `systemctl enable --now` installation on a target Linux host; dedicated user and ACL/permission check; `LoadCredential` delivery and `systemd:` secret resolution; service stop/drain timeout; crash restart; reboot; template instance units; `journalctl` evidence; `ProtectSystem=strict`/syscall filter compatibility; upgrade/rollback `[O]`.
+**Existing evidence:** per-instance unit rendering (`StateDirectory`, `LogsDirectory`, `SyslogIdentifier`, `LoadCredential`, hardening, no secrets), `systemd-analyze verify` accepted the rendered unit locally (systemd 262), live-path simulated install/uninstall coexistence with peer survival, unique instance/path/port/credential preflight, start/stop/restart/status plans, per-instance credential path, permission/CA diagnostics, existing supervisor graceful drain/restart-backoff/health/metrics tests `[V]` `tests/unit/test_linux_systemd_instances.py`, `tests/unit/test_supervisor_service.py`, `tests/integration/test_doctor.py`, acceptance matrix row 8.
+**Gaps (live-dependent, open):** real `systemctl enable --now` installation on an approved Linux host; account creation and `stat`/`namei` permission verification under the real service account; `LoadCredential` delivery and `systemd:` secret resolution; systemd stop/drain timing; crash restart/start-limit behavior; reboot recovery; per-instance journald capture; `ProtectSystem=strict`/syscall compatibility with pyodbc/ODBC 18, DNS and proxy; `systemd-analyze security` review; upgrade/rollback `[O]`.
 **Target acceptance criteria:** (1) install creates user/dirs/unit with expected modes and service starts under `comex-worker`; (2) `doctor --json` under the service user passes connectivity/auth; (3) stop drains and exits within `TimeoutStopSec`; (4) kill/restart recovers with backoff; (5) reboot brings the service up; (6) two instance units run with separate state/ports; (7) secrets are delivered by credentials/files with 0600 permissions and never in unit/env logs; (8) `ProtectSystem=strict` passes a real extraction and S3/ODBC path; (9) uninstall default retains state/config while `PURGE=1` removes only documented paths `[P]`.
 
 ## 17. Architecture decisions and alternatives
 
 - ADR-0005 chooses generated systemd units, dedicated user, hardening and journald `[V]` `docs/adr/0005-supervision-and-services.md`.
 - Rendered unit via CLI over hand-written static unit: config-aware paths/user/limits and dry-run review; static example is illustrative only `[V]` `systemd.py`, `comex-worker.service.example`.
-- Target template unit `comex-worker@.service` over generated per-instance units: less duplication and correct systemd instance semantics; generated unit remains for single default `[P]`.
-- `StateDirectory` over manual dir creation: systemd-owned state, correct ownership and `ProtectSystem=strict`; current `install.sh` manual dirs remain for compatibility `[P]` `[O]`.
-- `Restart=on-failure` with `RestartSec=5`; target adds `RestartPreventExitStatus=2`/start-limit awareness so config errors fail visibly instead of restart-looping `[P]` `[O]`.
-- systemd credentials over env: restricts secret exposure; requires source files and CLI/renderer support; env/file fallback remains for development `[P]` `[O]`.
+- Generated concrete per-instance units `comex-worker@<instance>.service` over a single template: each instance has its own account, state/config/port/credential and concurrency limits; install never overwrites a peer `[V]`.
+- `StateDirectory`/`LogsDirectory` for systemd-owned state/log dirs and `ProtectSystem=strict`; `install.sh`/live install also prepare restrictive dirs for dev/custom paths and `ReadWritePaths=` covers non-default roots `[V]` `[O]` live.
+- `Restart=on-failure` with `RestartSec=5`/`RestartSteps=5`/`RestartMaxDelaySec=60`, `StartLimitBurst=5/300s` and `RestartPreventExitStatus=2` so config errors fail visibly instead of restart-looping `[V]` `[O]` live.
+- systemd credentials over env: renderer supports `LoadCredential` for `systemd:<name>`; the writable service-owned W-03 file remains the rotation-friendly default; no API key in env/unit/args `[V]` `[O]` live resolution.
 - Alternatives rejected: supervisor without process manager (no restart/reboot), Docker for Linux hosts (different ops model), run as root (violates least privilege), systemd service with `DynamicUser` (harder persistent credentials/state and SQL/service identity) `[P]`.
 
 ## 18. Open questions and technical blockers
@@ -227,12 +235,12 @@ StateDirectory creates `/var/lib/comex-worker/<instance>` owned by the service u
 2. **Resolved by ADR-0010 (credential delivery):** default is the writable service-owned W-03 file `/var/lib/comex-worker/<instance>/credentials/credential.json` (`0700` dir/`0600` file owner `comex-worker`) supporting atomic hot-reload rotation without restart. systemd `LoadCredential` (`systemd:<name>`) is a static alternative only; its rotation requires operator file replacement + `systemctl restart`. [V]
 3. **Hardening compatibility:** confirm `ProtectSystem=strict`, syscall/address-family filters with pyodbc/ODBC 18, DNS, proxy and Python; determine required `ReadWritePaths` for custom artifact roots `[O]`.
 4. **Resolved by ADR-0010 (layout):** per-instance state is `/var/lib/comex-worker/<instance>`; legacy single-instance installs map to instance `default` and migrate/back up before switching. [V]
-5. **Restart policy:** exact exit codes to prevent restart (`2`, auth/TLS vs transient network) and start-limit values; verify no restart loop on credential failure `[O]`.
-6. **Service user mismatch:** `install.sh` creates `comex-worker` but unit `User=` comes from `host.service_account`; install should validate or create the configured user `[V]`/`[O]`.
+5. **Restart policy:** `RestartPreventExitStatus=2` and start limits are rendered; live verification of auth/TLS failure handling and no restart loop on credential failure remains `[O]`.
+6. **Service user mismatch:** `install.sh`/live `service install` create the configured per-instance account/group and reject root; verify account creation and permissions on the target host `[V]`/`[O]`.
 7. **Log file vs journald:** target default journald-only vs file handler; `comex-worker logs` only reads files; central collector choice `[O]`.
-8. **Resolved by ADR-0010 (instance install):** extend `install.sh`/`service install` to `comex-worker@<instance>.service` with `/etc/comex-worker/<instance>.yaml` and per-instance paths/credential; avoid overwriting existing units. [V] W-10 implementation task.
+8. **Resolved by ADR-0010 (instance install):** `install.sh`/`service install` now use `comex-worker@<instance>.service`, `/etc/comex-worker/<instance>.yaml`, per-instance env/state/credential/log paths, sibling preflight and start/stop/restart/status/uninstall that leave peers healthy `[V]`; live multi-instance systemd validation remains `[O]`.
 9. **Upgrade/rollback:** versioned venv swap or in-place pip upgrade with backup and state schema compatibility `[O]`.
-10. **Permissions tightening:** document exact `chmod/chown` baseline and verify with `stat`/`namei`; ensure token/outbox/artifacts protected `[O]`.
+10. **Permissions tightening:** baseline documented (config 0640, env/credential file 0600, state/credential dir 0700, unit 0644) and `doctor` verifies state/config/credential permissions; live `stat`/`namei` and token/outbox/artifact checks under the service account remain `[O]`.
 
 ## 19. Dependencies on other architecture documents
 

@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import grp
 import os
+import pwd
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -9,10 +12,19 @@ from typing import Any
 
 from comex_worker.core.config import AppConfig
 from comex_worker.core.errors import WorkerRuntimeError
+from comex_worker.security.credentials import default_credential_path
+from comex_worker.services.instances import (
+    INSTANCE_ID_PATTERN,
+    default_env_file,
+    default_service_account,
+    default_state_dir,
+    instance_unit_name,
+    preflight_instance,
+)
 
-UNIT_NAME = "comex-worker.service"
-DEFAULT_ENV_FILE = Path("/etc/comex-worker/comex-worker.env")
+DEFAULT_CONFIG_DIR = Path("/etc/comex-worker")
 DEFAULT_UNIT_DIR = Path("/etc/systemd/system")
+DEFAULT_ENV_FILE = default_env_file("default")
 
 
 def _systemd_quote(value: str) -> str:
@@ -21,6 +33,10 @@ def _systemd_quote(value: str) -> str:
     if all(ch.isalnum() or ch in "/._:-" for ch in value):
         return value
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _unit_value(value: Path | str) -> str:
+    return _systemd_quote(str(value).replace("%", "%%"))
 
 
 def default_executable() -> list[str]:
@@ -33,70 +49,149 @@ def default_executable() -> list[str]:
     return [sys.executable, "-m", "comex_worker"]
 
 
+def _credential_details(
+    config: AppConfig,
+    instance_id: str,
+    credential_source: Path | None,
+) -> tuple[Path | None, str | None, Path | None]:
+    ref = config.conductor.credential_ref
+    scheme, target = ref.split(":", 1)
+    if scheme == "credential":
+        return default_credential_path(instance_id=instance_id), None, None
+    if scheme == "file":
+        return Path(target), None, None
+    if scheme == "dpapi":
+        return Path(target), None, None
+    if scheme == "systemd":
+        if "/" in target or target in {".", ".."}:
+            raise WorkerRuntimeError("systemd credential name is invalid")
+        source = credential_source or (DEFAULT_CONFIG_DIR / "credentials" / instance_id / target)
+        if not source.is_absolute():
+            raise WorkerRuntimeError("systemd LoadCredential source must be an absolute path")
+        return None, target, source
+    raise WorkerRuntimeError("Unsupported conductor.credential_ref scheme")
+
+
+def _hardening_lines(config: AppConfig, state_dir: Path, instance_id: str) -> list[str]:
+    canonical_state = default_state_dir(instance_id)
+    log_default_root = Path("/var/log/comex-worker") / instance_id
+    writable: list[Path] = []
+    if state_dir != canonical_state:
+        writable.append(state_dir)
+    if config.logging.file is not None:
+        parent = config.logging.file.parent.resolve()
+        if parent != log_default_root:
+            writable.append(parent)
+    for destination in config.storage.destinations:
+        if destination.type != "local" or destination.root is None:
+            continue
+        root = destination.root.resolve()
+        if root == state_dir or state_dir in root.parents:
+            continue
+        if canonical_state == root or canonical_state in root.parents:
+            continue
+        if root not in writable:
+            writable.append(root)
+    lines = [
+        "UMask=0077",
+        "NoNewPrivileges=true",
+        "PrivateTmp=true",
+        "PrivateDevices=true",
+        "ProtectSystem=strict",
+        "ProtectHome=true",
+        "ProtectKernelTunables=true",
+        "ProtectKernelModules=true",
+        "ProtectKernelLogs=true",
+        "ProtectControlGroups=true",
+        "ProtectClock=true",
+        "ProtectHostname=true",
+        "RestrictSUIDSGID=true",
+        "RestrictNamespaces=true",
+        "RestrictRealtime=true",
+        "LockPersonality=true",
+        "CapabilityBoundingSet=",
+        "AmbientCapabilities=",
+        "SystemCallArchitectures=native",
+    ]
+    for path in writable:
+        lines.append(f"ReadWritePaths={_unit_value(path)}")
+    return lines
+
+
 def render_unit(
     config: AppConfig,
     config_path: Path,
     *,
-    env_file: Path = DEFAULT_ENV_FILE,
+    env_file: Path | None = None,
     executable: list[str] | None = None,
+    credential_source: Path | None = None,
 ) -> str:
+    instance_id = config.host.instance_id
+    env_path = env_file or default_env_file(instance_id)
     exec_parts = list(executable or default_executable())
     exec_line = " ".join(
-        [_systemd_quote(exec_parts[0]), *[_systemd_quote(part) for part in exec_parts[1:]]]
+        [_unit_value(exec_parts[0]), *[_unit_value(part) for part in exec_parts[1:]]]
     )
     command = " ".join(
         [
             exec_line,
             "--config",
-            _systemd_quote(str(config_path.resolve())),
+            _unit_value(config_path.resolve()),
             "supervisor",
             "run",
         ]
     )
-    user = config.host.service_account or "comex-worker"
+    account = config.host.service_account or default_service_account(instance_id)
+    group = config.host.service_group or account
+    state_dir = config.host.state_dir.resolve()
+    _credential_path, load_credential_name, credential_load_source = _credential_details(
+        config, instance_id, credential_source
+    )
     lines = [
         "# Generated by comex-worker service install. Review before production use.",
         "[Unit]",
-        "Description=ComEx Worker Supervisor",
+        f"Description=ComEx Worker Supervisor ({instance_id})",
         "Documentation=https://github.com/ComEx-dev/ComEx-Worker/tree/main/docs",
         "After=network-online.target",
         "Wants=network-online.target",
+        "StartLimitIntervalSec=300",
+        "StartLimitBurst=5",
         "",
         "[Service]",
         "Type=simple",
-        f"User={user}",
+        f"User={account}",
+        f"Group={group}",
+        f"EnvironmentFile=-{_unit_value(env_path)}",
+        f"WorkingDirectory={_unit_value(state_dir)}",
+        f"StateDirectory=comex-worker/{instance_id}",
+        "StateDirectoryMode=0700",
+        f"LogsDirectory=comex-worker/{instance_id}",
+        "LogsDirectoryMode=0750",
+        f"ExecStart={command}",
+        "Restart=on-failure",
+        "RestartSec=5",
+        "RestartSteps=5",
+        "RestartMaxDelaySec=60",
+        "RestartPreventExitStatus=2",
+        f"TimeoutStopSec={int(config.supervisor.shutdown_timeout_seconds) + 15}",
+        "KillSignal=SIGTERM",
+        "KillMode=mixed",
+        "StandardOutput=journal",
+        "StandardError=journal",
+        f"SyslogIdentifier=comex-worker-{instance_id}",
+        "LimitNOFILE=65536",
     ]
-    if config.host.service_group:
-        lines.append(f"Group={config.host.service_group}")
-    lines.extend(
-        [
-            f"EnvironmentFile=-{env_file}",
-            f"WorkingDirectory={config.host.state_dir}",
-            f"ExecStart={command}",
-            "Restart=on-failure",
-            "RestartSec=5",
-            f"TimeoutStopSec={int(config.supervisor.shutdown_timeout_seconds) + 15}",
-            "KillSignal=SIGTERM",
-            "StandardOutput=journal",
-            "StandardError=journal",
-            "SyslogIdentifier=comex-worker",
-            "LimitNOFILE=65536",
-            "NoNewPrivileges=true",
-            "PrivateTmp=true",
-            "ProtectSystem=full",
-            "ProtectKernelTunables=true",
-            "ProtectControlGroups=true",
-            "RestrictSUIDSGID=true",
-            "LockPersonality=true",
-        ]
-    )
+    lines.extend(_hardening_lines(config, state_dir, instance_id))
+    if load_credential_name is not None:
+        assert credential_load_source is not None
+        lines.append(f"LoadCredential={load_credential_name}:{_unit_value(credential_load_source)}")
     if config.supervisor.memory_max_mb:
         lines.append(f"MemoryMax={config.supervisor.memory_max_mb}M")
     lines.extend(["", "[Install]", "WantedBy=multi-user.target", ""])
     return "\n".join(lines)
 
 
-def _run(args: list[str]) -> None:
+def _run(args: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
     try:
         completed = subprocess.run(
             args,
@@ -107,10 +202,128 @@ def _run(args: list[str]) -> None:
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise WorkerRuntimeError("Service command could not be executed") from exc
-    if completed.returncode != 0:
+    if check and completed.returncode != 0:
         raise WorkerRuntimeError(
             f"Service command failed with exit code {completed.returncode}; verify systemd and privileges"
         )
+    return completed
+
+
+def _require_linux(action: str, *, root: bool = True) -> None:
+    if sys.platform != "linux":
+        raise WorkerRuntimeError(f"systemd {action} is only supported on Linux")
+    if root and os.geteuid() != 0:
+        raise WorkerRuntimeError(
+            f"service {action} requires root privileges (use --dry-run to inspect)"
+        )
+    if shutil.which("systemctl") is None:
+        raise WorkerRuntimeError("systemctl is not available on this host")
+
+
+def _ensure_service_identity(account: str, group: str, home_dir: Path) -> tuple[int, int]:
+    if account == "root" or group == "root":
+        raise WorkerRuntimeError("service account/group must not be root")
+    try:
+        gid = grp.getgrnam(group).gr_gid
+    except KeyError:
+        _run(["groupadd", "--system", group])
+        try:
+            gid = grp.getgrnam(group).gr_gid
+        except KeyError as exc:
+            raise WorkerRuntimeError("Service group could not be created") from exc
+    try:
+        uid = pwd.getpwnam(account).pw_uid
+    except KeyError:
+        _run(
+            [
+                "useradd",
+                "--system",
+                "--gid",
+                group,
+                "--home-dir",
+                str(home_dir),
+                "--shell",
+                "/usr/sbin/nologin",
+                account,
+            ]
+        )
+        try:
+            uid = pwd.getpwnam(account).pw_uid
+        except KeyError as exc:
+            raise WorkerRuntimeError("Service account could not be created") from exc
+    if uid == 0:
+        raise WorkerRuntimeError("service account must not be root")
+    return uid, gid
+
+
+def _prepare_directory(path: Path, mode: int, uid: int, gid: int) -> None:
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        os.chown(path, uid, gid)
+        os.chmod(path, mode)
+    except OSError as exc:
+        raise WorkerRuntimeError(
+            "Cannot prepare service directories with restrictive ownership"
+        ) from exc
+
+
+def _write_private_file(path: Path, content: str, mode: int, gid: int) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+        os.chown(path, 0, gid)
+        os.chmod(path, mode)
+    except OSError as exc:
+        raise WorkerRuntimeError("Cannot write restricted service configuration") from exc
+
+
+def _env_template(
+    config: AppConfig,
+    instance_id: str,
+    state_dir: Path,
+    account: str,
+    group: str,
+) -> str:
+    queries_dir = config.host.queries_dir or Path("/etc/comex-worker/queries")
+    artifacts_dir = state_dir / "artifacts"
+    for destination in config.storage.destinations:
+        if destination.type == "local" and destination.root is not None:
+            artifacts_dir = destination.root
+            break
+    log_file = (
+        config.logging.file or Path("/var/log/comex-worker") / instance_id / "comex-worker.log"
+    )
+    return "\n".join(
+        [
+            f"# Non-secret environment for comex-worker@{instance_id}.service.",
+            "# The worker API key is stored in the credential store, never here or in the unit.",
+            f"COMEX_INSTANCE={instance_id}",
+            f"COMEX_WORKER_STATE_DIR={state_dir}",
+            f"COMEX_WORKER_QUERIES_DIR={queries_dir}",
+            f"COMEX_WORKER_ARTIFACTS_DIR={artifacts_dir}",
+            f"COMEX_WORKER_LOG_FILE={log_file}",
+            f"COMEX_WORKER_SERVICE_ACCOUNT={account}",
+            f"COMEX_WORKER_SERVICE_GROUP={group}",
+            "HTTP_PROXY=",
+            "HTTPS_PROXY=",
+            "NO_PROXY=127.0.0.1,localhost",
+            "# SSL_CERT_FILE=/etc/comex-worker/trust/approved-ca-bundle.pem",
+            "COMEX_SQL_PASSWORD=",
+            "",
+        ]
+    )
+
+
+def _validate_existing_file(path: Path, *, expected_uid: int, label: str) -> None:
+    if not path.exists():
+        return
+    if path.is_symlink():
+        raise WorkerRuntimeError(f"{label} must not be a symlink")
+    info = path.stat()
+    if info.st_uid != expected_uid:
+        raise WorkerRuntimeError(f"{label} must be owned by the service account")
+    if stat.S_IMODE(info.st_mode) != 0o600:
+        raise WorkerRuntimeError(f"{label} mode must be 0600")
 
 
 def install_service(
@@ -119,37 +332,84 @@ def install_service(
     *,
     dry_run: bool = False,
     start: bool = True,
-    env_file: Path = DEFAULT_ENV_FILE,
-    unit_dir: Path = DEFAULT_UNIT_DIR,
+    env_file: Path | None = None,
+    unit_dir: Path | None = None,
+    credential_source: Path | None = None,
 ) -> dict[str, Any]:
-    unit_content = render_unit(config, config_path, env_file=env_file)
-    unit_path = unit_dir / UNIT_NAME
+    instance_id = config.host.instance_id
+    unit_name = instance_unit_name(instance_id)
+    config_resolved = config_path.resolve()
+    env_path = (env_file or default_env_file(instance_id)).resolve()
+    target_unit_dir = unit_dir or DEFAULT_UNIT_DIR
+    unit_path = target_unit_dir / unit_name
+    state_dir = config.host.state_dir.resolve()
+    account = config.host.service_account or default_service_account(instance_id)
+    group = config.host.service_group or account
+    cred_path, load_credential_name, load_source = _credential_details(
+        config, instance_id, credential_source
+    )
+    conflicts = preflight_instance(config, config_resolved)
+    if conflicts:
+        raise WorkerRuntimeError("Instance preflight failed: " + "; ".join(conflicts))
+    unit_content = render_unit(
+        config,
+        config_resolved,
+        env_file=env_path,
+        credential_source=credential_source,
+    )
     commands = [["systemctl", "daemon-reload"]]
     if start:
-        commands.append(["systemctl", "enable", "--now", UNIT_NAME])
+        commands.append(["systemctl", "enable", "--now", unit_name])
     else:
-        commands.append(["systemctl", "enable", UNIT_NAME])
+        commands.append(["systemctl", "enable", unit_name])
     result: dict[str, Any] = {
         "platform": "linux",
         "dry_run": dry_run,
+        "instance_id": instance_id,
+        "unit_name": unit_name,
         "unit_path": str(unit_path),
-        "env_file": str(env_file),
+        "config_path": str(config_resolved),
+        "env_file": str(env_path),
+        "state_dir": str(state_dir),
+        "credential_path": str(cred_path) if cred_path is not None else None,
+        "credential_source": str(load_source) if load_source is not None else None,
+        "load_credential": load_credential_name,
+        "service_account": account,
+        "service_group": group,
+        "control_port": config.supervisor.control_port,
         "unit_content": unit_content,
         "commands": [" ".join(command) for command in commands],
-        "service_user": config.host.service_account or "comex-worker",
+        "start_after_install": start,
     }
     if dry_run:
         return result
-    if sys.platform != "linux":
-        raise WorkerRuntimeError("systemd installation is only supported on Linux")
-    if os.geteuid() != 0:
-        raise WorkerRuntimeError(
-            "service install requires root privileges (use --dry-run to inspect)"
+    _require_linux("install")
+    expected_uid, gid = _ensure_service_identity(account, group, state_dir)
+    if load_credential_name is not None and (load_source is None or not load_source.is_file()):
+        raise WorkerRuntimeError("LoadCredential source file is missing")
+    _prepare_directory(state_dir, 0o700, expected_uid, gid)
+    if config.conductor.credential_ref == "credential:default":
+        credentials_dir = state_dir / "credentials"
+        _prepare_directory(credentials_dir, 0o700, expected_uid, gid)
+        result["credential_path"] = str(credentials_dir / "credential.json")
+    elif cred_path is not None:
+        _validate_existing_file(cred_path, expected_uid=expected_uid, label="Credential file")
+    if config.logging.file is not None:
+        log_parent = config.logging.file.parent.resolve()
+        if log_parent != Path("/var/log/comex-worker") / instance_id:
+            _prepare_directory(log_parent, 0o700, expected_uid, gid)
+    _write_private_file(config_resolved, config_resolved.read_text(encoding="utf-8"), 0o640, gid)
+    if not env_path.exists():
+        _write_private_file(
+            env_path,
+            _env_template(config, instance_id, state_dir, account, group),
+            0o600,
+            gid,
         )
-    if shutil.which("systemctl") is None:
-        raise WorkerRuntimeError("systemctl is not available on this host")
+    else:
+        _write_private_file(env_path, env_path.read_text(encoding="utf-8"), 0o600, gid)
     try:
-        unit_dir.mkdir(parents=True, exist_ok=True)
+        target_unit_dir.mkdir(parents=True, exist_ok=True)
         unit_path.write_text(unit_content, encoding="utf-8")
         os.chmod(unit_path, 0o644)
     except OSError as exc:
@@ -164,30 +424,27 @@ def uninstall_service(
     config: AppConfig,
     *,
     dry_run: bool = False,
-    unit_dir: Path = DEFAULT_UNIT_DIR,
+    unit_dir: Path | None = None,
 ) -> dict[str, Any]:
-    del config
-    unit_path = unit_dir / UNIT_NAME
+    instance_id = config.host.instance_id
+    unit_name = instance_unit_name(instance_id)
+    target_unit_dir = unit_dir or DEFAULT_UNIT_DIR
+    unit_path = target_unit_dir / unit_name
     commands = [
-        ["systemctl", "disable", "--now", UNIT_NAME],
+        ["systemctl", "disable", "--now", unit_name],
         ["systemctl", "daemon-reload"],
     ]
     result: dict[str, Any] = {
         "platform": "linux",
         "dry_run": dry_run,
+        "instance_id": instance_id,
+        "unit_name": unit_name,
         "unit_path": str(unit_path),
         "commands": [" ".join(command) for command in commands],
     }
     if dry_run:
         return result
-    if sys.platform != "linux":
-        raise WorkerRuntimeError("systemd management is only supported on Linux")
-    if os.geteuid() != 0:
-        raise WorkerRuntimeError(
-            "service uninstall requires root privileges (use --dry-run to inspect)"
-        )
-    if shutil.which("systemctl") is None:
-        raise WorkerRuntimeError("systemctl is not available on this host")
+    _require_linux("uninstall")
     _run(commands[0])
     try:
         unit_path.unlink(missing_ok=True)
@@ -198,7 +455,58 @@ def uninstall_service(
     return result
 
 
-def service_status() -> dict[str, Any]:
+def _control_service(
+    config: AppConfig,
+    action: str,
+    *,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    unit_name = instance_unit_name(config.host.instance_id)
+    command = ["systemctl", action, unit_name]
+    result: dict[str, Any] = {
+        "platform": "linux",
+        "dry_run": dry_run,
+        "instance_id": config.host.instance_id,
+        "unit_name": unit_name,
+        "action": action,
+        "commands": [" ".join(command)],
+    }
+    if dry_run:
+        return result
+    _require_linux(action)
+    _run(command)
+    result["started"] = action in {"start", "restart"}
+    result["stopped"] = action in {"stop", "restart"}
+    return result
+
+
+def start_service(config: AppConfig, *, dry_run: bool = False) -> dict[str, Any]:
+    return _control_service(config, "start", dry_run=dry_run)
+
+
+def stop_service(config: AppConfig, *, dry_run: bool = False) -> dict[str, Any]:
+    return _control_service(config, "stop", dry_run=dry_run)
+
+
+def restart_service(config: AppConfig, *, dry_run: bool = False) -> dict[str, Any]:
+    return _control_service(config, "restart", dry_run=dry_run)
+
+
+def service_status(
+    config: AppConfig | None = None,
+    *,
+    instance_id: str | None = None,
+) -> dict[str, Any]:
+    resolved_instance = (
+        config.host.instance_id if config is not None else (instance_id or "default")
+    )
+    if not INSTANCE_ID_PATTERN.fullmatch(resolved_instance):
+        return {
+            "platform": "linux",
+            "supported": False,
+            "error": "invalid instance_id",
+        }
+    unit_name = instance_unit_name(resolved_instance)
     if sys.platform != "linux":
         return {"platform": "linux", "supported": False, "error": "not Linux"}
     systemctl = shutil.which("systemctl")
@@ -206,7 +514,8 @@ def service_status() -> dict[str, Any]:
         return {
             "platform": "linux",
             "supported": False,
-            "unit": UNIT_NAME,
+            "instance_id": resolved_instance,
+            "unit": unit_name,
             "installed": False,
             "active": "unknown",
             "detail": "systemctl is not available (container or non-systemd init)",
@@ -216,7 +525,7 @@ def service_status() -> dict[str, Any]:
             [
                 systemctl,
                 "show",
-                UNIT_NAME,
+                unit_name,
                 "--no-pager",
                 "-p",
                 "LoadState",
@@ -236,7 +545,8 @@ def service_status() -> dict[str, Any]:
         return {
             "platform": "linux",
             "supported": False,
-            "unit": UNIT_NAME,
+            "instance_id": resolved_instance,
+            "unit": unit_name,
             "installed": False,
             "active": "unknown",
             "detail": "systemctl status could not be read",
@@ -252,7 +562,8 @@ def service_status() -> dict[str, Any]:
     return {
         "platform": "linux",
         "supported": True,
-        "unit": UNIT_NAME,
+        "instance_id": resolved_instance,
+        "unit": unit_name,
         "installed": installed,
         "load_state": load_state,
         "active": fields.get("ActiveState", "unknown"),

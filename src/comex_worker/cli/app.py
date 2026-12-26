@@ -62,7 +62,10 @@ from comex_worker.security.secrets import SecretResolver
 from comex_worker.security.sql_policy import validate_sql_policy
 from comex_worker.services.manager import (
     install_service,
+    restart_service,
     service_status,
+    start_service,
+    stop_service,
     uninstall_service,
 )
 from comex_worker.supervisor.control import control_request, supervisor_health
@@ -981,6 +984,9 @@ def service_install(
     no_start: bool = typer.Option(False, "--no-start", help="Install but do not start."),
     env_file: Path | None = typer.Option(None, "--env-file", help="Linux EnvironmentFile path."),
     unit_dir: Path | None = typer.Option(None, "--unit-dir", help="systemd unit directory."),
+    credential_source: Path | None = typer.Option(
+        None, "--credential-source", help="Linux LoadCredential source file path."
+    ),
 ) -> None:
     """Install the supervisor as a Windows service or Linux systemd unit."""
     with error_boundary(ctx):
@@ -993,6 +999,7 @@ def service_install(
             start=not no_start,
             env_file=env_file,
             unit_dir=unit_dir,
+            credential_source=credential_source,
         )
 
         def render(data: dict[str, Any]) -> None:
@@ -1025,11 +1032,54 @@ def service_uninstall(
         )
 
 
+@service_app.command("start")
+def service_start(
+    ctx: typer.Context,
+    dry_run: bool = typer.Option(False, "--dry-run", help="Print the service command only."),
+) -> None:
+    """Start this instance's systemd unit."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        result = start_service(config, dry_run=dry_run)
+        emit(ctx, result, lambda data: Console().print(json.dumps(data, indent=2, default=str)))
+
+
+@service_app.command("stop")
+def service_stop(
+    ctx: typer.Context,
+    dry_run: bool = typer.Option(False, "--dry-run", help="Print the service command only."),
+) -> None:
+    """Stop this instance's systemd unit and drain workers."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        result = stop_service(config, dry_run=dry_run)
+        emit(ctx, result, lambda data: Console().print(json.dumps(data, indent=2, default=str)))
+
+
+@service_app.command("restart")
+def service_restart(
+    ctx: typer.Context,
+    dry_run: bool = typer.Option(False, "--dry-run", help="Print the service command only."),
+) -> None:
+    """Restart this instance's systemd unit."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        result = restart_service(config, dry_run=dry_run)
+        emit(ctx, result, lambda data: Console().print(json.dumps(data, indent=2, default=str)))
+
+
 @service_app.command("status")
-def service_status_cmd(ctx: typer.Context) -> None:
+def service_status_cmd(
+    ctx: typer.Context,
+    instance: str | None = typer.Option(
+        None, "--instance", help="Instance id when no config is loaded."
+    ),
+) -> None:
     """Show OS service installation and runtime state."""
     with error_boundary(ctx):
-        result = service_status()
+        config_path = state_from(ctx).config_path
+        config = load_app_config(ctx) if config_path.exists() else None
+        result = service_status(config, instance_id=instance)
         emit(
             ctx,
             result,

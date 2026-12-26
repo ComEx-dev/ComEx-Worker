@@ -1,7 +1,7 @@
 # W-10 — Multi-Instance Management
 
 **Component:** W-10 Multi-Instance Management (ComEx-Worker host packaging and operations).
-**Status:** Single-instance service/CLI and supervisor-managed multi-worker support exist; multiple independent instances per host are partly configured by hand and are a proposed target. Evidence markers: `[V]` verified source, `[A]` assumption, `[P]` proposed, `[O]` open/needs validation.
+**Status:** Single-instance service/CLI, supervisor-managed multi-worker support, Linux per-instance systemd units/accounts/paths/preflight, and Docker per-instance Compose support exist; Windows multi-instance service mechanics and live host validation remain pending. Evidence markers: `[V]` verified source, `[A]` assumption, `[P]` proposed, `[O]` open/needs validation.
 
 ## 1. Component identifier and name
 
