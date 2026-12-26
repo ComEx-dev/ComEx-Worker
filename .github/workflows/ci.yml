@@ -48,6 +48,31 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  contract-pin:
+    name: Contract pin verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.12.10"
+          enable-cache: true
+      - name: Install Python and dependencies
+        run: |
+          uv python install 3.12
+          uv sync --frozen --extra dev
+      - name: Check out pinned ComEx-Conductor contract
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ComEx-dev/ComEx-Conductor
+          ref: contracts-v1.0.0
+          path: .contracts/ComEx-Conductor
+          token: ${{ secrets.COMEX_CONDUCTOR_READ_TOKEN }}
+          persist-credentials: false
+      - name: Verify contract pin, commit, checksums and OpenAPI
+        run: uv run python scripts/check_contract_pin.py --contract-dir .contracts/ComEx-Conductor/docs/contracts --require-contract
+
   tests-windows:
     name: Tests (Windows)
     runs-on: windows-latest

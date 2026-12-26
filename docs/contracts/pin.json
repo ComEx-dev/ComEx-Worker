@@ -1,0 +1,22 @@
+{
+  "contract": "ComEx-Conductor",
+  "version": "1.0.0",
+  "repository": "https://github.com/ComEx-dev/ComEx-Conductor",
+  "tag": "contracts-v1.0.0",
+  "commit": "e49734d0bd31d5882ee181d8cb2b9190b0c124e9",
+  "release_asset": "contracts-v1.0.0.tar.gz",
+  "release_asset_sha256": "aa43591f906e47280b63b03ac9853229af9f5cd10b82e8f59dce97a66b8ffb83",
+  "contract_checksums": [
+    "639eaecfb383d673567de381af304679bbcf84721a0672c7352c4f223ca1f4e4  README.md",
+    "c2061735389baebd333a43769bf217df7d08666e256e0d5a541a7c467b7707bb  authentication-contract.md",
+    "e8eeb51d4380d14db72ad095deb6a46f7c6b4ad414227d0d5b9c403355baa1c4  database-contract.md",
+    "0735821634cb0a82814aa83b4965791d34bffe49ab6bbba4646085ead43ad89d  endpoint-catalog.md",
+    "de00480975006be989c8e258bcdcab578bf049fe8eda7449f5f459600ca5e699  enrollment-contract.md",
+    "15ba9da693f573cb83e939859799359ccb300341b756fe4c7f5b8576ba3fa862  error-contract.md",
+    "ad5a877ed4dc57d18e5271a16097111cfd573b4593949b6bb9c6e9e497ae0307  heartbeat-contract.md",
+    "0a34567a6076f701cb82b8ce90096cabe031dc86a808496177e8a211e9e8f9b1  openapi.yaml",
+    "ae0da059aa5ba69cf50acfa1732117dd090cff3069e79695516044f48b56ef9f  worker-runtime-contract.md"
+  ],
+  "min_worker_version": "0.2.0",
+  "pinned_at": "2026-12-26"
+}
