@@ -138,7 +138,7 @@ Never run destructive tests against production systems.
 - **Secrets**: only `env:`, `file:`, `systemd:`, `dpapi:` references in config.
   Resolve at runtime; never log values. `file:` paths must be absolute. Prefer
   DPAPI or file ACLs for Windows service secrets; systemd credentials/file for
-  Linux; environment/secrets for Docker.
+  Linux; mounted file/credential volume for Docker (never API-key/SQL env).
 - **Task input**: validate with Pydantic before use; reject extra fields.
   `requester`, `correlation_id` and templates are untrusted labels/identifiers.
   Do not use them for authorization.
@@ -225,9 +225,12 @@ worker only uses validated gateway routes (`poll/batch`, `update-v2`, `/tasks`).
   venv, directories, config/queries, env file and systemd unit.
   `uninstall.sh` keeps data unless `PURGE=1`. Prefer
   `comex-worker service install --dry-run` to review unit content.
-- **Docker**: build `Dockerfile`; mount config, query templates, CA and state/log
-  volumes; set secret env vars; use single-worker Compose for isolation or
-  multi-worker Compose for supervisor-managed density.
+- **Docker**: build `Dockerfile` (digest-pinned bases); one Compose project per
+  enrolled identity with `COMEX_INSTANCE`, read-only config/queries/combined CA
+  bundle over `/etc/ssl/certs/ca-certificates.crt`, state/log/credential
+  volumes and file-delivered SQL secret; read-only rootfs, UID 10001, no
+  published ports; no API-key/SQL env. Use single-worker Compose for isolation
+  or multi-worker Compose for one identity with several local workers.
 - Service install/uninstall changes require explicit engineering approval and
   target-host verification; never disable TLS/proxy controls to make a
   deployment pass.

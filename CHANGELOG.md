@@ -7,6 +7,24 @@ a Changelog and the project uses semantic versioning.
 
 ### Added
 
+- Linux per-instance systemd packaging per ADR-0010: `comex-worker@<instance>.service`
+  units with dedicated per-instance service accounts/groups, per-instance
+  config/env/state/credential/log paths, `StateDirectory`/`LogsDirectory`,
+  journald identifier `comex-worker-<instance>`, strict hardening, drain-aware
+  stop and bounded restart, sibling instance preflight for duplicate instance
+  id/state/control port/credential path, `service install|uninstall|start|stop|
+  restart|status` commands, static `LoadCredential` support, restrictive
+  permission and CA bundle doctor checks, and updated Linux install/uninstall
+  scripts and operations runbook. Live systemd/reboot/journald validation
+  remains open.
+- Docker runtime packaging per ADR-0010: digest-pinned base images, read-only
+  rootfs with tmpfs/state/log/credential volumes, combined corporate CA mount
+  with `SSL_CERT_FILE`/`AWS_CA_BUNDLE`/`conductor.ca_bundle`, per-instance
+  Compose projects with distinct container/volume names, file-delivered SQL
+  secret, credential volume/hot-reload default with mounted-secret alternative,
+  log rotation and digest-pinned image requirement; removed Basic/SQL password
+  env and published ports from target examples. Added Docker packaging contract
+  tests and CI non-root/read-only/credential/healthcheck/Compose smoke checks.
 - Worker enrollment client (`comex-worker register [--headless|--no-browser]
   [--timeout]`): request/status/exchange against contract 1.0.0, response URL
   and metadata validation, poll interval/backoff/expiry/lockout handling,

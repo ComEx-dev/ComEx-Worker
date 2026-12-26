@@ -78,8 +78,73 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - name: Build image
         run: docker build -t comex-worker:ci .
-      - name: Smoke test packaged CLI and ODBC driver
+      - name: Smoke test non-root read-only image runtime
         run: |
-          docker run --rm --entrypoint comex-worker comex-worker:ci version
-          docker run --rm --entrypoint comex-worker comex-worker:ci --help >/dev/null
-          docker run --rm --entrypoint odbcinst comex-worker:ci -q -d
+          read_only=(--read-only --tmpfs /tmp:size=64m,mode=1777,noexec,nosuid,nodev)
+          test "$(docker run --rm "${read_only[@]}" --entrypoint id comex-worker:ci -u)" = "10001"
+          docker run --rm "${read_only[@]}" --entrypoint comex-worker comex-worker:ci version
+          docker run --rm "${read_only[@]}" --entrypoint comex-worker comex-worker:ci --help >/dev/null
+          docker run --rm --entrypoint odbcinst comex-worker:ci -q -d | grep -F "[ODBC Driver 18 for SQL Server]"
+          docker run --rm "${read_only[@]}" --entrypoint python comex-worker:ci -c "import tempfile, os, pyarrow as pa, pyarrow.parquet as pq, pyodbc, httpx; p=os.path.join(tempfile.mkdtemp(), 'x.parquet'); pq.write_table(pa.table({'a': [1]}), p); assert os.path.getsize(p) > 0"
+          docker run --rm --entrypoint sh comex-worker:ci -c '! command -v curl && ! command -v gpg'
+      - name: Smoke test credential volume and read-only healthcheck
+        run: |
+          tmp="$(mktemp -d)"
+          chmod 755 "$tmp"
+          cp config/examples/production.yaml "$tmp/config.yaml"
+          chmod 644 "$tmp/config.yaml"
+          cp -r config/queries "$tmp/queries"
+          chmod -R a+rX "$tmp/queries"
+          echo placeholder > "$tmp/sql-password"
+          docker volume create comex-ci-state >/dev/null
+          docker volume create comex-ci-cred >/dev/null
+          docker volume create comex-ci-logs >/dev/null
+          docker run --rm --read-only --tmpfs /tmp:size=64m,mode=1777 \
+            --volume comex-ci-cred:/var/lib/comex-worker/credentials \
+            --entrypoint python comex-worker:ci -c '
+          from comex_worker.core.constants import CANONICAL_HEARTBEAT_URL, CANONICAL_REGISTRATION_URL, CANONICAL_SERVER_URL, CONTRACT_VERSION
+          from comex_worker.credentials.store import CredentialRecord, CredentialStore, fingerprint_for
+          from comex_worker.security.credentials import default_credential_path
+          path = default_credential_path()
+          assert str(path) == "/var/lib/comex-worker/credentials/credential.json", path
+          key = "cw_" + "A" * 43
+          record = CredentialRecord.model_validate({
+              "schema_version": 1,
+              "worker_id": "11111111-1111-4111-8111-111111111111",
+              "server_url": CANONICAL_SERVER_URL,
+              "heartbeat_url": CANONICAL_HEARTBEAT_URL,
+              "registration_url": CANONICAL_REGISTRATION_URL,
+              "consumer_name": "worker-11111111-1111-4111-8111-111111111111-v1",
+              "credential_version": 1,
+              "api_key": key,
+              "fingerprint": fingerprint_for(key),
+              "contract_version": CONTRACT_VERSION,
+              "installed_at": "2026-12-26T00:00:00Z",
+          })
+          store = CredentialStore(path)
+          store.write(record)
+          metadata = store.metadata()
+          assert metadata["present"] and metadata["store_path"] == str(path)
+          '
+          docker run --rm --read-only --tmpfs /tmp:size=64m,mode=1777 \
+            --volume comex-ci-state:/var/lib/comex-worker \
+            --volume comex-ci-cred:/var/lib/comex-worker/credentials:ro \
+            --volume comex-ci-logs:/var/log/comex-worker \
+            --volume "$tmp/config.yaml:/etc/comex-worker/comex-worker.yaml:ro" \
+            --volume "$tmp/queries:/etc/comex-worker/queries:ro" \
+            --volume /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro \
+            --entrypoint sh comex-worker:ci -c '
+          comex-worker --config /etc/comex-worker/comex-worker.yaml host status --check >/tmp/status.txt 2>&1
+          code=$?
+          test "$code" -eq 5
+          grep -F "healthy=False" /tmp/status.txt
+          '
+          for compose in deploy/docker/docker-compose.single-worker.yml deploy/docker/docker-compose.multi-worker.yml; do
+            COMEX_INSTANCE=ci COMEX_WORKER_IMAGE=comex-worker:ci \
+              COMEX_WORKER_CONFIG_PATH="$tmp/config.yaml" \
+              COMEX_WORKER_QUERIES_PATH="$tmp/queries" \
+              COMEX_WORKER_CA_BUNDLE_PATH=/etc/ssl/certs/ca-certificates.crt \
+              COMEX_SQL_PASSWORD_PATH="$tmp/sql-password" \
+              docker compose -f "$compose" config -q
+          done
+          docker volume rm comex-ci-state comex-ci-cred comex-ci-logs >/dev/null

@@ -84,6 +84,17 @@ def test_synthetic_resource_rejected_outside_development(tmp_path: Path) -> None
         load_config(_write_raw(tmp_path, raw))
 
 
+def test_host_instance_id_defaults_and_validation(tmp_path: Path) -> None:
+    raw = dev_config(tmp_path)
+    assert load_config(_write_raw(tmp_path, raw)).host.instance_id == "default"
+    raw["host"]["instance_id"] = "sales-a"
+    assert load_config(_write_raw(tmp_path, raw)).host.instance_id == "sales-a"
+    for bad in ("Sales-A", "a", "-a", "a_b", "a" * 33):
+        raw["host"]["instance_id"] = bad
+        with pytest.raises(ConfigError, match="instance_id"):
+            load_config(_write_raw(tmp_path, raw))
+
+
 @pytest.mark.parametrize(
     ("mutation", "message"),
     [

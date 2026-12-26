@@ -129,6 +129,7 @@ class HostConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: str | None = None
+    instance_id: str = "default"
     name: str | None = None
     environment: Environment = "production"
     state_dir: ConfigPath
@@ -141,6 +142,13 @@ class HostConfig(BaseModel):
     def validate_id(cls, value: str | None) -> str | None:
         if value is not None and not _HOST_ID_RE.fullmatch(value):
             raise ValueError("host.id must match [A-Za-z0-9][A-Za-z0-9._-]{2,63}")
+        return value
+
+    @field_validator("instance_id")
+    @classmethod
+    def validate_instance_id(cls, value: str) -> str:
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,31}", value):
+            raise ValueError("host.instance_id must match ^[a-z0-9][a-z0-9-]{1,31}$")
         return value
 
     @field_validator("name")

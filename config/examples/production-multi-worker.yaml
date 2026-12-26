@@ -2,11 +2,12 @@
 schema_version: 1
 host:
   id: null
+  instance_id: ${COMEX_INSTANCE:-default}
   environment: production
   state_dir: ${COMEX_WORKER_STATE_DIR:-/var/lib/comex-worker}
   queries_dir: ${COMEX_WORKER_QUERIES_DIR:-/etc/comex-worker/queries}
-  service_account: comex-worker
-  service_group: comex-worker
+  service_account: ${COMEX_WORKER_SERVICE_ACCOUNT:-comex-worker}
+  service_group: ${COMEX_WORKER_SERVICE_GROUP:-comex-worker}
 supervisor:
   max_workers: 4
   max_concurrent_tasks: 8
@@ -35,7 +36,7 @@ conductor:
   auth_mode: api_key
   credential_ref: credential:default
   heartbeat_url: https://worker.hecvncomex.com/heartbeat/v1
-  ca_bundle: /etc/comex-worker/trust/approved-ca-bundle.pem
+  ca_bundle: /etc/ssl/certs/ca-certificates.crt
   verify: true
   http2: false
   proxy: null
@@ -61,7 +62,7 @@ resources:
     database: Reporting
     authentication: sql
     username: comex_worker_ro
-    password_ref: env:COMEX_SQL_PASSWORD
+    password_ref: ${COMEX_SQL_PASSWORD_REF:-env:COMEX_SQL_PASSWORD}
     encrypt: true
     trust_server_certificate: false
     connect_timeout_seconds: 10

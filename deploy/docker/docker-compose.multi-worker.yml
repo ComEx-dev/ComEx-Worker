@@ -1,10 +1,13 @@
-# Supervisor-managed multi-worker container. Use when several workers on one
-# host share the same config, image and storage volumes and need lower overhead.
-# The mounted config must contain multiple `workers:` entries; the example uses
-# two workers sharing the same task type.
+# Supervisor-managed multi-worker container: several local workers[] entries
+# share the single enrolled identity/API key of this container. To add another
+# independent identity on the same host, run another Compose project with a
+# distinct COMEX_INSTANCE, config and volumes.
+name: comex-worker-${COMEX_INSTANCE:?set COMEX_INSTANCE}
+
 services:
   comex-worker:
-    image: ${COMEX_WORKER_IMAGE:-ghcr.io/comex-dev/comex-worker:latest}
+    container_name: comex-worker-${COMEX_INSTANCE}
+    image: ${COMEX_WORKER_IMAGE:?set COMEX_WORKER_IMAGE to a digest-pinned GHCR image}
     build:
       context: ../..
       dockerfile: Dockerfile
@@ -12,23 +15,31 @@ services:
     user: "10001:10001"
     read_only: true
     tmpfs:
-      - /tmp:size=512m,mode=1777
+      - /tmp:size=512m,mode=1777,noexec,nosuid,nodev
     environment:
-      COMEX_WORKER_PASSWORD: ${COMEX_WORKER_PASSWORD:?set COMEX_WORKER_PASSWORD}
-      COMEX_SQL_PASSWORD: ${COMEX_SQL_PASSWORD:?set COMEX_SQL_PASSWORD}
+      COMEX_INSTANCE: ${COMEX_INSTANCE}
+      COMEX_WORKER_SERVICE_ACCOUNT: comex
+      COMEX_WORKER_SERVICE_GROUP: comex
+      COMEX_SQL_PASSWORD_REF: file:/run/secrets/comex-sql-password
+      SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
+      AWS_CA_BUNDLE: /etc/ssl/certs/ca-certificates.crt
       HTTP_PROXY: ${HTTP_PROXY:-}
       HTTPS_PROXY: ${HTTPS_PROXY:-}
       NO_PROXY: ${NO_PROXY:-127.0.0.1,localhost}
-      REQUESTS_CA_BUNDLE: ${REQUESTS_CA_BUNDLE:-}
-      SSL_CERT_FILE: ${SSL_CERT_FILE:-}
     volumes:
-      - ${COMEX_WORKER_CONFIG_PATH:-../../config/examples/production-multi-worker.yaml}:/etc/comex-worker/comex-worker.yaml:ro
+      - ${COMEX_WORKER_CONFIG_PATH:?set COMEX_WORKER_CONFIG_PATH}:/etc/comex-worker/comex-worker.yaml:ro
       - ${COMEX_WORKER_QUERIES_PATH:-../../config/queries}:/etc/comex-worker/queries:ro
-      - ${COMEX_WORKER_CA_BUNDLE_PATH:-./certs/approved-ca-bundle.pem}:/etc/comex-worker/trust/approved-ca-bundle.pem:ro
+      - ${COMEX_WORKER_CA_BUNDLE_PATH:?set COMEX_WORKER_CA_BUNDLE_PATH}:/etc/ssl/certs/ca-certificates.crt:ro
       - comex-worker-state:/var/lib/comex-worker
+      - comex-worker-credentials:/var/lib/comex-worker/credentials
       - comex-worker-logs:/var/log/comex-worker
-    expose:
-      - "8765"
+    secrets:
+      - source: comex-sql-password
+        target: /run/secrets/comex-sql-password
+        uid: "10001"
+        gid: "10001"
+        mode: 0400
+    # No published ports; the control plane binds 127.0.0.1 inside the container.
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -36,6 +47,11 @@ services:
     mem_limit: 4g
     cpus: 4.0
     stop_grace_period: 45s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     healthcheck:
       test: ["CMD", "comex-worker", "--config", "/etc/comex-worker/comex-worker.yaml", "host", "status", "--check"]
       interval: 30s
@@ -43,6 +59,11 @@ services:
       retries: 3
       start_period: 20s
 
+secrets:
+  comex-sql-password:
+    file: ${COMEX_SQL_PASSWORD_PATH:?set COMEX_SQL_PASSWORD_PATH to the SQL secret file}
+
 volumes:
   comex-worker-state:
+  comex-worker-credentials:
   comex-worker-logs:

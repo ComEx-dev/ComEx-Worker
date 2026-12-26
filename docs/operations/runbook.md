@@ -10,8 +10,9 @@ Before production use, complete the approvals and values tracked in
   gateway and TCP 1433 to SQL Server.
 - Read-only SQL Server login and object/procedure grants. Use the DBA reference
   in [config/policies/mssql-readonly-grants.sql](../../config/policies/mssql-readonly-grants.sql).
-- Worker gateway Basic-auth credential (`COMEX_WORKER_PASSWORD`) and SQL secret
-  (`COMEX_SQL_PASSWORD` or DPAPI/file/systemd credential). Never commit them.
+- Worker gateway API-key credential in the OS/Docker credential store
+  (`credential:default` or mounted secret) and SQL secret (DPAPI/file/systemd
+  reference or the platform-provided secret). Never commit them.
 - Approved corporate CA bundle for HTTPS. SQL Server TLS trust is configured in
   the OS certificate store used by ODBC Driver 18 (separate from HTTPX's bundle).
 - Data-governance approval for artifact destination(s), formats, TTL and
@@ -193,41 +194,136 @@ Real systemd installation is pending target-host validation.
 
 ## 6. Docker
 
-Single worker per container:
+One container is one supervisor instance and one enrolled worker identity/API
+key. The image runs as UID/GID `10001:10001` on a read-only root filesystem,
+drops all capabilities, enables `no-new-privileges`, uses `tini` for signal
+forwarding, publishes no ports and makes only outbound connections. Docker
+`HEALTHCHECK` runs `comex-worker --config /etc/comex-worker/comex-worker.yaml
+host status --check` and exits 5 when unhealthy; Compose uses
+`restart: unless-stopped`, which restarts exited containers only. Docker does
+not restart unhealthy containers; external monitoring or the operator must
+alert/restart them (no autoheal/watchdog sidecar in v1).
+
+Build locally (base images are pinned by digest in `Dockerfile`):
 
 ```bash
-docker compose -f deploy/docker/docker-compose.single-worker.yml \
-  --env-file .env up -d --build
+docker build -t comex-worker:local .
 ```
 
-Supervisor-managed multi-worker (uses the multi-worker example; mount your
-approved config):
+Production pins the GHCR image by digest, for example
+`ghcr.io/comex-dev/comex-worker@sha256:<digest>`. Compose requires
+`COMEX_WORKER_IMAGE`, `COMEX_INSTANCE`, `COMEX_WORKER_CONFIG_PATH`,
+`COMEX_WORKER_CA_BUNDLE_PATH` and `COMEX_SQL_PASSWORD_PATH`; put those
+non-secret paths/names in an env file, never secret values.
+
+### Files and writable mounts
+
+- `/etc/comex-worker/comex-worker.yaml` - config, read-only;
+- `/etc/comex-worker/queries` - query templates, read-only;
+- `/etc/ssl/certs/ca-certificates.crt` - combined approved CA bundle (OS roots
+  plus corporate/Zscaler root), read-only, mounted over the image file;
+- `/var/lib/comex-worker` - named state volume (host identity, SQLite
+  registry/outbox, artifacts);
+- `/var/lib/comex-worker/credentials` - named credential volume holding
+  `credential.json` (mode `0600`, UID/GID `10001:10001`); the image pre-creates
+  the mountpoint with that ownership so empty named volumes inherit it; bind
+  mounts must be chowned to `10001:10001` by the operator;
+- `/var/log/comex-worker` - named log volume for the optional rotating file
+  handler;
+- `/tmp` - tmpfs (`256m` single-worker, `512m` multi-worker), with
+  `noexec,nosuid,nodev`.
+
+No other rootfs path is writable. `SSL_CERT_FILE` and `AWS_CA_BUNDLE` point at
+`/etc/ssl/certs/ca-certificates.crt`; the config example sets
+`conductor.ca_bundle` to the same path. ODBC Driver 18 uses the OS trust path,
+which the combined bundle replaces; boto3/S3 uses `AWS_CA_BUNDLE`; HTTPX uses
+`conductor.ca_bundle`. CA rotation replaces the host bundle and restarts the
+container. TLS verification is never disabled and `REQUESTS_CA_BUNDLE` is not
+used by this runtime.
+
+### Credentials
+
+Default: the writable credential volume. `conductor.credential_ref:
+credential:default` resolves to
+`/var/lib/comex-worker/credentials/credential.json` (set by the image via
+`COMEX_WORKER_CREDENTIAL_PATH`). The API key is never in the image layer,
+Compose environment, logs or process arguments. The SQL secret is a Compose
+secret mounted at `/run/secrets/comex-sql-password` and referenced by
+`password_ref: file:/run/secrets/comex-sql-password` through
+`COMEX_SQL_PASSWORD_REF`; no Basic auth or SQL password environment variables
+are used by the target examples.
+
+Static alternative for a read-only mounted worker credential: mount the record
+at `/run/secrets/comex-worker-credential` (mode `0600`, owned `10001:10001`)
+and set `conductor.credential_ref:
+file:/run/secrets/comex-worker-credential`. Replace the secret and recreate the
+container to rotate; hot reload needs the writable credential volume.
+
+### One or more instances on one host
+
+One instance = one Compose project/container = one enrolled identity/API key.
+Give each instance a unique `COMEX_INSTANCE` (matching config
+`host.instance_id`), config, SQL secret and CA bundle; each Compose project
+creates its own container name and state/log/credential volumes. Never share a
+state volume between instances. Containers may each use loopback control port
+8765 internally because each has its own network namespace; no host port is
+published.
 
 ```bash
-docker compose -f deploy/docker/docker-compose.multi-worker.yml \
-  --env-file .env up -d --build
+export COMEX_INSTANCE=sales-a
+export COMEX_WORKER_IMAGE=ghcr.io/comex-dev/comex-worker@sha256:<digest>
+export COMEX_WORKER_CONFIG_PATH=/etc/comex-worker/sales-a/comex-worker.yaml
+export COMEX_WORKER_QUERIES_PATH=/etc/comex-worker/queries
+export COMEX_WORKER_CA_BUNDLE_PATH=/etc/comex-worker/trust/ca-certificates.crt
+export COMEX_SQL_PASSWORD_PATH=/run/secrets/sales-a-sql-password
+docker compose -f deploy/docker/docker-compose.single-worker.yml up -d
 ```
 
-Mount:
+Run a second independent identity with a distinct `COMEX_INSTANCE` (for
+example `sales-b`) and its own config/SQL secret paths. Use
+`deploy/docker/docker-compose.multi-worker.yml` when one identity needs several
+local `workers[]` task-execution entries in one container; they share that
+container's single credential. Proxy settings (`HTTP_PROXY`/`HTTPS_PROXY`/
+`NO_PROXY`) pass through Compose; proxy credentials belong only in those env
+vars, never in YAML. Containers need outbound TCP 443 to the worker
+gateway/S3 and TCP 1433 to SQL Server only.
 
-- `/etc/comex-worker/comex-worker.yaml` (read-only);
-- `/etc/comex-worker/queries` (read-only);
-- approved CA bundle `/etc/comex-worker/trust/approved-ca-bundle.pem`;
-- `/var/lib/comex-worker` and `/var/log/comex-worker` volumes for state/logs.
+### Logs, health and diagnostics
 
-Set `COMEX_WORKER_PASSWORD`, `COMEX_SQL_PASSWORD`, proxy variables
-(`HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`) and `HTTPS_PROXY` via approved secret
-environment. The image runs as UID/GID `10001`, read-only root filesystem,
-all capabilities dropped, `no-new-privileges`, with ODBC Driver 18 + tini.
-Use single-worker containers when independent isolation/scaling per worker or
-per-container limits are needed; use multi-worker for density and shared local
-state. State volumes should be persistent and host-restricted. Healthchecks
-run `host status --check`.
+Compose uses the `json-file` driver with `max-size: 10m` and `max-file: 5`.
+Logs are structured JSON with in-process redaction. Inside the container:
 
-Docker build is covered by CI; actual Dokploy deployment and proxy path
-validation remain environment tasks. On Dokploy, configure the service with a
-persistent volume for `/var/lib/comex-worker`, read-only configs/secrets, and
-loopback/internal network only (no public worker port).
+```bash
+docker compose -f deploy/docker/docker-compose.single-worker.yml logs
+docker inspect --format '{{json .State.Health}}' comex-worker-sales-a
+docker exec comex-worker-sales-a comex-worker --config /etc/comex-worker/comex-worker.yaml doctor --json
+docker exec comex-worker-sales-a comex-worker --config /etc/comex-worker/comex-worker.yaml host status
+docker exec comex-worker-sales-a comex-worker --config /etc/comex-worker/comex-worker.yaml metrics
+```
+
+Metrics stay on the loopback control endpoint inside the container (no
+Prometheus sidecar/stack in v1); the Worker Management heartbeat provides
+platform liveness.
+
+### Upgrade and rollback
+
+1. Pin the new image digest in `COMEX_WORKER_IMAGE`, stop the instance with
+   `docker compose stop` (never `docker compose down -v`), and keep the
+   previous digest.
+2. Back up the state and credential volumes plus config, SQL secret and CA
+   bundle.
+3. Start the new digest, run `doctor --json`, confirm `host status` and task
+   execution. Roll back by restoring the previous digest and volume snapshot
+   when the state schema is compatible.
+4. Never delete state or credential volumes to fix an upgrade; removing them
+   loses idempotency/outbox/host identity and credentials.
+
+Docker build and read-only-rootfs smoke checks run in CI. Live Docker
+Desktop/WSL/Zscaler/corporate-host validation (TLS through Zscaler, ODBC CA
+trust, S3 trust, volume sizing, live drain/upgrade) remains a change-window
+item, recorded open in `docs/architecture/13-docker-runtime.md`. On Dokploy,
+use persistent named volumes, read-only config/secret/CA mounts and internal
+networking only (no public worker port).
 
 ## 7. Proxy, CA and TLS troubleshooting
 

@@ -15,7 +15,7 @@ not yet demonstrated in the target environment.
 | 6 | Host concurrency and DB connection limits enforced | Config load invariants + startup override validation + worker slot semaphore + pool limits; config/runtime/supervisor tests | Verified locally |
 | 7 | Worker status/resource usage via CLI | `host status/inspect`, `worker list/inspect`; CLI and e2e tests | Verified locally |
 | 8 | Windows Service and Linux systemd operation | Linux unit rendering/install dry-run/status tests; Windows pywin32 service + scripts; actual service managers not executed here | Implemented; real OS service pending |
-| 9 | Docker deployment functional | Dockerfile + single/multi Compose + CI Docker build/CLI smoke/ODBC driver check | Implemented; image build verified in CI (not deployed) |
+| 9 | Docker deployment functional | Digest-pinned Dockerfile (UID 10001, read-only rootfs, ODBC 18, tini, CA env), per-instance Compose with credential/state/log volumes and file SQL secret, `tests/unit/test_docker_packaging.py`, CI non-root/read-only/credential/healthcheck/Compose checks; live Docker/Zscaler deployment pending | Implemented and validated locally/CI; live deployment pending |
 | 10 | Large datasets bounded memory | Streaming writer + 100k Parquet test + 1M synthetic benchmark (RSS delta <5 MiB) | Verified locally (synthetic); real SQL pending |
 | 11 | Large outputs via authorized artifact refs | Extract/transform/export runtime tests, artifact manifests, destination allowlists | Verified locally |
 | 12 | Duplicate task delivery handled safely | Idempotency tests (completed cache, conflict, stale takeover), runtime duplicate test | Verified locally |

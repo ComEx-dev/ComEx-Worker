@@ -218,15 +218,24 @@ Or render and install the unit with `comex-worker --config ... service install -
 
 ```bash
 docker build -t comex-worker:local .
-docker compose -f deploy/docker/docker-compose.single-worker.yml \
-  --env-file .env up -d --build
+export COMEX_INSTANCE=sales-a
+export COMEX_WORKER_IMAGE=ghcr.io/comex-dev/comex-worker@sha256:<digest>
+export COMEX_WORKER_CONFIG_PATH=/etc/comex-worker/sales-a/comex-worker.yaml
+export COMEX_WORKER_QUERIES_PATH=/etc/comex-worker/queries
+export COMEX_WORKER_CA_BUNDLE_PATH=/etc/comex-worker/trust/ca-certificates.crt
+export COMEX_SQL_PASSWORD_PATH=/run/secrets/sales-a-sql-password
+docker compose -f deploy/docker/docker-compose.single-worker.yml up -d
 ```
 
-Use single-worker containers for isolation and independent scaling; use the
-supervisor-managed multi-worker Compose example when several workers share a config,
-image and volumes. Mount `/etc/comex-worker/comex-worker.yaml`, query templates, the
-approved CA bundle, and state/log volumes. The image contains Microsoft ODBC Driver 18
-and runs as UID/GID `10001`, read-only root filesystem, dropped capabilities.
+One container is one supervisor instance and one enrolled worker identity/API
+key; run another Compose project with a distinct `COMEX_INSTANCE` and config for
+a second independent identity. Use the supervisor-managed multi-worker Compose
+example when one identity runs several local `workers[]` entries in a
+container. The image contains Microsoft ODBC Driver 18, runs as UID/GID
+`10001` on a read-only root filesystem with all capabilities dropped and no
+published ports, mounts the combined CA bundle over
+`/etc/ssl/certs/ca-certificates.crt`, stores credentials in a writable volume
+(or a mounted read-only secret), and keeps SQL secrets out of Compose env.
 
 See [Docker notes](docs/operations/runbook.md).
 
