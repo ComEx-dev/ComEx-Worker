@@ -10,6 +10,7 @@ import pytest
 
 from comex_worker.core.config import load_config
 from comex_worker.core.errors import ConfigError
+from comex_worker.credentials.store import CredentialStore
 from comex_worker.observability.diagnostics import run_doctor
 from comex_worker.security.credentials import default_credential_path
 from comex_worker.services.linux import systemd
@@ -19,6 +20,20 @@ from tests.helpers import write_credential, write_project
 def test_default_credential_path_rejects_invalid_instance_id() -> None:
     with pytest.raises(ConfigError, match="instance_id"):
         default_credential_path(environ={}, instance_id="../escape")
+
+
+def test_systemd_credential_store_accepts_systemd_read_only_mode(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    credentials_dir = tmp_path / "credentials"
+    credential_path = credentials_dir / "comex-api-key"
+    write_credential(credential_path)
+    credential_path.chmod(0o400)
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(credentials_dir))
+    record = CredentialStore.from_ref("systemd:comex-api-key").read()
+    assert record is not None
+    assert record.worker_id == "11111111-1111-4111-8111-111111111111"
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="systemd is Linux-only")

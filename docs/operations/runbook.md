@@ -219,8 +219,8 @@ comex-worker --config /etc/comex-worker/sales-a.yaml service uninstall --dry-run
 The rendered unit runs as the instance's non-admin account and includes
 `StateDirectory=comex-worker/<instance>` (0700), `LogsDirectory=comex-worker/<instance>`,
 journald stdout/stderr with `SyslogIdentifier=comex-worker-<instance>`,
-`Restart=on-failure` with `RestartSec=5`/`RestartSteps=5`/`RestartMaxDelaySec=60`
-and `StartLimitIntervalSec`/`StartLimitBurst`, `RestartPreventExitStatus=2` for
+`Restart=on-failure` with `RestartSec=5` and
+`StartLimitIntervalSec`/`StartLimitBurst`, `RestartPreventExitStatus=2` for
 config errors, `KillSignal=SIGTERM`/`KillMode=mixed` with
 `TimeoutStopSec=shutdown_timeout_seconds+15` for graceful drain, and optional
 `MemoryMax` from `supervisor.memory_max_mb`. Hardening includes

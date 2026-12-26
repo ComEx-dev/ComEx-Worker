@@ -278,7 +278,7 @@ class CredentialStore:
             info = self.path.stat()
         except OSError as exc:
             raise ConfigError("Credential record is not readable") from exc
-        if os.name != "nt":
+        if os.name != "nt" and self._store_type != "systemd":
             mode = stat.S_IMODE(info.st_mode)
             if mode != 0o600:
                 raise ConfigError(f"Credential record permissions are {oct(mode)}; expected 0o600")

@@ -95,8 +95,6 @@ def test_systemd_unit_rendering_per_instance_hardened(dev_project: Any, tmp_path
     assert "supervisor run" in unit
     assert "Restart=on-failure" in unit
     assert "RestartSec=5" in unit
-    assert "RestartSteps=5" in unit
-    assert "RestartMaxDelaySec=60" in unit
     assert "RestartPreventExitStatus=2" in unit
     assert "StartLimitIntervalSec=300" in unit
     assert "StartLimitBurst=5" in unit

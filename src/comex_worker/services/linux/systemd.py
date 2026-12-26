@@ -169,8 +169,6 @@ def render_unit(
         f"ExecStart={command}",
         "Restart=on-failure",
         "RestartSec=5",
-        "RestartSteps=5",
-        "RestartMaxDelaySec=60",
         "RestartPreventExitStatus=2",
         f"TimeoutStopSec={int(config.supervisor.shutdown_timeout_seconds) + 15}",
         "KillSignal=SIGTERM",
