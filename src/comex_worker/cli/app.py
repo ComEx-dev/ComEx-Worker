@@ -37,6 +37,11 @@ from comex_worker.core.config import (
     load_config,
     validate_worker_id,
 )
+from comex_worker.core.constants import (
+    CONTRACT_VERSION,
+    SUPPORTED_WORKER_VERSION_MAX_EXCLUSIVE,
+    SUPPORTED_WORKER_VERSION_MIN,
+)
 from comex_worker.core.errors import (
     ComexError,
     ConfigError,
@@ -44,23 +49,36 @@ from comex_worker.core.errors import (
     NotFoundError,
     RequestValidationError,
     SqlPolicyError,
+    WorkerRuntimeError,
 )
 from comex_worker.core.identity import (
     load_or_create_host_identity,
     read_host_identity,
 )
 from comex_worker.core.scaffold import init_project
-from comex_worker.observability.diagnostics import run_doctor
+from comex_worker.credentials.store import CredentialStore
+from comex_worker.observability.diagnostics import build_support_bundle, run_doctor
 from comex_worker.observability.logging import configure_logging
 from comex_worker.observability.metrics import compute_metrics, render_prometheus
+from comex_worker.registration.enroll import enroll_worker
+from comex_worker.registration.rotate import rotate_worker
+from comex_worker.registration.unregister import unregister_worker
 from comex_worker.security.secrets import SecretResolver
 from comex_worker.security.sql_policy import validate_sql_policy
 from comex_worker.services.manager import (
     install_service,
+    restart_service,
     service_status,
+    start_service,
+    stop_service,
     uninstall_service,
 )
 from comex_worker.supervisor.control import control_request, supervisor_health
+from comex_worker.supervisor.heartbeat import (
+    compatibility_summary,
+    read_heartbeat_state,
+    read_runtime_compatibility_state,
+)
 from comex_worker.supervisor.launcher import ensure_supervisor
 from comex_worker.supervisor.status import build_host_status
 from comex_worker.supervisor.supervisor import Supervisor
@@ -110,8 +128,23 @@ def _root(
 @app.command()
 def version(ctx: typer.Context) -> None:
     """Print runtime version."""
-    data = {"name": "comex-worker", "version": __version__, "python": platform.python_version()}
-    emit(ctx, data, lambda d: typer.echo(f"{d['name']} {d['version']} (Python {d['python']})"))
+    data = {
+        "name": "comex-worker",
+        "version": __version__,
+        "contract_version": CONTRACT_VERSION,
+        "supported_worker_versions": {
+            "minimum": SUPPORTED_WORKER_VERSION_MIN,
+            "maximum": SUPPORTED_WORKER_VERSION_MAX_EXCLUSIVE,
+        },
+        "python": platform.python_version(),
+    }
+    emit(
+        ctx,
+        data,
+        lambda d: typer.echo(
+            f"{d['name']} {d['version']} (contract {d['contract_version']}, Python {d['python']})"
+        ),
+    )
 
 
 @app.command()
@@ -342,6 +375,16 @@ def _render_doctor(data: dict[str, Any]) -> None:
         f"identity={data['identity']} pass={summary['pass']} fail={summary['fail']} "
         f"skip={summary['skip']} healthy={data['healthy']}"
     )
+    cred = data.get("credential")
+    if isinstance(cred, dict) and cred.get("present"):
+        Console().print(
+            f"credential worker_id={cred.get('worker_id')} "
+            f"version={cred.get('credential_version')} "
+            f"fingerprint={cred.get('fingerprint')} "
+            f"rotation_pending={cred.get('rotation_pending')}"
+        )
+    elif isinstance(cred, dict) and cred.get("error"):
+        Console().print(f"credential error={cred['error']}")
     for check in data["checks"]:
         if check["status"] == "fail" and check.get("remediation"):
             Console().print(f"remediation [{check['name']}]: {check['remediation']}")
@@ -364,6 +407,301 @@ def doctor(
             raise typer.Exit(code=1)
 
 
+def _render_support_bundle(data: dict[str, Any]) -> None:
+    doctor_data = data["doctor"]
+    Console().print(
+        f"support-bundle version={data['version']} healthy={doctor_data['healthy']} "
+        f"summary={json.dumps(doctor_data['summary'], sort_keys=True)}"
+    )
+    Console().print(f"network={json.dumps(doctor_data.get('network', {}), sort_keys=True)}")
+
+
+@app.command("support-bundle")
+def support_bundle(
+    ctx: typer.Context,
+    output: Path | None = typer.Option(
+        None, "--output", "-o", help="Write the redacted JSON bundle to this file."
+    ),
+    offline: bool = typer.Option(
+        False, "--offline", help="Skip all network/SQL authentication probes."
+    ),
+    skip_sql: bool = typer.Option(False, "--skip-sql", help="Skip SQL login probes."),
+) -> None:
+    """Produce a redacted support bundle with config references, network facts and timings."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        doctor_result = asyncio.run(run_doctor(config, offline=offline, include_sql=not skip_sql))
+        bundle = build_support_bundle(config, doctor_result)
+        if output is None:
+            emit(ctx, bundle, _render_support_bundle)
+            return
+        output = output.expanduser()
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(json.dumps(bundle, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        try:
+            output.chmod(0o600)
+        except OSError:
+            pass
+        summary = {
+            "output": str(output),
+            "healthy": doctor_result["healthy"],
+            "summary": doctor_result["summary"],
+            "network": doctor_result.get("network", {}),
+        }
+        emit(
+            ctx,
+            summary,
+            lambda data: Console().print(
+                f"Support bundle written to {data['output']} healthy={data['healthy']}"
+            ),
+        )
+
+
+# ---- Reserved contract 1.0.0 top-level commands ---------------------------
+def _reserved(ctx: typer.Context, name: str, replacement: str) -> None:
+    with error_boundary(ctx):
+        raise WorkerRuntimeError(
+            f"'comex-worker {name}' is reserved for the contract 1.0.0 CLI and is not active yet; "
+            f"use {replacement} in the meantime. No credential or configuration was changed."
+        )
+
+
+@app.command()
+def register(
+    ctx: typer.Context,
+    rotate: bool = typer.Option(
+        False,
+        "--rotate",
+        help="Rotate the current credential using an open admin rotation request.",
+    ),
+    headless: bool = typer.Option(
+        False,
+        "--headless",
+        "--no-browser",
+        help="Print the verification URL and user code without opening a browser.",
+    ),
+    timeout: float | None = typer.Option(
+        None, "--timeout", help="Maximum seconds to wait for enrollment approval."
+    ),
+) -> None:
+    """Enroll this worker: request, display URL/user code, poll, exchange and install."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        json_mode = state_from(ctx).json_output
+        if rotate:
+            rotated = rotate_worker(config, timeout_seconds=timeout)
+
+            def render_rotation(payload: dict[str, Any]) -> None:
+                console = Console()
+                console.print(
+                    f"Rotated worker {payload['worker_id']} "
+                    f"(credential version {payload['credential_version']})"
+                )
+                console.print(f"  fingerprint: {payload['fingerprint']}")
+                console.print(f"  consumer: {payload['consumer_name']}")
+                console.print(
+                    f"  previous version {payload['previous_credential_version']} kept until "
+                    f"{payload['overlap_valid_until']}"
+                )
+                console.print(f"  credential store: {payload['store_path']}")
+                if payload.get("warning"):
+                    console.print(f"  warning: {payload['warning']}")
+
+            emit(ctx, rotated, render_rotation)
+            return
+
+        def display(session: Any) -> None:
+            console = Console(stderr=json_mode)
+            console.print(f"Open this URL to approve the worker: {session.verification_uri}")
+            console.print(f"User code: {session.user_code}")
+
+        data = enroll_worker(
+            config,
+            headless=headless,
+            timeout_seconds=timeout,
+            display=display,
+        )
+
+        def render(payload: dict[str, Any]) -> None:
+            console = Console()
+            console.print(
+                f"Enrolled worker {payload['worker_id']} "
+                f"(credential version {payload['credential_version']})"
+            )
+            console.print(f"  fingerprint: {payload['fingerprint']}")
+            console.print(f"  consumer: {payload['consumer_name']}")
+            console.print(f"  credential store: {payload['store_path']}")
+            if payload.get("warning"):
+                console.print(f"  warning: {payload['warning']}")
+
+        emit(ctx, data, render)
+
+
+@app.command()
+def unregister(
+    ctx: typer.Context,
+    reason: str | None = typer.Option(
+        None, "--reason", help="Optional unregister reason (max 256 characters)."
+    ),
+) -> None:
+    """Revoke the credential on the server and wipe local state only after acceptance."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        data = unregister_worker(config, reason=reason)
+
+        def render(payload: dict[str, Any]) -> None:
+            console = Console()
+            if payload["already_unregistered"]:
+                console.print(
+                    f"Worker {payload['worker_id']} was already unregistered; "
+                    "local credential wiped"
+                )
+            else:
+                console.print(
+                    f"Unregister accepted for worker {payload['worker_id']} "
+                    f"(operation {payload['operation_id']}, state {payload['state']})"
+                )
+                console.print(f"  local credential wiped: {payload['store_path']}")
+            if payload.get("warning"):
+                console.print(f"  warning: {payload['warning']}")
+
+        emit(ctx, data, render)
+
+
+@app.command()
+def start(
+    ctx: typer.Context,
+    instance: str | None = typer.Option(
+        None, "--instance", help="Enrolled instance id (reserved)."
+    ),
+) -> None:
+    """Reserved top-level lifecycle command; not active yet (use 'worker start')."""
+    del instance
+    _reserved(ctx, "start", "'comex-worker worker start'")
+
+
+@app.command()
+def stop(
+    ctx: typer.Context,
+    instance: str | None = typer.Option(
+        None, "--instance", help="Enrolled instance id (reserved)."
+    ),
+) -> None:
+    """Reserved top-level lifecycle command; not active yet (use 'worker stop')."""
+    del instance
+    _reserved(ctx, "stop", "'comex-worker worker stop'")
+
+
+@app.command()
+def restart(
+    ctx: typer.Context,
+    instance: str | None = typer.Option(
+        None, "--instance", help="Enrolled instance id (reserved)."
+    ),
+) -> None:
+    """Reserved top-level lifecycle command; not active yet (use 'worker restart')."""
+    del instance
+    _reserved(ctx, "restart", "'comex-worker worker restart'")
+
+
+@app.command("status")
+def command_status(
+    ctx: typer.Context,
+    instance: str | None = typer.Option(
+        None, "--instance", help="Instance id to report (default: current config)."
+    ),
+) -> None:
+    """Show configured worker identity and credential metadata (never the API key)."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        credential = CredentialStore.default(config).metadata()
+        heartbeat = read_heartbeat_state(config)
+        compatibility = compatibility_summary(heartbeat, read_runtime_compatibility_state(config))
+        data = {
+            "instance": instance or "default",
+            "config_path": str(config.source_path) if config.source_path else None,
+            "host_id": config.host.id,
+            "hostname": config.host.name,
+            "environment": config.host.environment,
+            "version": __version__,
+            "contract_version": CONTRACT_VERSION,
+            "workers": [worker.id for worker in config.workers],
+            "worker_id": credential.get("worker_id"),
+            "credential": credential,
+            "compatibility": compatibility,
+        }
+
+        def render(payload: dict[str, Any]) -> None:
+            console = Console()
+            console.print(f"Instance {payload['instance']} host={payload['host_id']}")
+            console.print(f"Workers: {', '.join(payload['workers'])}")
+            console.print(f"Version: {payload['version']} (contract {payload['contract_version']})")
+            guidance = payload["compatibility"].get("guidance")
+            if guidance:
+                console.print(f"Upgrade required: {guidance}")
+            cred = payload["credential"]
+            if not cred["present"]:
+                console.print("Credential: not installed (run 'comex-worker register')")
+                return
+            console.print(f"Worker ID: {cred['worker_id']}")
+            console.print(f"Credential version: {cred['credential_version']}")
+            console.print(f"  fingerprint: {cred['fingerprint']}")
+            console.print(f"Installed at: {cred['installed_at']} ({cred['store_path']})")
+            if cred.get("rotation_pending"):
+                console.print(
+                    f"Rotation pending: previous version "
+                    f"{cred.get('previous_credential_version')} kept until "
+                    f"{cred.get('previous_valid_until')}"
+                )
+
+        emit(ctx, data, render)
+
+
+@app.command("list")
+def command_list(
+    ctx: typer.Context,
+    instance: str | None = typer.Option(
+        None, "--instance", help="Instance id label for the local entry."
+    ),
+) -> None:
+    """List the configured local instance and its credential metadata (never the API key)."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        credential = CredentialStore.default(config).metadata()
+        entry = {
+            "instance": instance or "default",
+            "config_path": str(config.source_path) if config.source_path else None,
+            "host_id": config.host.id,
+            "workers": [worker.id for worker in config.workers],
+            "worker_id": credential.get("worker_id"),
+            "credential": credential,
+        }
+        data = {
+            "instances": [entry],
+            "workers": [
+                {"id": worker.id, "task_types": list(worker.task_types)}
+                for worker in config.workers
+            ],
+        }
+
+        def render(payload: dict[str, Any]) -> None:
+            table = Table(title="Configured instances")
+            for column in ("Instance", "Host", "Workers", "Worker ID", "Credential version"):
+                table.add_column(column, no_wrap=column in {"Instance", "Host", "Worker ID"})
+            for item in payload["instances"]:
+                cred = item["credential"]
+                table.add_row(
+                    item["instance"],
+                    str(item["host_id"] or "-"),
+                    ", ".join(item["workers"]),
+                    str(cred.get("worker_id") or "not enrolled"),
+                    str(cred.get("credential_version") or "-"),
+                )
+            Console().print(table)
+
+        emit(ctx, data, render)
+
+
 # ---- Host -----------------------------------------------------------------
 def _render_host_status(status: dict[str, Any]) -> None:
     console = Console()
@@ -379,6 +717,27 @@ def _render_host_status(status: dict[str, Any]) -> None:
         f"sql_connections {cap['configured_connection_pools']}/{cap['max_sql_connections']} "
         f"pending_updates={status['pending_updates']}"
     )
+    heartbeat = status.get("heartbeat")
+    if isinstance(heartbeat, dict) and heartbeat.get("present"):
+        console.print(
+            f"Heartbeat state={heartbeat.get('state')} "
+            f"last_success={heartbeat.get('last_success_at') or '-'} "
+            f"interval={heartbeat.get('heartbeat_interval_seconds')}s "
+            f"offline_after={heartbeat.get('offline_after_seconds')}s "
+            f"rotation_requested={heartbeat.get('rotation_requested')} "
+            f"upgrade_required={heartbeat.get('upgrade_required')} "
+            f"min_worker_version={heartbeat.get('min_worker_version') or '-'} "
+            f"contract_version={heartbeat.get('contract_version') or '-'} "
+            f"contract_version_compatibility="
+            f"{heartbeat.get('contract_version_compatibility') or '-'} "
+            f"auth_failed={heartbeat.get('auth_failed')} "
+            f"error={heartbeat.get('last_error_code') or '-'}"
+        )
+    else:
+        console.print("Heartbeat: not reported")
+    compatibility = status.get("compatibility")
+    if isinstance(compatibility, dict) and compatibility.get("guidance"):
+        console.print(f"Upgrade/rollback: {compatibility['guidance']}")
     _render_workers_table(status["workers"])
 
 
@@ -609,12 +968,12 @@ def worker_inspect(
         emit(ctx, data, render)
 
 
-@worker_app.command("register")
-def worker_register(
+@worker_app.command("add")
+def worker_add(
     ctx: typer.Context,
-    worker_id: str = typer.Argument(..., help="Worker id to register."),
+    worker_id: str = typer.Argument(..., help="Local worker entry id to add."),
 ) -> None:
-    """Register a worker id against the active Conductor server."""
+    """Add a local worker-list entry to the active Conductor server config (not enrollment)."""
     with error_boundary(ctx):
         try:
             validate_worker_id(worker_id)
@@ -645,10 +1004,26 @@ def worker_register(
 
         def render(payload: dict[str, Any]) -> None:
             Console().print(
-                f"Registered worker {payload['worker_id']} on server {payload['active_server']}"
+                f"Added local worker-list entry {payload['worker_id']} "
+                f"on server {payload['active_server']} (not enrollment)"
             )
 
         emit(ctx, data, render)
+
+
+@worker_app.command("register")
+def worker_register(
+    ctx: typer.Context,
+    worker_id: str = typer.Argument(..., help="Retired local-list alias; use 'worker add'."),
+) -> None:
+    """Retired: use 'worker add' for the local list; top-level 'register' enrollment is not active."""
+    with error_boundary(ctx):
+        raise RequestValidationError(
+            "'comex-worker worker register' is retired and no longer changes the local worker list; "
+            f"use 'comex-worker worker add {worker_id}' for the local list. "
+            "Top-level 'comex-worker register' is reserved for server enrollment and is not active yet. "
+            "No credential or configuration was changed."
+        )
 
 
 # ---- Supervisor -----------------------------------------------------------
@@ -698,6 +1073,9 @@ def service_install(
     no_start: bool = typer.Option(False, "--no-start", help="Install but do not start."),
     env_file: Path | None = typer.Option(None, "--env-file", help="Linux EnvironmentFile path."),
     unit_dir: Path | None = typer.Option(None, "--unit-dir", help="systemd unit directory."),
+    credential_source: Path | None = typer.Option(
+        None, "--credential-source", help="Linux LoadCredential source file path."
+    ),
 ) -> None:
     """Install the supervisor as a Windows service or Linux systemd unit."""
     with error_boundary(ctx):
@@ -710,6 +1088,7 @@ def service_install(
             start=not no_start,
             env_file=env_file,
             unit_dir=unit_dir,
+            credential_source=credential_source,
         )
 
         def render(data: dict[str, Any]) -> None:
@@ -742,11 +1121,54 @@ def service_uninstall(
         )
 
 
+@service_app.command("start")
+def service_start(
+    ctx: typer.Context,
+    dry_run: bool = typer.Option(False, "--dry-run", help="Print the service command only."),
+) -> None:
+    """Start this instance's systemd unit."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        result = start_service(config, dry_run=dry_run)
+        emit(ctx, result, lambda data: Console().print(json.dumps(data, indent=2, default=str)))
+
+
+@service_app.command("stop")
+def service_stop(
+    ctx: typer.Context,
+    dry_run: bool = typer.Option(False, "--dry-run", help="Print the service command only."),
+) -> None:
+    """Stop this instance's systemd unit and drain workers."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        result = stop_service(config, dry_run=dry_run)
+        emit(ctx, result, lambda data: Console().print(json.dumps(data, indent=2, default=str)))
+
+
+@service_app.command("restart")
+def service_restart(
+    ctx: typer.Context,
+    dry_run: bool = typer.Option(False, "--dry-run", help="Print the service command only."),
+) -> None:
+    """Restart this instance's systemd unit."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        result = restart_service(config, dry_run=dry_run)
+        emit(ctx, result, lambda data: Console().print(json.dumps(data, indent=2, default=str)))
+
+
 @service_app.command("status")
-def service_status_cmd(ctx: typer.Context) -> None:
+def service_status_cmd(
+    ctx: typer.Context,
+    instance: str | None = typer.Option(
+        None, "--instance", help="Instance id when no config is loaded."
+    ),
+) -> None:
     """Show OS service installation and runtime state."""
     with error_boundary(ctx):
-        result = service_status()
+        config_path = state_from(ctx).config_path
+        config = load_app_config(ctx) if config_path.exists() else None
+        result = service_status(config, instance_id=instance)
         emit(
             ctx,
             result,

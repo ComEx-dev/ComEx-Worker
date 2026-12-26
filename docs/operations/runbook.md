@@ -10,8 +10,9 @@ Before production use, complete the approvals and values tracked in
   gateway and TCP 1433 to SQL Server.
 - Read-only SQL Server login and object/procedure grants. Use the DBA reference
   in [config/policies/mssql-readonly-grants.sql](../../config/policies/mssql-readonly-grants.sql).
-- Worker gateway Basic-auth credential (`COMEX_WORKER_PASSWORD`) and SQL secret
-  (`COMEX_SQL_PASSWORD` or DPAPI/file/systemd credential). Never commit them.
+- Worker gateway API-key credential in the OS/Docker credential store
+  (`credential:default` or mounted secret) and SQL secret (DPAPI/file/systemd
+  reference or the platform-provided secret). Never commit them.
 - Approved corporate CA bundle for HTTPS. SQL Server TLS trust is configured in
   the OS certificate store used by ODBC Driver 18 (separate from HTTPX's bundle).
 - Data-governance approval for artifact destination(s), formats, TTL and
@@ -42,13 +43,20 @@ or the Windows example. Key decisions:
   adjust both together.
 - Destinations list explicit `allowed_resources` and `allowed_formats`; S3
   requires `allow_egress: true` and an HTTPS endpoint outside development.
+- Inline SQL results are capped at 65536 bytes serialized `outputData`
+  (compact UTF-8 JSON). Policy `sql_policies.*.inline_max_bytes` defaults to
+  32768 and rejects values above 61440 (4096-byte envelope/column reserve);
+  legacy 1 MiB policy values fail config validation. Route larger results to
+  `comex.sql.extract` or an artifact destination; results are never silently
+  truncated. Live platform limits remain unverified until the adapter is
+  available.
 
 Secrets are refs only:
 
 - `env:NAME` — service environment or Docker secret env;
 - `file:/absolute/path` — mode 0600/0640 approved file; trailing newline trimmed;
 - `systemd:NAME` — systemd `LoadCredential` under `$CREDENTIALS_DIRECTORY`;
-- `dpapi:/absolute/path` — Windows DPAPI machine-scope protected file.
+- `dpapi:/absolute/path` — Windows DPAPI-protected file (current resolver is user-scope for the service account; target service-account-scoped DPAPI per W-03/ADR-0009).
 
 Validate without network:
 
@@ -121,6 +129,14 @@ Edit `C:\ProgramData\ComEx\Worker\comex-worker.yaml`:
   `LocalMachine\Root` after thumbprint match and copies the HTTPX bundle.
   ODBC Driver 18 uses the Windows certificate store; HTTPX uses
   `conductor.ca_bundle`/`SSL_CERT_FILE`. They are separate trust configurations.
+- proxy settings: Python/HTTPX does **not** read WinHTTP/WinINET or PAC settings
+  automatically. Set `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` in the service
+  account environment or explicit `conductor.proxy` (never credentials in
+  YAML); WinHTTP/PAC behavior applies to OS tools, not the worker. `doctor`
+  reports the effective proxy source, rejects `NO_PROXY` bypassing the
+  Conductor host, and never prints proxy credentials. HTTPX supports Basic
+  proxy auth from percent-encoded env URLs, not NTLM/Kerberos: confirm the
+  corporate proxy path with Corporate IT if a non-transparent proxy is used.
 - provide secrets through the service environment or DPAPI.file references.
   The service account needs read access to secret/DPAPI files and the state/log
   directories. Avoid machine-wide `COMEX_WORKER_PASSWORD` where a secret file or
@@ -161,97 +177,323 @@ start and successful `doctor`.
 ## 5. Linux (systemd)
 
 ```bash
-sudo ./deploy/linux/install.sh
-sudo editor /etc/comex-worker/comex-worker.env   # secrets and proxy values
-sudo systemctl restart comex-worker
-sudo systemctl status comex-worker
-sudo -u comex-worker /opt/comex-worker/venv/bin/comex-worker \
-  --config /etc/comex-worker/comex-worker.yaml doctor
-sudo journalctl -u comex-worker -o cat
+sudo INSTANCE_ID=sales-a ./deploy/linux/install.sh
+sudo editor /etc/comex-worker/sales-a.yaml      # host.instance_id, state_dir, control_port
+sudo editor /etc/comex-worker/sales-a.env       # proxy/CA values and SQL secret only
+sudo -u comex-worker-sales-a /opt/comex-worker/venv/bin/comex-worker \
+  --config /etc/comex-worker/sales-a.yaml register
+sudo systemctl restart comex-worker@sales-a.service
+sudo systemctl status comex-worker@sales-a.service
+sudo -u comex-worker-sales-a /opt/comex-worker/venv/bin/comex-worker \
+  --config /etc/comex-worker/sales-a.yaml doctor
+sudo journalctl -u comex-worker@sales-a.service -o cat
 ```
 
-`install.sh` creates the `comex-worker` system user, venv, config/queries,
-environment file template and calls `service install`. To inspect before
-installing:
+`install.sh` creates a dedicated `comex-worker-<instance>` account/group (the
+legacy `comex-worker` account for `default`), the venv, per-instance paths and
+environment file template, then calls `service install`. Standard paths are:
+
+| Item | Path |
+|---|---|
+| unit | `/etc/systemd/system/comex-worker@<instance>.service` |
+| config | `/etc/comex-worker/<instance>.yaml` (0640 root:<group>) |
+| env | `/etc/comex-worker/<instance>.env` (0600 root:<group>) |
+| state | `/var/lib/comex-worker/<instance>` (0700 `<account>:<group>`) |
+| credential | `/var/lib/comex-worker/<instance>/credentials/credential.json` (dir 0700, file 0600) |
+| logs | journald identifier `comex-worker-<instance>`; optional `/var/log/comex-worker/<instance>/comex-worker.log` |
+| control/health/metrics | `127.0.0.1:<supervisor.control_port>`, explicit and unique per host instance |
+
+Shared `/etc/comex-worker`, `queries` and `trust` directories are root-owned
+0755 with query templates 0644 so every instance service account can read
+them; per-instance config/env files stay restricted to the instance group.
+
+Set `host.instance_id` in the YAML to the same value as `INSTANCE_ID`, and give
+each host-local instance a unique `state_dir` and `supervisor.control_port`.
+`service install` and `doctor` scan sibling `*.yaml` files in the config
+directory and fail on duplicate instance id, state dir, control port or
+credential path. Multiple instances coexist as separate units; installing,
+stopping or uninstalling one does not overwrite or stop a peer. To inspect a
+plan before installing:
 
 ```bash
-comex-worker --config config/examples/production.yaml service install --dry-run
+comex-worker --config /etc/comex-worker/sales-a.yaml service install --dry-run
+comex-worker --config /etc/comex-worker/sales-a.yaml service start --dry-run
+comex-worker --config /etc/comex-worker/sales-a.yaml service stop --dry-run
+comex-worker --config /etc/comex-worker/sales-a.yaml service restart --dry-run
+comex-worker --config /etc/comex-worker/sales-a.yaml service status
+comex-worker --config /etc/comex-worker/sales-a.yaml service uninstall --dry-run
 ```
 
-The rendered unit uses `User=comex-worker`, `EnvironmentFile=-...`,
-`Restart=on-failure`, journald stdout, `TimeoutStopSec=shutdown+15`,
-`NoNewPrivileges`, `ProtectSystem=full`, `PrivateTmp`, `RestrictSUIDSGID`, and
-optional `MemoryMax` from `supervisor.memory_max_mb`.
-`uninstall.sh` removes the unit but keeps config/state/logs unless `PURGE=1`.
-Prefer systemd `LoadCredential` + `systemd:name` refs for secrets where
-possible; restricted file refs or environment are also supported.
+The rendered unit runs as the instance's non-admin account and includes
+`StateDirectory=comex-worker/<instance>` (0700), `LogsDirectory=comex-worker/<instance>`,
+journald stdout/stderr with `SyslogIdentifier=comex-worker-<instance>`,
+`Restart=on-failure` with `RestartSec=5` and
+`StartLimitIntervalSec`/`StartLimitBurst`, `RestartPreventExitStatus=2` for
+config errors, `KillSignal=SIGTERM`/`KillMode=mixed` with
+`TimeoutStopSec=shutdown_timeout_seconds+15` for graceful drain, and optional
+`MemoryMax` from `supervisor.memory_max_mb`. Hardening includes
+`NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`,
+`PrivateDevices`, kernel/clock/hostname/namespace restrictions,
+`CapabilityBoundingSet=`, `AmbientCapabilities=`, `UMask=0077` and explicit
+`ReadWritePaths` for non-default state/log/artifact roots. On failure systemd
+restarts at most `StartLimitBurst` times per interval; the supervisor still
+backs off worker-process restarts. Enablement makes instances recover after
+reboot; `systemctl stop` drains workers before exit. Health `/health` and
+`/metrics` remain on the instance's loopback `control_port` (for example
+`curl -fsS http://127.0.0.1:8765/health` and `comex-worker --config ... metrics`).
 
-Real systemd installation is pending target-host validation.
+The worker API key is never placed in the unit, environment file, command line
+or journald. Enroll into the per-instance store (`credential:default` resolves
+to `/var/lib/comex-worker/<instance>/credentials/credential.json`), or use the
+static systemd credential alternative:
+
+```yaml
+conductor:
+  credential_ref: systemd:comex-api-key
+```
+
+The unit then emits `LoadCredential=comex-api-key:/etc/comex-worker/credentials/<instance>/comex-api-key`
+(override with `service install --credential-source <absolute-path>`).
+`LoadCredential` is read-only/static: replace the source file and restart the
+unit to rotate; the default service-owned file supports atomic hot-reload
+rotation without restart. `doctor` verifies service identity, state/config/
+credential permissions, sibling-instance preflight and CA bundle trust.
+
+Linux CA and proxy semantics: put `HTTPS_PROXY`/`NO_PROXY` (and
+`HTTP_PROXY` if required) in the per-instance env file; explicit
+`conductor.proxy` is also honored and must not contain credentials (use env for
+proxy auth). `conductor.ca_bundle` or `SSL_CERT_FILE` provides the approved
+corporate/Zscaler PEM bundle additive to the OS trust store for HTTPX; ODBC
+Driver 18/SQL Server TLS uses the OS trust store only (install the approved CA
+with the OS tooling; do not set `TrustServerCertificate=yes`). `doctor` surfaces
+proxy, DNS, TCP, TLS, CA bundle, SQL network/TLS and clock-skew failures with
+owner/remediation and never disables verification or prints secret values.
+
+`INSTANCE_ID=sales-a ./deploy/linux/uninstall.sh` removes only that instance's
+unit and keeps config/state/logs unless `PURGE=1`; with peer configs present,
+shared install/config/log directories remain. Real systemd installation,
+reboot, journald capture and `ProtectSystem=strict` behavior with pyodbc/ODBC 18,
+DNS and proxy remain pending validation on a target Linux host. The rendered
+unit passes local `systemd-analyze verify`; this is syntax validation, not live
+service evidence.
+
+Live systemd 249 validation on 2026-12-26 used two isolated instances, verified
+install/start/status, doctor permissions, journald, graceful drain (359 ms),
+crash restart (~5.6 s), static `LoadCredential`, multi-instance coexistence and
+peer-safe uninstall; test instances were cleaned up. Reboot recovery remains
+open pending explicit host reboot authorization/change window.
+
+Per-instance upgrade and rollback (operator-driven, no WM-triggered upgrade):
+
+1. Record `comex-worker version` and stop only the target unit
+   (`service stop` or `systemctl stop comex-worker@<instance>.service`) so
+   workers drain; peer instances keep running.
+2. Back up the instance config/env and `state_dir` (keep credentials in place
+   or exclude them from ordinary backups per ADR-0010; they are non-portable
+   and re-enrollment is the recovery path). Save the current wheel/venv
+   artifact or image reference.
+3. Install the replacement artifact with `install.sh` (it upgrades the shared
+   venv without touching peer configs/units/state) or replace the configured
+   artifact; run `config validate` and `doctor`, then `service start` and
+   verify `service status` + journald health.
+4. Rollback: stop the unit, restore the previous config/env/state snapshot and
+   previous artifact, run `doctor`, start, and verify health. State schema
+   downgrades are unsupported; confirm compatibility before rollback.
 
 ## 6. Docker
 
-Single worker per container:
+One container is one supervisor instance and one enrolled worker identity/API
+key. The image runs as UID/GID `10001:10001` on a read-only root filesystem,
+drops all capabilities, enables `no-new-privileges`, uses `tini` for signal
+forwarding, publishes no ports and makes only outbound connections. Docker
+`HEALTHCHECK` runs `comex-worker --config /etc/comex-worker/comex-worker.yaml
+host status --check` and exits 5 when unhealthy; Compose uses
+`restart: unless-stopped`, which restarts exited containers only. Docker does
+not restart unhealthy containers; external monitoring or the operator must
+alert/restart them (no autoheal/watchdog sidecar in v1).
+
+Build locally (base images are pinned by digest in `Dockerfile`):
 
 ```bash
-docker compose -f deploy/docker/docker-compose.single-worker.yml \
-  --env-file .env up -d --build
+docker build -t comex-worker:local .
 ```
 
-Supervisor-managed multi-worker (uses the multi-worker example; mount your
-approved config):
+Production pins the GHCR image by digest, for example
+`ghcr.io/comex-dev/comex-worker@sha256:<digest>`. Compose requires
+`COMEX_WORKER_IMAGE`, `COMEX_INSTANCE`, `COMEX_WORKER_CONFIG_PATH`,
+`COMEX_WORKER_CA_BUNDLE_PATH` and `COMEX_SQL_PASSWORD_PATH`; put those
+non-secret paths/names in an env file, never secret values.
+
+### Files and writable mounts
+
+- `/etc/comex-worker/comex-worker.yaml` - config, read-only;
+- `/etc/comex-worker/queries` - query templates, read-only;
+- `/etc/ssl/certs/ca-certificates.crt` - combined approved CA bundle (OS roots
+  plus corporate/Zscaler root), read-only, mounted over the image file;
+- `/var/lib/comex-worker` - named state volume (host identity, SQLite
+  registry/outbox, artifacts);
+- `/var/lib/comex-worker/credentials` - named credential volume holding
+  `credential.json` (mode `0600`, UID/GID `10001:10001`); the image pre-creates
+  the mountpoint with that ownership so empty named volumes inherit it; bind
+  mounts must be chowned to `10001:10001` by the operator;
+- `/var/log/comex-worker` - named log volume for the optional rotating file
+  handler;
+- `/tmp` - tmpfs (`256m` single-worker, `512m` multi-worker), with
+  `noexec,nosuid,nodev`.
+
+No other rootfs path is writable. `SSL_CERT_FILE` and `AWS_CA_BUNDLE` point at
+`/etc/ssl/certs/ca-certificates.crt`; the config example sets
+`conductor.ca_bundle` to the same path. ODBC Driver 18 uses the OS trust path,
+which the combined bundle replaces; boto3/S3 uses `AWS_CA_BUNDLE`; HTTPX uses
+`conductor.ca_bundle`. CA rotation replaces the host bundle and restarts the
+container. TLS verification is never disabled and `REQUESTS_CA_BUNDLE` is not
+used by this runtime.
+
+### Credentials
+
+Default: the writable credential volume. `conductor.credential_ref:
+credential:default` resolves to
+`/var/lib/comex-worker/credentials/credential.json` (set by the image via
+`COMEX_WORKER_CREDENTIAL_PATH`). The API key is never in the image layer,
+Compose environment, logs or process arguments. The SQL secret is a Compose
+secret mounted at `/run/secrets/comex-sql-password` and referenced by
+`password_ref: file:/run/secrets/comex-sql-password` through
+`COMEX_SQL_PASSWORD_REF`; no Basic auth or SQL password environment variables
+are used by the target examples.
+
+Static alternative for a read-only mounted worker credential: mount the record
+at `/run/secrets/comex-worker-credential` (mode `0600`, owned `10001:10001`)
+and set `conductor.credential_ref:
+file:/run/secrets/comex-worker-credential`. Replace the secret and recreate the
+container to rotate; hot reload needs the writable credential volume.
+
+### One or more instances on one host
+
+One instance = one Compose project/container = one enrolled identity/API key.
+Give each instance a unique `COMEX_INSTANCE` (matching config
+`host.instance_id`), config, SQL secret and CA bundle; each Compose project
+creates its own container name and state/log/credential volumes. Never share a
+state volume between instances. Containers may each use loopback control port
+8765 internally because each has its own network namespace; no host port is
+published.
 
 ```bash
-docker compose -f deploy/docker/docker-compose.multi-worker.yml \
-  --env-file .env up -d --build
+export COMEX_INSTANCE=sales-a
+export COMEX_WORKER_IMAGE=ghcr.io/comex-dev/comex-worker@sha256:<digest>
+export COMEX_WORKER_CONFIG_PATH=/etc/comex-worker/sales-a/comex-worker.yaml
+export COMEX_WORKER_QUERIES_PATH=/etc/comex-worker/queries
+export COMEX_WORKER_CA_BUNDLE_PATH=/etc/comex-worker/trust/ca-certificates.crt
+export COMEX_SQL_PASSWORD_PATH=/run/secrets/sales-a-sql-password
+docker compose -f deploy/docker/docker-compose.single-worker.yml up -d
 ```
 
-Mount:
+Run a second independent identity with a distinct `COMEX_INSTANCE` (for
+example `sales-b`) and its own config/SQL secret paths. Use
+`deploy/docker/docker-compose.multi-worker.yml` when one identity needs several
+local `workers[]` task-execution entries in one container; they share that
+container's single credential. Proxy settings (`HTTP_PROXY`/`HTTPS_PROXY`/
+`NO_PROXY`) pass through Compose; proxy credentials belong only in those env
+vars, never in YAML. Containers need outbound TCP 443 to the worker
+gateway/S3 and TCP 1433 to SQL Server only.
 
-- `/etc/comex-worker/comex-worker.yaml` (read-only);
-- `/etc/comex-worker/queries` (read-only);
-- approved CA bundle `/etc/comex-worker/trust/approved-ca-bundle.pem`;
-- `/var/lib/comex-worker` and `/var/log/comex-worker` volumes for state/logs.
+### Logs, health and diagnostics
 
-Set `COMEX_WORKER_PASSWORD`, `COMEX_SQL_PASSWORD`, proxy variables
-(`HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`) and `HTTPS_PROXY` via approved secret
-environment. The image runs as UID/GID `10001`, read-only root filesystem,
-all capabilities dropped, `no-new-privileges`, with ODBC Driver 18 + tini.
-Use single-worker containers when independent isolation/scaling per worker or
-per-container limits are needed; use multi-worker for density and shared local
-state. State volumes should be persistent and host-restricted. Healthchecks
-run `host status --check`.
+Compose uses the `json-file` driver with `max-size: 10m` and `max-file: 5`.
+Logs are structured JSON with in-process redaction. Inside the container:
 
-Docker build is covered by CI; actual Dokploy deployment and proxy path
-validation remain environment tasks. On Dokploy, configure the service with a
-persistent volume for `/var/lib/comex-worker`, read-only configs/secrets, and
-loopback/internal network only (no public worker port).
+```bash
+docker compose -f deploy/docker/docker-compose.single-worker.yml logs
+docker inspect --format '{{json .State.Health}}' comex-worker-sales-a
+docker exec comex-worker-sales-a comex-worker --config /etc/comex-worker/comex-worker.yaml doctor --json
+docker exec comex-worker-sales-a comex-worker --config /etc/comex-worker/comex-worker.yaml host status
+docker exec comex-worker-sales-a comex-worker --config /etc/comex-worker/comex-worker.yaml metrics
+```
+
+Metrics stay on the loopback control endpoint inside the container (no
+Prometheus sidecar/stack in v1); the Worker Management heartbeat provides
+platform liveness.
+
+### Upgrade and rollback
+
+1. Pin the new image digest in `COMEX_WORKER_IMAGE`, stop the instance with
+   `docker compose stop` (never `docker compose down -v`), and keep the
+   previous digest.
+2. Back up the state and credential volumes plus config, SQL secret and CA
+   bundle.
+3. Start the new digest, run `doctor --json`, confirm `host status` and task
+   execution. Roll back by restoring the previous digest and volume snapshot
+   when the state schema is compatible.
+4. Never delete state or credential volumes to fix an upgrade; removing them
+   loses idempotency/outbox/host identity and credentials.
+
+Docker build and read-only-rootfs smoke checks run in CI. Live Docker
+Desktop/WSL/Zscaler/corporate-host validation (TLS through Zscaler, ODBC CA
+trust, S3 trust, volume sizing, live drain/upgrade) remains a change-window
+item, recorded open in `docs/architecture/13-docker-runtime.md`. On Dokploy,
+use persistent named volumes, read-only config/secret/CA mounts and internal
+networking only (no public worker port).
 
 ## 7. Proxy, CA and TLS troubleshooting
 
 Order of checks:
 
-1. `comex-worker doctor --json` shows each check's status, evidence and owner.
-2. Proxy: `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` are honored by HTTPX; explicit
-   `conductor.proxy` disables env-proxy guesswork and requires no embedded
-   credentials (use env for authenticated proxy). Never put proxy credentials
-   in YAML.
-3. HTTPS trust: `conductor.ca_bundle` (or `SSL_CERT_FILE`) must contain the
-   approved chain. `TLS`/`E_TLS` failures are nonretryable and never disabled.
-   `preflight_unauthenticated` expects HTTP/1.1 `401` + `Basic realm="ComEx worker"`.
-4. SQL TLS trust: install approved CA into OS store used by ODBC Driver 18
-   (Windows `LocalMachine\Root`; Linux system CA store). HTTPX CA bundle does
-   not configure ODBC.
-5. Network: DNS/TCP checks use direct paths for SQL; Conductor check follows
-   configured proxy. `NO_PROXY` must not accidentally bypass required proxy.
-6. Auth: `conductor_auth` sends authenticated `count=0` poll, so failure does not
-   depend on claiming a task. Verify gateway htpasswd user matches
-   `conductor.username` and password ref resolves.
+1. `comex-worker doctor --json` (or `comex-worker support-bundle --output
+   bundle.json`) shows each check's status, evidence, owner, cause/remediation
+   and redacted `network` facts with per-stage timings. The bundle contains
+   config references, platform facts and doctor output only; never credentials,
+   tokens, raw logs, registry/outbox rows, SQL text/parameters or artifact data.
+2. Fixed endpoints: production requires the exact canonical URLs
+   (`https://worker.hecvncomex.com/api`, `.../heartbeat/v1`,
+   `.../registration`, `https://conductor.hecvncomex.com/workers`), HTTPS/1.1
+   only, outbound TCP 443 and redirects disabled. `verify: false`,
+   `http2: true`, config proxy credentials and Zscaler bypasses are rejected.
+3. Proxy: `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` are honored by HTTPX; explicit
+   `conductor.proxy` overrides env for Conductor and must not embed credentials
+   (use percent-encoded env for Basic proxy auth). `doctor` distinguishes DNS,
+   connect timeout, read timeout, proxy auth (HTTP 407), proxy reachability and
+   `NO_PROXY` bypass; HTTPX does not support NTLM/Kerberos proxy auth or
+   automatically read Windows WinHTTP/WinINET/PAC settings. The service account
+   environment must carry the proxy variables (or explicit `conductor.proxy`).
+   On Docker, Compose passes `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` (default
+   `127.0.0.1,localhost`); on Linux set them in the per-instance env file.
+4. HTTPS trust: `conductor.ca_bundle` (or `SSL_CERT_FILE`) is additive to the
+   OS trust store and must contain the approved chain. On Windows the CA script
+   verifies the thumbprint, imports to `LocalMachine\Root` and copies the PEM
+   bundle for HTTPX; ODBC uses the Windows certificate store, not the HTTPX
+   bundle. On Linux install the approved CA in the OS trust store for ODBC
+   Driver 18 and configure `conductor.ca_bundle`/`SSL_CERT_FILE` for HTTPX.
+   In Docker the combined bundle is mounted read-only over
+   `/etc/ssl/certs/ca-certificates.crt` with `SSL_CERT_FILE` and
+   `AWS_CA_BUNDLE` (boto3/S3); ODBC uses that OS trust path. Restart/reload the
+   service after a CA change. Never generate a replacement Zscaler CA, set
+   `verify=False`, use `TrustServerCertificate=yes`, or bypass Zscaler/VPN.
+5. Zscaler root: use the renewed managed root (critical Basic Constraints).
+   The legacy 2014 root fails strict OpenSSL verification with
+   `CERTIFICATE_VERIFY_FAILED: Basic Constraints of CA cert not marked critical`
+   (`X509_V_ERR_CA_BCONS_NOT_CRITICAL`); `doctor` classifies this as
+   `legacy_zscaler_root` and instructs replacing the root from the managed
+   source. Do not remove strict checks or disable verification.
+6. Preflight and auth: unauthenticated `tls_conductor` expects HTTP/1.1
+   without an HTTP/2 ALPN fallback, then gateway `401` without a Basic realm
+   for API-key auth; a Basic-auth challenge is classified as
+   `basic_auth_challenge`, never success. `conductor_auth` sends an
+   authenticated `count=0&timeout=0` poll so failure never claims a task.
+   Failures are classified as DNS, connect/read timeout, proxy auth, proxy,
+   TLS trust, legacy Zscaler root, HTTP 401/403/429/5xx/426, redirect or
+   HTTP/1.1 mismatch, with owner and remediation.
+7. SQL TLS trust is separate from HTTP trust (OS store used by ODBC Driver 18;
+   Windows `LocalMachine\Root`, Linux system store, Docker combined bundle).
+8. Clock: `doctor` compares gateway `Date` against local UTC and warns above
+   60s skew; enable NTP on worker hosts.
 
 `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` are not interchangeable for this
 runtime: HTTPX uses the built verified SSL context (OS store +
 `conductor.ca_bundle`/`SSL_CERT_FILE`); the SDK is not used at runtime.
 
-Record the `diagnostic_ref` from failures and correlate with sanitized logs.
+Record the `diagnostic_ref` from failures and correlate with sanitized logs
+and gateway `X-Request-Id` values. For support, attach `support-bundle`
+JSON/doctor `--json`, never credential files, env files, registry/outbox
+databases, SQL parameters/rows or artifact data.
 
 ## 8. Daily operations
 
@@ -314,6 +556,13 @@ returns 1 for any failed check.
 
 ## 10. Credential rotation, backup and recovery
 
+#### API-key rotation and unregister
+
+- Admin opens a rotation request in Worker Management (`POST /workers/api/v1/workers/{worker_id}/rotate`), then the operator runs `comex-worker register --rotate` on the enrolled host. The CLI authenticates with the current API key, polls the rotation enrollment, exchanges once, verifies the new key with a count=0 poll, and atomically replaces the credential record with the old key retained only for the bounded overlap window. Default writable stores hot-reload at the next credentialed request; static read-only systemd/Docker secret mounts require replacing the secret and restarting the service/container.
+- No open rotation request (`409 NO_ACTIVE_ROTATION_REQUEST`) or expired request (`410 ROTATION_REQUEST_EXPIRED`): the current credential remains active. Start a new admin rotation request and rerun `comex-worker register --rotate`. `409 ROTATION_IN_PROGRESS` means an existing rotation enrollment is pending; wait for it to complete/expire rather than creating a duplicate replacement.
+- Lost rotate or exchange response: the local credential is kept, exchange is never retried, and the new key cannot be recovered. Check Worker Management for the worker's credential version/rotation state, let the rotation request/enrollment expire or have an administrator revoke the orphan new credential, then open a new rotation request and rerun `comex-worker register --rotate` while the old key is valid. If the old key was already revoked, the worker degrades/stops and requires admin-assisted rotation or re-enrollment.
+- Revoked/invalid key (`401`) or inactive worker (`403 WORKER_NOT_ACTIVE`): the worker keeps its local record for diagnostics, stops normal polling/heartbeat and surfaces `auth_failed`/`DEGRADED` in `status` and `doctor`; it does not tight-loop restarts. `status` and `doctor` show credential version, fingerprint and pending overlap state without the raw key.
+- `comex-worker unregister` stops/drains the local supervisor first, sends the authenticated unregister request, and wipes the local credential only after server acceptance (`202`, or `401`/`403 WORKER_NOT_ACTIVE` on retry meaning access is already gone). On a lost response or `5xx`/network failure the local credential is kept: rerun `comex-worker unregister` (an already-revoked worker is recognized from the `401`/`403` retry) or inspect Worker Management. If local wipe fails after acceptance, the server revocation is authoritative; retry unregister or remove the credential file manually as the service account.
 - Rotate gateway/SQL passwords in the approved secret store (env/file/DPAPI/
   systemd credential), then rolling restart workers (`worker restart` or
   service restart). Do not put credentials in task payloads; old workers fail
@@ -338,11 +587,22 @@ returns 1 for any failed check.
   or increase approved disk; tasks fail closed with resource/storage errors.
 - Network/proxy/TLS failure: fix proxy/DNS/CA/credential; no verification
   bypass. Run doctor.
+- Version compatibility denial (`upgrade_required=true` or HTTP 426
+  `WORKER_VERSION_UNSUPPORTED`): supported window is contract `1.0.0`, worker
+  `>= 0.2.0`, no upper bound in v1. The worker stops claiming tasks, stays
+  `DEGRADED`, keeps heartbeat running and retains results in the outbox; it
+  does not restart-loop. Upgrade per Windows §4, Linux §5 or Docker §6, run
+  `doctor`, then start and verify `host status`. Roll back only to a version
+  inside the supported window with a compatible state schema; never delete
+  state or credential volumes.
 
 ## 11. Change and release
 
 - Code release: run full CI, build wheel/container, validate schemas/metadata,
-  update changelog/ADRs; pin container by digest for deployment.
+  update changelog/ADRs; pin container by digest for deployment. Package,
+  package `__version__`, `core/constants.py` `VERSION` and `pyproject.toml`
+  must report the same version (`0.2.0` currently); `comex-worker version`
+  prints the contract version and supported worker window.
 - Conductor upgrade: re-validate routes, `count=0` semantics, poll timeout limit,
   `update-v2` behavior and task result fields; run compatibility tests and
   `doctor`.
@@ -356,6 +616,7 @@ returns 1 for any failed check.
 - Windows: `uninstall-service.ps1`; remove config/state only after backup and
   approval. Delete the dedicated service account/secret files through change
   control.
-- Linux: `uninstall.sh` (set `PURGE=1` only with approval).
+- Linux: `INSTANCE_ID=<instance> ./deploy/linux/uninstall.sh` removes only that
+  unit; set `PURGE=1` only with approval and only for the intended instance.
 - Docker: `docker compose -f ... down`; remove named volumes only when data
   retention/approval allows.

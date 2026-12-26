@@ -7,6 +7,10 @@ import pytest
 import yaml
 
 from comex_worker.core.config import config_to_public_dict, load_config
+from comex_worker.core.constants import (
+    DEFAULT_INLINE_MAX_BYTES,
+    MAX_INLINE_POLICY_BYTES,
+)
 from comex_worker.core.errors import ConfigError
 from comex_worker.core.scaffold import dev_config, dev_template
 from comex_worker.security.templates import load_templates
@@ -70,6 +74,9 @@ def test_production_requires_https_and_keeps_verification(tmp_path: Path) -> Non
     config = load_config(_write_raw(tmp_path, raw))
     assert config.conductor.verify is True
     assert config.conductor.http2 is False
+    raw["conductor"]["base_url"] = "https://other.example.com/api"
+    with pytest.raises(ConfigError, match="fixed worker endpoint"):
+        load_config(_write_raw(tmp_path, raw))
 
 
 def test_synthetic_resource_rejected_outside_development(tmp_path: Path) -> None:
@@ -78,6 +85,17 @@ def test_synthetic_resource_rejected_outside_development(tmp_path: Path) -> None
     raw["conductor"]["base_url"] = "https://worker.hecvncomex.com/api"
     with pytest.raises(ConfigError, match="synthetic resources are only allowed in development"):
         load_config(_write_raw(tmp_path, raw))
+
+
+def test_host_instance_id_defaults_and_validation(tmp_path: Path) -> None:
+    raw = dev_config(tmp_path)
+    assert load_config(_write_raw(tmp_path, raw)).host.instance_id == "default"
+    raw["host"]["instance_id"] = "sales-a"
+    assert load_config(_write_raw(tmp_path, raw)).host.instance_id == "sales-a"
+    for bad in ("Sales-A", "a", "-a", "a_b", "a" * 33):
+        raw["host"]["instance_id"] = bad
+        with pytest.raises(ConfigError, match="instance_id"):
+            load_config(_write_raw(tmp_path, raw))
 
 
 @pytest.mark.parametrize(
@@ -243,3 +261,77 @@ def test_stale_idempotency_window_must_exceed_task_budget(tmp_path: Path) -> Non
     raw["limits"]["idempotency_stale_seconds"] = 600
     with pytest.raises(ConfigError, match="idempotency_stale_seconds"):
         load_config(_write_raw(tmp_path, raw))
+
+
+def test_inline_policy_migrates_off_legacy_one_mib_cap(tmp_path: Path) -> None:
+    raw = dev_config(tmp_path)
+    assert raw["sql_policies"]["demo-read"]["inline_max_bytes"] == DEFAULT_INLINE_MAX_BYTES
+    legacy = dev_config(tmp_path)
+    legacy["sql_policies"]["demo-read"]["inline_max_bytes"] = 1024 * 1024
+    with pytest.raises(ConfigError, match="inline_max_bytes"):
+        load_config(_write_raw(tmp_path, legacy))
+    highest = dev_config(tmp_path)
+    highest["sql_policies"]["demo-read"]["inline_max_bytes"] = MAX_INLINE_POLICY_BYTES
+    assert (
+        load_config(_write_raw(tmp_path, highest)).sql_policies["demo-read"].inline_max_bytes
+        == MAX_INLINE_POLICY_BYTES
+    )
+    too_high = dev_config(tmp_path)
+    too_high["sql_policies"]["demo-read"]["inline_max_bytes"] = MAX_INLINE_POLICY_BYTES + 1
+    with pytest.raises(ConfigError, match="inline_max_bytes"):
+        load_config(_write_raw(tmp_path, too_high))
+
+
+def test_api_key_mode_rejects_basic_credentials_and_validates_credential_ref(
+    tmp_path: Path,
+) -> None:
+    raw = dev_config(tmp_path)
+    raw["conductor"].pop("auth_mode")
+    raw["conductor"].pop("username")
+    raw["conductor"].pop("password_ref")
+    raw["conductor"]["credential_ref"] = f"file:{tmp_path / 'credential.json'}"
+    config = load_config(_write_raw(tmp_path, raw))
+    assert config.conductor.auth_mode == "api_key"
+    assert config.conductor.credential_ref == f"file:{tmp_path / 'credential.json'}"
+
+    raw_basic = dev_config(tmp_path)
+    raw_basic["conductor"].pop("auth_mode")
+    with pytest.raises(ConfigError, match="not allowed in api_key mode"):
+        load_config(_write_raw(tmp_path, raw_basic))
+
+    for bad in (
+        "env:COMEX_WORKER_API_KEY",
+        "credential:other",
+        "file:relative/credential.json",
+        "vault:secret",
+    ):
+        raw_bad = dev_config(tmp_path)
+        raw_bad["conductor"]["credential_ref"] = bad
+        with pytest.raises(ConfigError, match="credential_ref"):
+            load_config(_write_raw(tmp_path, raw_bad))
+
+
+def test_registration_worker_id_and_urls_validate(tmp_path: Path) -> None:
+    raw = dev_config(tmp_path)
+    raw["registration"] = {
+        "base_url": "https://worker.hecvncomex.com/registration",
+        "management_url": "https://conductor.hecvncomex.com/workers",
+        "worker_id": "11111111-1111-4111-8111-111111111111",
+    }
+    config = load_config(_write_raw(tmp_path, raw))
+    assert config.registration.worker_id == "11111111-1111-4111-8111-111111111111"
+
+    bad = dev_config(tmp_path)
+    bad["registration"] = {"worker_id": "not-a-uuid"}
+    with pytest.raises(ConfigError, match="worker_id"):
+        load_config(_write_raw(tmp_path, bad))
+
+    bad_url = dev_config(tmp_path)
+    bad_url["registration"] = {"base_url": "https://user:pass@worker.hecvncomex.com/registration"}
+    with pytest.raises(ConfigError, match="credentials"):
+        load_config(_write_raw(tmp_path, bad_url))
+
+    bad_heartbeat = dev_config(tmp_path)
+    bad_heartbeat["conductor"]["heartbeat_url"] = "ftp://worker.hecvncomex.com/heartbeat/v1"
+    with pytest.raises(ConfigError, match="heartbeat_url"):
+        load_config(_write_raw(tmp_path, bad_heartbeat))

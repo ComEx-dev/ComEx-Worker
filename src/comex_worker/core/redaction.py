@@ -46,10 +46,15 @@ _TEXT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     (
         re.compile(
-            r"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|authorization)"
+            r"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|authorization|"
+            r"x-enrollment-secret)"
             r"(\s*[:=]\s*)([^\s,;]+)"
         ),
         r"\1\2[REDACTED]",
+    ),
+    (
+        re.compile(r"\b(?:cw|es)_[A-Za-z0-9_-]{43}\b"),
+        REDACTED,
     ),
     (
         re.compile(r"(?i)([a-z][a-z0-9+.-]*://)([^/\s:@]+):([^/\s@]+)@"),

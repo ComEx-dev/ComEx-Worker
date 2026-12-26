@@ -1,32 +1,54 @@
-# Illustrative unit. `comex-worker service install` renders the authoritative
-# unit with the configured service account, paths and resource limits.
+# Illustrative concrete per-instance unit. `comex-worker --config <instance>.yaml service install`
+# renders the authoritative unit with the instance's account, paths and resource limits.
 [Unit]
-Description=ComEx Worker Supervisor
+Description=ComEx Worker Supervisor (default)
+Documentation=https://github.com/ComEx-dev/ComEx-Worker/tree/main/docs
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=simple
 User=comex-worker
 Group=comex-worker
-EnvironmentFile=-/etc/comex-worker/comex-worker.env
-WorkingDirectory=/var/lib/comex-worker
-ExecStart=/opt/comex-worker/venv/bin/comex-worker --config /etc/comex-worker/comex-worker.yaml supervisor run
+EnvironmentFile=-/etc/comex-worker/default.env
+WorkingDirectory=/var/lib/comex-worker/default
+StateDirectory=comex-worker/default
+StateDirectoryMode=0700
+LogsDirectory=comex-worker/default
+LogsDirectoryMode=0750
+ExecStart=/opt/comex-worker/venv/bin/comex-worker --config /etc/comex-worker/default.yaml supervisor run
 Restart=on-failure
 RestartSec=5
+RestartPreventExitStatus=2
 TimeoutStopSec=45
 KillSignal=SIGTERM
+KillMode=mixed
 StandardOutput=journal
 StandardError=journal
-SyslogIdentifier=comex-worker
+SyslogIdentifier=comex-worker-default
 LimitNOFILE=65536
+UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
-ProtectSystem=full
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
 ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
 ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
 RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictRealtime=true
 LockPersonality=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+# Static alternative: LoadCredential=comex-api-key:/etc/comex-worker/credentials/default/comex-api-key
 MemoryMax=4096M
 
 [Install]

@@ -22,11 +22,9 @@ compatibility.
 - Contract version consumed: **1.0.0** (pinned baseline in
   `ComEx-Conductor/docs/contracts/`; release tag `contracts-v1.0.0`; the
   platform repository owns the schemas and publication). [V] contract README §3-§4
-- Worker release consuming it: **`0.2.0`** (proposed first contract-1.0.0
-  release per platform contract README §6; exact version to confirm on
-  release). Current repository version is `0.1.0` (`pyproject.toml`) [V] and
-  implements only Conductor native routes with Basic auth; it is **not** a
-  contract-1.0.0 worker. [V]
+- Worker release consuming it: **`0.2.0`** (first contract-1.0.0 release, per
+  platform contract README §6 and ADR-0016); `pyproject.toml`, package
+  `__version__` and `core/constants.py` `VERSION` all report `0.2.0`. [V]
 - Pin record: `docs/contracts/pin.json` records contract version, release tag
   `contracts-v1.0.0`, commit SHA, release-asset SHA-256, all published contract
   file checksums and `min_worker_version`; `scripts/check_contract_pin.py`
@@ -34,8 +32,11 @@ compatibility.
   `ComEx-Conductor` and verifies the commit, file checksums, `SHA256SUMS` and
   OpenAPI version (no floating branch). [V] contract README §4
 - Contract version is echoed at runtime: `contract_version` in exchange and
-  heartbeat responses (`1.0.0`); worker warns/stops on unsupported major. [V]
-  enrollment contract §5; heartbeat contract §3
+  heartbeat responses (`1.0.0`). Mismatch policy: exchange requires exact
+  pinned `1.0.0` and refuses other/missing values; heartbeat same-major
+  minor/patch drift warns and continues; different major or unparseable value
+  refuses task claiming. [V] enrollment contract §5; heartbeat contract §3 /
+  implementation tests
 - Conductor native API facts are separately validated against Conductor
   `3.34.12` and `conductor-python==2.1.0` (see `tests/unit/test_conductor_contract.py`);
   custom worker endpoints are governed by the pinned platform contract. [V]
@@ -68,17 +69,19 @@ canonical env catalog and the platform contract owns wire details. [V]
   (`WM_HEARTBEAT_INTERVAL_SECONDS` / `WM_HEARTBEAT_OFFLINE_AFTER_SECONDS`,
   platform server env, delivered in the heartbeat response as
   `heartbeat_interval_seconds`/`offline_after_seconds`);
-  `WM_MIN_WORKER_VERSION` default `0.2.0` proposed (platform server env,
-  delivered as `min_worker_version`; current worker `0.1.0`
-  uses Basic and is not contract-1.0.0; target release `0.2.0` proposed);
-  below minimum heartbeat stays 200 with `upgrade_required=true`, runtime
-  returns 426 `WORKER_VERSION_UNSUPPORTED`. [V] contract / [P] release version.
+  `WM_MIN_WORKER_VERSION` default `0.2.0` confirmed, no `WM_SUPPORTED_WORKER_MAX`
+  bound in v1 (platform server env, delivered as `min_worker_version`; worker
+  release `0.2.0`); below minimum heartbeat stays 200 with
+  `upgrade_required=true`, runtime returns 426 `WORKER_VERSION_UNSUPPORTED`,
+  and the worker stops claiming without a restart loop. [V] contract /
+  platform ADR-0016 / implementation.
 - **Poll / update limits:** poll max count 10 (`WM_POLL_MAX_COUNT`; worker
   clamps `count` to <=10), max timeout 5000 ms (`WM_POLL_MAX_TIMEOUT_MS`);
   update body 131072 bytes (`WM_TASK_RESULT_MAX_BYTES`), `outputData` 65536
-  bytes, `logs` 16384 bytes; worker target inline output <=65536 bytes
-  serialized (migrate current 1 MiB policy default/cap or route to
-  extract/artifact). [V] contract / [P] worker change.
+  bytes, `logs` 16384 bytes; worker migrated SQL policy `inline_max_bytes`
+  from 1 MiB to a 32 KiB default (61440-byte maximum) and enforces serialized
+  inline output <=65536 bytes, routing larger results to extract/artifact.
+  [V] contract + worker code / [O] live adapter validation.
 - **Body / gateway limits:** registration request/status/exchange, heartbeat,
   rotate and unregister bodies 16 KiB; management JSON 1 MiB; automation start
   32 KiB; APISIX worker upstream timeouts connect 5 s/read 20 s/send 10 s,

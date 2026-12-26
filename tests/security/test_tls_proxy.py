@@ -87,6 +87,7 @@ def _start_https_gateway(tmp_path: Path) -> tuple[ThreadingHTTPServer, int] | No
 def _config(base_url: str, **overrides: Any) -> ConductorConfig:
     data = {
         "base_url": base_url,
+        "auth_mode": "basic",
         "username": "worker-1",
         "password_ref": "env:COMEX_WORKER_PASSWORD",
         "poll_timeout_ms": 100,
@@ -111,12 +112,15 @@ async def test_untrusted_tls_certificate_is_rejected_without_ca_and_trusted_with
         untrusted = await preflight_unauthenticated_request(_config(base_url), "comex.sql.query")
         assert untrusted.ok is False
         assert "TLS" in untrusted.detail or "preflight" in untrusted.detail
+        assert untrusted.category == "tls_trust"
+        assert untrusted.remediation is not None
 
         trusted = await preflight_unauthenticated_request(
             _config(base_url, ca_bundle=tmp_path / "server.crt"), "comex.sql.query"
         )
         assert trusted.ok is True, trusted.detail
         assert trusted.http_version == "HTTP/1.1"
+        assert trusted.category is None
     finally:
         server.shutdown()
         server.server_close()
@@ -152,3 +156,75 @@ async def test_proxy_connection_failure_is_classified_and_does_not_leak_secret()
         assert "proxy-test-secret" not in str(info.value)
     finally:
         await client.aclose()
+
+
+class _ProxyAuthHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: Any) -> None:
+        return
+
+    def do_CONNECT(self) -> None:
+        self.send_response(407)
+        self.send_header("Proxy-Authenticate", 'Basic realm="corp-proxy"')
+        self.send_header("Content-Length", "0")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+
+async def test_local_fake_proxy_auth_failure_is_classified_as_proxy_auth() -> None:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _ProxyAuthHandler)
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+    )
+    thread.start()
+    port = int(server.server_address[1])
+    try:
+        config = _config(
+            "https://worker.hecvncomex.com/api",
+            proxy=f"http://127.0.0.1:{port}",
+            trust_env=False,
+        )
+        result = await preflight_unauthenticated_request(config, "comex.sql.query")
+        assert result.ok is False
+        assert result.category == "proxy_auth"
+        assert "407" in result.detail
+        assert "HTTP_PROXY" in (result.remediation or "")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+class _RedirectHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: Any) -> None:
+        return
+
+    def do_GET(self) -> None:
+        self.send_response(302)
+        self.send_header("Location", "https://sso.example.test/login")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+
+async def test_local_fake_redirect_is_not_followed_and_is_classified() -> None:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _RedirectHandler)
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+    )
+    thread.start()
+    port = int(server.server_address[1])
+    try:
+        config = _config(
+            f"http://127.0.0.1:{port}/api",
+            trust_env=False,
+        )
+        result = await preflight_unauthenticated_request(config, "comex.sql.query")
+        assert result.ok is False
+        assert result.status_code == 302
+        assert result.category == "redirect"
+        assert "redirects are disabled" in result.detail
+    finally:
+        server.shutdown()
+        server.server_close()

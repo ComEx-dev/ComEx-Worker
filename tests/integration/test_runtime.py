@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
+from comex_worker.conductor.models import serialized_output_bytes
 from comex_worker.connectors.base import PoolStats, QueryBatch, QueryTimings, SqlConnector
 from comex_worker.core.config import load_config
 from comex_worker.core.constants import (
@@ -15,6 +16,8 @@ from comex_worker.core.constants import (
     TASK_WORKER_HEALTHCHECK,
 )
 from comex_worker.core.errors import DatabaseConnectionError
+from comex_worker.observability.diagnostics import run_doctor
+from comex_worker.observability.metrics import compute_metrics, render_prometheus
 from comex_worker.processing.artifacts import iter_artifact_batches
 from comex_worker.processing.models import ArtifactManifest, ColumnMeta
 from comex_worker.registry.store import Registry
@@ -22,6 +25,11 @@ from comex_worker.runtime.worker import WorkerRuntime
 from comex_worker.security.secrets import SecretResolver
 from comex_worker.security.templates import load_templates
 from comex_worker.storage.manager import StorageManager
+from comex_worker.supervisor.heartbeat import (
+    HeartbeatStateStore,
+    read_runtime_compatibility_state,
+)
+from comex_worker.supervisor.status import build_host_status
 from comex_worker.tasks.executor import TaskExecutor
 from tests.fakes import FakeConductor
 from tests.helpers import wait_until, write_project
@@ -393,6 +401,92 @@ class SlowConnector(SqlConnector):
         return None
 
 
+class WideEscapedConnector(SqlConnector):
+    name = "wide-escaped"
+    supports_pagination = False
+
+    async def probe(self) -> None:
+        return None
+
+    async def stream(
+        self,
+        sql: str,
+        params: list[Any],
+        *,
+        batch_rows: int,
+        timeout_seconds: int,
+        timings: QueryTimings,
+    ) -> AsyncIterator[QueryBatch]:
+        del sql, params, batch_rows, timeout_seconds, timings
+        columns = [
+            ColumnMeta(name=f"column_{index}_" + "x" * 240, type="string") for index in range(20)
+        ]
+        row = tuple("中" + '"' * 1499 for _ in columns)
+        yield QueryBatch(columns=columns, rows=[row])
+
+    def pool_stats(self) -> PoolStats:
+        return PoolStats(in_use=0, max_connections=2)
+
+    async def aclose(self) -> None:
+        return None
+
+
+async def test_oversized_serialized_inline_result_fails_before_update(
+    tmp_path: Path, fake_conductor: FakeConductor
+) -> None:
+    def mutate(raw: dict[str, Any]) -> None:
+        raw["sql_policies"]["demo-read"]["inline_max_bytes"] = 61_440
+
+    config, registry, parts = _setup(tmp_path, fake_conductor, mutate=mutate)
+    executor = _executor(config, registry, parts["templates"], WideEscapedConnector())
+    runtime, task = await _start_runtime(config, registry, executor=executor)
+    try:
+        t = fake_conductor.enqueue(TASK_SQL_QUERY, _query_payload("req-big", "idem-big"))
+        result = await _wait_result(fake_conductor, t["taskId"])
+        assert result["status"] == "FAILED_WITH_TERMINAL_ERROR"
+        assert "E_RESOURCE_LIMIT" in result["reasonForIncompletion"]
+        assert "serialized output limit" in result["reasonForIncompletion"]
+        assert "comex.sql.extract" in result["reasonForIncompletion"]
+        assert "artifact" in result["reasonForIncompletion"]
+        assert '"' * 20 not in result["reasonForIncompletion"]
+        assert fake_conductor.updates
+        for update in fake_conductor.updates:
+            assert serialized_output_bytes(update["outputData"]) <= 65_536
+        execution = registry.recent_executions(worker_id="dev-worker-1")[0]
+        assert execution["status"] == "failed"
+        assert execution["error_code"] == "E_RESOURCE_LIMIT"
+        assert execution["retryable"] == 0
+        assert '"' * 20 not in (execution["error_message"] or "")
+    finally:
+        await _stop_runtime(runtime, task)
+
+
+async def test_legacy_oversized_pending_update_is_dropped_before_send(
+    tmp_path: Path, fake_conductor: FakeConductor
+) -> None:
+    config, registry, _parts = _setup(tmp_path, fake_conductor)
+    legacy_output = {"rows": [["x" * 70_000]]}
+    registry.upsert_pending_update(
+        worker_id="dev-worker-1",
+        task_id="task-legacy",
+        workflow_id="wf-legacy",
+        payload={
+            "workflowInstanceId": "wf-legacy",
+            "taskId": "task-legacy",
+            "status": "COMPLETED",
+            "outputData": legacy_output,
+            "workerId": "dev-worker-1",
+        },
+        error_code="E_OLD",
+    )
+    runtime, task = await _start_runtime(config, registry)
+    try:
+        await wait_until(lambda: registry.pending_update_count() == 0, timeout=5)
+        assert fake_conductor.updates == []
+    finally:
+        await _stop_runtime(runtime, task)
+
+
 async def test_retryable_error_reports_failed(
     tmp_path: Path, fake_conductor: FakeConductor
 ) -> None:
@@ -449,10 +543,104 @@ async def test_pending_outbox_delivers_after_report_failure(
         # First update failed (503) and was stored; reporter delivered via v1 exactly once.
         assert len(fake_conductor.failed_updates) == 1
         assert len(fake_conductor.results[t["taskId"]]) == 1
+        assert fake_conductor.update_paths == ["/api/tasks/update-v2", "/api/tasks"]
         await wait_until(lambda: registry.pending_update_count() == 0, timeout=4)
         execution = registry.recent_executions(worker_id="dev-worker-1")[0]
         assert execution["status"] == "completed"
         assert execution["timings"]["report_ms"] > 0
+    finally:
+        await _stop_runtime(runtime, task)
+
+
+async def test_lost_update_v2_response_recovers_via_v1_outbox_without_reexecution(
+    tmp_path: Path, fake_conductor: FakeConductor
+) -> None:
+    config, registry, parts = _setup(tmp_path, fake_conductor)
+    connector = SlowConnector(delay=0.01)
+    executor = _executor(config, registry, parts["templates"], connector)
+    fake_conductor.apply_then_fail_updates = 1
+    runtime, task = await _start_runtime(config, registry, executor=executor)
+    try:
+        t = fake_conductor.enqueue(TASK_SQL_QUERY, _query_payload("req-lost", "idem-lost"))
+        result = await _wait_result(fake_conductor, t["taskId"], timeout=8)
+        assert result["status"] == "COMPLETED"
+        await wait_until(lambda: registry.pending_update_count() == 0, timeout=4)
+        assert connector.calls == 1
+        assert fake_conductor.update_paths[:2] == ["/api/tasks/update-v2", "/api/tasks"]
+        assert len(registry.recent_executions(worker_id="dev-worker-1")) == 1
+        assert all(not path.endswith("/ack") for path in fake_conductor.request_paths)
+    finally:
+        await _stop_runtime(runtime, task)
+
+
+async def test_duplicate_terminal_conflict_retries_via_v1_outbox(
+    tmp_path: Path, fake_conductor: FakeConductor
+) -> None:
+    config, registry, _parts = _setup(tmp_path, fake_conductor)
+    fake_conductor.fail_update_v2_conflicts = 1
+    runtime, task = await _start_runtime(config, registry)
+    try:
+        t = fake_conductor.enqueue(TASK_WORKER_HEALTHCHECK, {"request_id": "req-dup-terminal"})
+        result = await _wait_result(fake_conductor, t["taskId"], timeout=8)
+        assert result["status"] == "COMPLETED"
+        await wait_until(lambda: registry.pending_update_count() == 0, timeout=4)
+        assert fake_conductor.update_paths == ["/api/tasks/update-v2", "/api/tasks"]
+        assert len(fake_conductor.results[t["taskId"]]) == 1
+    finally:
+        await _stop_runtime(runtime, task)
+
+
+async def test_drain_during_inflight_update_v2_does_not_start_returned_next_task(
+    tmp_path: Path, fake_conductor: FakeConductor
+) -> None:
+    def mutate(raw: dict[str, Any]) -> None:
+        raw["workers"][0]["concurrency"] = 1
+
+    config, registry, parts = _setup(tmp_path, fake_conductor, mutate=mutate)
+    connector = SlowConnector(delay=0.05)
+    executor = _executor(config, registry, parts["templates"], connector)
+    fake_conductor.hold_updates = True
+    runtime, task = await _start_runtime(config, registry, executor=executor)
+    try:
+        first = fake_conductor.enqueue(TASK_SQL_QUERY, _query_payload("req-race-1", "idem-race-1"))
+        second = fake_conductor.enqueue(TASK_SQL_QUERY, _query_payload("req-race-2", "idem-race-2"))
+        assert await asyncio.to_thread(fake_conductor.update_held.wait, 5)
+        runtime.request_drain()
+        fake_conductor.release_update.set()
+        await asyncio.wait_for(task, timeout=8)
+        assert connector.calls == 1
+        assert fake_conductor.results.get(second["taskId"]) is None
+        results = fake_conductor.results.get(first["taskId"], [])
+        assert results and results[-1]["status"] == "COMPLETED"
+    finally:
+        fake_conductor.release_update.set()
+        await _stop_runtime(runtime, task)
+
+
+async def test_graceful_drain_finishes_inflight_task_without_claiming_more(
+    tmp_path: Path, fake_conductor: FakeConductor
+) -> None:
+    def mutate(raw: dict[str, Any]) -> None:
+        raw["workers"][0]["concurrency"] = 1
+
+    config, registry, parts = _setup(tmp_path, fake_conductor, mutate=mutate)
+    connector = SlowConnector(delay=1.0)
+    executor = _executor(config, registry, parts["templates"], connector)
+    runtime, task = await _start_runtime(config, registry, executor=executor)
+    try:
+        first = fake_conductor.enqueue(
+            TASK_SQL_QUERY, _query_payload("req-drain-1", "idem-drain-1")
+        )
+        second = fake_conductor.enqueue(
+            TASK_SQL_QUERY, _query_payload("req-drain-2", "idem-drain-2")
+        )
+        await wait_until(lambda: connector.active == 1, timeout=4)
+        runtime.request_drain()
+        await asyncio.wait_for(task, timeout=6)
+        results = fake_conductor.results.get(first["taskId"], [])
+        assert results and results[-1]["status"] == "COMPLETED"
+        assert connector.calls == 1
+        assert fake_conductor.results.get(second["taskId"]) is None
     finally:
         await _stop_runtime(runtime, task)
 
@@ -508,3 +696,118 @@ async def test_forced_shutdown_cancels_active_task_and_stores_pending_cancel(
     assert len(pending) == 1
     assert pending[0]["payload"]["status"] == "CANCELED"
     assert pending[0]["task_id"] == t["taskId"]
+
+
+async def test_poll_426_stops_claiming_without_restart(
+    tmp_path: Path, fake_conductor: FakeConductor
+) -> None:
+    config, registry, _parts = _setup(tmp_path, fake_conductor)
+    fake_conductor.poll_status = 426
+    runtime, task = await _start_runtime(config, registry)
+    try:
+        await wait_until(
+            lambda: registry.get_worker("dev-worker-1")["service_status"] == "DEGRADED",
+            timeout=5,
+            message="worker did not degrade on version denial",
+        )
+        fake_conductor.enqueue(TASK_WORKER_HEALTHCHECK, {"request_id": "req-version-426"})
+        await asyncio.sleep(0.6)
+        polls = sum(1 for path in fake_conductor.request_paths if "/poll/batch/" in path)
+        assert polls == 1
+        assert fake_conductor.claimed == []
+        assert not task.done()
+        assert registry.get_worker("dev-worker-1")["error_code"] == "E_CONFIG"
+        marker = read_runtime_compatibility_state(config)
+        assert marker is not None
+        assert marker["present"] is True
+        assert marker["operation"] == "poll"
+        assert marker["error_code"] == "E_CONFIG"
+        assert "0.2.0" in marker["reason"]
+        status = build_host_status(config, registry, identity=None, supervisor_running=False)
+        assert status["compatibility"]["runtime_denied"] is True
+        assert status["compatibility"]["claiming_allowed"] is False
+        assert "Upgrade comex-worker" in status["compatibility"]["guidance"]
+        doctor = await run_doctor(config, offline=True)
+        checks = {check["name"]: check for check in doctor["checks"]}
+        assert checks["runtime"]["status"] == "fail"
+        assert "HTTP 426" in checks["runtime"]["cause"]
+        assert "Upgrade comex-worker" in checks["runtime"]["remediation"]
+        metrics = compute_metrics(config, registry, status["workers"])
+        assert metrics["compatibility"]["runtime_denied"] is True
+        assert "comex_worker_compatibility_denied 1" in render_prometheus(metrics)
+        await asyncio.sleep(0.5)
+        assert sum(1 for path in fake_conductor.request_paths if "/poll/batch/" in path) == polls
+    finally:
+        await _stop_runtime(runtime, task)
+
+
+async def test_update_426_retains_outbox_and_stops_claiming(
+    tmp_path: Path, fake_conductor: FakeConductor
+) -> None:
+    config, registry, _parts = _setup(tmp_path, fake_conductor)
+    fake_conductor.update_status = 426
+    runtime, task = await _start_runtime(config, registry)
+    try:
+        t = fake_conductor.enqueue(TASK_WORKER_HEALTHCHECK, {"request_id": "req-update-426"})
+        await wait_until(
+            lambda: (
+                registry.get_worker("dev-worker-1")["service_status"] == "DEGRADED"
+                and registry.pending_update_count("dev-worker-1") == 1
+            ),
+            timeout=6,
+            message="worker did not retain the denied update",
+        )
+        assert fake_conductor.results.get(t["taskId"]) is None
+        polls = sum(1 for path in fake_conductor.request_paths if "/poll/batch/" in path)
+        await asyncio.sleep(0.7)
+        assert sum(1 for path in fake_conductor.request_paths if "/poll/batch/" in path) == polls
+        pending = registry.pending_updates(worker_id="dev-worker-1")
+        assert len(pending) == 1
+        assert pending[0]["payload"]["status"] == "COMPLETED"
+        assert int(pending[0]["attempts"]) == 0
+    finally:
+        await _stop_runtime(runtime, task)
+
+
+async def test_heartbeat_upgrade_required_blocks_claiming_until_cleared(
+    tmp_path: Path, fake_conductor: FakeConductor
+) -> None:
+    config, registry, _parts = _setup(tmp_path, fake_conductor)
+    store = HeartbeatStateStore(config)
+    store.write(
+        {
+            "present": True,
+            "upgrade_required": True,
+            "min_worker_version": "0.9.0",
+            "contract_version": "1.0.0",
+            "contract_version_compatibility": "ok",
+            "claiming_allowed": False,
+        }
+    )
+    runtime, task = await _start_runtime(config, registry)
+    try:
+        await wait_until(
+            lambda: registry.get_worker("dev-worker-1")["service_status"] == "DEGRADED",
+            timeout=5,
+            message="worker did not degrade on heartbeat upgrade requirement",
+        )
+        pending = fake_conductor.enqueue(
+            TASK_WORKER_HEALTHCHECK, {"request_id": "req-upgrade-required"}
+        )
+        await asyncio.sleep(1.2)
+        assert fake_conductor.claimed == []
+        assert registry.get_worker("dev-worker-1")["error_code"] == "E_CONFIG"
+        store.write(
+            {
+                "present": True,
+                "upgrade_required": False,
+                "min_worker_version": "0.2.0",
+                "contract_version": "1.0.0",
+                "contract_version_compatibility": "ok",
+                "claiming_allowed": True,
+            }
+        )
+        result = await _wait_result(fake_conductor, pending["taskId"], timeout=8)
+        assert result["status"] == "COMPLETED"
+    finally:
+        await _stop_runtime(runtime, task)

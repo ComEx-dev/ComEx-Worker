@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from conductor.client.http.models.task import Task as SdkTask
 from conductor.client.http.models.task_result import TaskResult as SdkTaskResult
+from pydantic import ValidationError
 
-from comex_worker.conductor.models import ConductorTask, TaskResultPayload
+from comex_worker.conductor.models import ConductorTask, TaskExecLog, TaskResultPayload
 from tests.fakes import make_task
 
 
@@ -54,6 +56,55 @@ def test_task_result_status_literals_are_conductor_station_values() -> None:
     ):
         payload = TaskResultPayload(workflow_instance_id="wf", task_id="task", status=status)
         assert payload.status == status
+
+
+def test_task_result_rejects_unknown_and_unsupported_fields() -> None:
+    base = {
+        "workflowInstanceId": "wf-1",
+        "taskId": "task-1",
+        "status": "COMPLETED",
+        "outputData": {},
+    }
+    for extra in (
+        {"unknownField": 1},
+        {"externalOutputPayloadStoragePath": "path"},
+        {"subWorkflowId": "wf-2"},
+    ):
+        with pytest.raises(ValidationError):
+            TaskResultPayload.model_validate({**base, **extra})
+    with pytest.raises(ValidationError):
+        TaskExecLog.model_validate({"log": "ok", "unknownField": 1})
+
+
+def test_task_result_field_bounds_and_supports_cancellation() -> None:
+    base = {
+        "workflowInstanceId": "wf-1",
+        "taskId": "task-1",
+        "status": "COMPLETED",
+        "outputData": {},
+    }
+    assert TaskResultPayload.model_validate({**base, "reasonForIncompletion": "x" * 1024})
+    with pytest.raises(ValidationError):
+        TaskResultPayload.model_validate({**base, "reasonForIncompletion": "x" * 1025})
+    assert TaskResultPayload.model_validate({**base, "callbackAfterSeconds": 3600})
+    for invalid in (-1, 3601):
+        with pytest.raises(ValidationError):
+            TaskResultPayload.model_validate({**base, "callbackAfterSeconds": invalid})
+    with pytest.raises(ValidationError):
+        TaskResultPayload.model_validate({**base, "status": "BOGUS"})
+    with pytest.raises(ValidationError):
+        TaskResultPayload.model_validate({**base, "logs": [{"log": "ok"}] * 101})
+    with pytest.raises(ValidationError):
+        TaskResultPayload.model_validate({**base, "logs": [{"log": "x" * 4097}]})
+    payload = TaskResultPayload.model_validate(
+        {
+            **base,
+            "supportsCancellation": True,
+            "logs": [{"log": "ok", "createdTime": 1700000000000}],
+        }
+    ).payload()
+    assert payload["supportsCancellation"] is True
+    assert payload["logs"] == [{"log": "ok", "createdTime": 1700000000000}]
 
 
 def test_probe_payload_shapes_do_not_carry_secrets() -> None:

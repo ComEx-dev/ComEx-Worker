@@ -7,6 +7,7 @@ from typing import Any
 import structlog
 
 from comex_worker.core.config import TracingConfig
+from comex_worker.core.constants import VERSION
 
 logger = structlog.get_logger(__name__)
 
@@ -53,7 +54,7 @@ class TracingHandle:
                 )
             trace.set_tracer_provider(provider)
             self._provider = provider
-            self._tracer = trace.get_tracer("comex_worker", "0.1.0")
+            self._tracer = trace.get_tracer("comex_worker", VERSION)
         except Exception as exc:
             logger.warning("tracing.setup_failed", error_type=type(exc).__name__)
             self._enabled = False

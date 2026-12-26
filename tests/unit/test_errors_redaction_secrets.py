@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from contextlib import suppress
 from pathlib import Path
@@ -17,7 +18,9 @@ from comex_worker.core.errors import (
     SqlPolicyError,
 )
 from comex_worker.core.redaction import GLOBAL_REDACTOR, Redactor, redact_text, redact_value
+from comex_worker.credentials.store import CredentialStore
 from comex_worker.security.secrets import SecretResolver, validate_secret_ref
+from tests.helpers import write_credential
 
 
 def test_error_taxonomy_and_required_fields() -> None:
@@ -148,3 +151,52 @@ def test_error_messages_are_safe_and_unmodified() -> None:
     err = ComexError("Service unavailable", code=ErrorCode.NETWORK, retryable=True)
     assert err.to_dict()["message"] == "Service unavailable"
     assert isinstance(err, Exception)
+
+
+def test_redaction_of_api_key_and_device_secret_headers() -> None:
+    redactor = Redactor()
+    api_key = "cw_" + "B" * 43
+    device_secret = "es_" + "C" * 43
+    text = (
+        f"apikey: {api_key}\nX-Enrollment-Secret: {device_secret}\n"
+        f"Authorization: Bearer abcdefghijklmnop\n"
+    )
+    redacted = redactor.redact_text(text)
+    for forbidden in (api_key, device_secret, "abcdefghijklmnop"):
+        assert forbidden not in redacted
+    assert redacted.count("[REDACTED]") >= 2
+    mapped = redactor.redact_value({"apikey": api_key, "x-enrollment-secret": device_secret})
+    assert mapped == {"apikey": "[REDACTED]", "x-enrollment-secret": "[REDACTED]"}
+
+
+def test_credential_file_load_validates_mode_identity_and_redacts(tmp_path: Path) -> None:
+    path = tmp_path / "credential.json"
+    api_key = "cw_" + "D" * 43
+    write_credential(path, api_key=api_key)
+    credential = CredentialStore.from_ref(f"file:{path}").read()
+    assert credential is not None
+    assert credential.worker_id == "11111111-1111-4111-8111-111111111111"
+    assert api_key not in repr(credential)
+    assert api_key not in str(redact_text(f"leak {api_key}"))
+    if os.name != "nt":
+        os.chmod(path, 0o644)
+        with pytest.raises(ConfigError, match="permissions"):
+            CredentialStore.from_ref(f"file:{path}").read()
+
+
+def test_credential_load_fails_closed_on_missing_or_malformed_record(
+    tmp_path: Path,
+) -> None:
+    store = CredentialStore.from_ref(f"file:{tmp_path / 'missing.json'}")
+    assert store.read() is None
+    bad = tmp_path / "bad.json"
+    bad.write_text("{", encoding="utf-8")
+    os.chmod(bad, 0o600)
+    with pytest.raises(ConfigError, match="corrupt"):
+        CredentialStore.from_ref(f"file:{bad}").read()
+    bad.write_text(json.dumps({"schema_version": 1, "api_key": "not-a-key"}), encoding="utf-8")
+    with pytest.raises(ConfigError, match="invalid") as info:
+        CredentialStore.from_ref(f"file:{bad}").read()
+    assert "not-a-key" not in str(info.value)
+    with pytest.raises(ConfigError, match=r"Unsupported conductor\.credential_ref scheme"):
+        CredentialStore.from_ref("env:KEY")

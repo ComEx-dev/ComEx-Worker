@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "comex-worker"
-version = "0.1.0"
+version = "0.2.0"
 description = "Secure distributed execution runtime between Conductor OSS and private corporate resources"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -95,6 +95,7 @@ ignore = ["E501", "S101", "S110", "ASYNC109", "B008", "RUF012", "SIM105"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["B017", "S105", "S106", "S107", "S311", "S603", "S607", "SIM117", "S112", "ASYNC230"]
+"scripts/conductor/**" = ["S310", "S603"]
 "src/comex_worker/services/**" = ["S603", "S607"]
 "src/comex_worker/supervisor/launcher.py" = ["S603"]
 "src/comex_worker/core/config.py" = ["S105"]

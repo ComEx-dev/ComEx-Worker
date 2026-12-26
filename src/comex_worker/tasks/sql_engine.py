@@ -16,6 +16,7 @@ from comex_worker.core.config import (
     SQLPolicyConfig,
     StorageDestinationConfig,
 )
+from comex_worker.core.constants import INLINE_OUTPUT_GUIDANCE
 from comex_worker.core.errors import (
     AuthorizationError,
     DataProcessingError,
@@ -430,7 +431,7 @@ async def collect_inline(
                         raise DataProcessingError("SQL result row width changed between batches")
                     if row_count + 1 > limits.max_rows:
                         raise ResourceLimitError(
-                            "Query result exceeded the row limit; use comex.sql.extract for large results"
+                            "Query result exceeded the inline row limit; " + INLINE_OUTPUT_GUIDANCE
                         )
                     safe_row = [json_safe(value) for value in row]
                     approx_bytes += (
@@ -446,7 +447,7 @@ async def collect_inline(
                     )
                     if approx_bytes > limits.max_bytes:
                         raise ResourceLimitError(
-                            "Query result exceeded the inline byte limit; use comex.sql.extract"
+                            "Query result exceeded the inline byte limit; " + INLINE_OUTPUT_GUIDANCE
                         )
                     rows.append(safe_row)
                     row_count += 1
@@ -459,7 +460,7 @@ async def collect_inline(
     )
     if exact_bytes > limits.max_bytes:
         raise ResourceLimitError(
-            "Query result exceeded the inline byte limit; use comex.sql.extract"
+            "Query result exceeded the inline byte limit; " + INLINE_OUTPUT_GUIDANCE
         )
     return columns, rows, row_count
 

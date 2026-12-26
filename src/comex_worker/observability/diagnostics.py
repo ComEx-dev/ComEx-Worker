@@ -5,7 +5,11 @@ import getpass
 import os
 import platform
 import socket
+import stat
+import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any, Literal
 from urllib.parse import urlsplit
 from urllib.request import getproxies, proxy_bypass
@@ -15,15 +19,37 @@ from comex_worker.conductor.client import (
     preflight_unauthenticated_request,
 )
 from comex_worker.connectors.factory import create_connector
-from comex_worker.core.config import AppConfig, ConductorConfig
+from comex_worker.core.config import AppConfig, ConductorConfig, config_to_public_dict
+from comex_worker.core.constants import (
+    CANONICAL_HEARTBEAT_URL,
+    CANONICAL_MANAGEMENT_URL,
+    CANONICAL_REGISTRATION_URL,
+    CANONICAL_SERVER_URL,
+    COMPATIBILITY_GUIDANCE,
+    CONTRACT_VERSION,
+    SUPPORTED_WORKER_VERSION_MAX_EXCLUSIVE,
+    SUPPORTED_WORKER_VERSION_MIN,
+    VERSION,
+)
 from comex_worker.core.errors import (
     ComexError,
     ErrorCode,
 )
 from comex_worker.core.identity import os_name
+from comex_worker.core.versioning import version_in_range
+from comex_worker.credentials.store import CredentialStore
 from comex_worker.security.secrets import SecretResolver
 from comex_worker.security.templates import load_templates
+from comex_worker.security.tls import build_ssl_context, resolve_ca_bundle
+from comex_worker.services.instances import (
+    default_service_account,
+    preflight_instance,
+)
 from comex_worker.storage.manager import StorageManager
+from comex_worker.supervisor.heartbeat import (
+    read_heartbeat_state,
+    read_runtime_compatibility_state,
+)
 
 CheckStatus = Literal["pass", "fail", "skip", "warn"]
 
@@ -92,6 +118,9 @@ class _Collector:
 
     def skip(self, name: str, category: str, detail: str) -> None:
         self.add(Check(name, category, "skip", "unavailable", detail))
+
+    def warn(self, name: str, category: str, detail: str, **kwargs: Any) -> None:
+        self.add(Check(name, category, "warn", "measured", detail, **kwargs))
 
 
 def current_identity() -> str:
@@ -170,11 +199,48 @@ async def _tcp(host: str, port: int, timeout: float = 5.0) -> None:
         pass
 
 
-async def _network_checks(config: AppConfig, collector: _Collector, task_type: str) -> None:
+async def _network_checks(
+    config: AppConfig, collector: _Collector, task_type: str
+) -> dict[str, Any]:
+    started = time.perf_counter()
     conductor = config.conductor
     host, port, via_proxy = _conductor_target(conductor)
     # Proxy resolution and reachability
     proxy_details = _proxy_details(conductor)
+    facts: dict[str, Any] = {
+        "conductor_url": _sanitized_url(conductor.base_url),
+        "heartbeat_url": _sanitized_url(conductor.heartbeat_url),
+        "registration_url": _sanitized_url(config.registration.base_url),
+        "host": host,
+        "port": port,
+        "via_proxy": via_proxy,
+        "proxy_sources": [{"source": source, "url": url} for source, url in proxy_details],
+        "timings_ms": {},
+    }
+    timings: dict[str, float] = facts["timings_ms"]
+    proxy_env = getproxies()
+    proxy_env_configured = any(
+        proxy_env.get(key) for key in (conductor.base_url.split(":", 1)[0], "http", "https", "all")
+    )
+    if conductor.trust_env and proxy_env_configured and proxy_bypass(host):
+        collector.fail(
+            "proxy_bypass",
+            "network",
+            f"{host} is excluded by NO_PROXY while a proxy is configured; worker traffic "
+            "must not bypass the required corporate proxy/Zscaler path",
+            cause="NO_PROXY bypasses the configured corporate proxy for the Conductor host",
+            remediation=(
+                "Remove the Conductor worker host from NO_PROXY/NO_PROXY env; never bypass "
+                "Zscaler for worker traffic. Keep only local loopback exclusions."
+            ),
+            owner="corporate-it",
+        )
+    else:
+        collector.pass_(
+            "proxy_bypass",
+            "network",
+            f"{host} is not bypassing the configured proxy path",
+        )
     if not proxy_details:
         collector.skip(
             "proxy",
@@ -182,6 +248,7 @@ async def _network_checks(config: AppConfig, collector: _Collector, task_type: s
             "No explicit or environment HTTP proxy is configured for Conductor; direct connection path",
         )
     else:
+        proxy_started = time.perf_counter()
         proxy_hosts: list[tuple[str, int, str]] = []
         for source, url in proxy_details:
             parts = urlsplit(url)
@@ -193,9 +260,14 @@ async def _network_checks(config: AppConfig, collector: _Collector, task_type: s
         for proxy_host, proxy_port, source in proxy_hosts:
             try:
                 await _resolve(proxy_host, proxy_port)
+            except (OSError, TimeoutError) as exc:
+                failures.append(f"{proxy_host}:{proxy_port} ({source}; DNS {type(exc).__name__})")
+                continue
+            try:
                 await _tcp(proxy_host, proxy_port)
             except (OSError, TimeoutError) as exc:
-                failures.append(f"{proxy_host}:{proxy_port} ({source}; {type(exc).__name__})")
+                failures.append(f"{proxy_host}:{proxy_port} ({source}; TCP {type(exc).__name__})")
+        timings["proxy_check_ms"] = round((time.perf_counter() - proxy_started) * 1000.0, 3)
         if failures:
             collector.fail(
                 "proxy",
@@ -215,14 +287,19 @@ async def _network_checks(config: AppConfig, collector: _Collector, task_type: s
             )
 
     # DNS
+    dns_started = time.perf_counter()
     try:
         addresses = await _resolve(host, port)
+        timings["dns_ms"] = round((time.perf_counter() - dns_started) * 1000.0, 3)
+        facts["dns_addresses"] = addresses[:3]
         collector.pass_(
             "dns_conductor",
             "network",
             f"Resolved {host} to {len(addresses)} address(es): {', '.join(addresses[:3])}",
         )
     except (OSError, TimeoutError) as exc:
+        timings["dns_ms"] = round((time.perf_counter() - dns_started) * 1000.0, 3)
+        facts["dns_failure"] = type(exc).__name__
         collector.fail(
             "dns_conductor",
             "network",
@@ -242,10 +319,13 @@ async def _network_checks(config: AppConfig, collector: _Collector, task_type: s
             "Conductor is routed through the configured proxy; proxy TCP reachability is checked separately",
         )
     else:
+        tcp_started = time.perf_counter()
         try:
             await _tcp(host, port)
+            timings["tcp_ms"] = round((time.perf_counter() - tcp_started) * 1000.0, 3)
             collector.pass_("tcp_conductor", "network", f"TCP {host}:{port} connected")
         except (OSError, TimeoutError) as exc:
+            timings["tcp_ms"] = round((time.perf_counter() - tcp_started) * 1000.0, 3)
             collector.fail(
                 "tcp_conductor",
                 "network",
@@ -257,55 +337,125 @@ async def _network_checks(config: AppConfig, collector: _Collector, task_type: s
             )
 
     # TLS + HTTP/1.1 + gateway challenge, without credentials
+    preflight_started = time.perf_counter()
     preflight = await preflight_unauthenticated_request(conductor, task_type)
+    preflight_latency = preflight.latency_ms
+    if preflight_latency is None:
+        preflight_latency = round((time.perf_counter() - preflight_started) * 1000.0, 3)
+    timings["preflight_ms"] = preflight_latency
+    facts["http_version"] = preflight.http_version
+    facts["status_code"] = preflight.status_code
+    facts["tls_failure_category"] = preflight.category
     if preflight.ok:
         collector.pass_(
             "tls_conductor",
             "tls",
-            f"{preflight.detail}; http_version={preflight.http_version}; status={preflight.status_code}; realm={preflight.auth_realm}",
+            f"{preflight.detail}; http_version={preflight.http_version}; "
+            f"status={preflight.status_code}; latency_ms={preflight_latency}",
         )
     else:
         collector.fail(
             "tls_conductor",
             "tls",
-            preflight.detail,
-            cause="Conductor HTTPS/1.1 preflight failed (transport, certificate chain, redirect, or gateway challenge)",
-            remediation=(
+            f"{preflight.detail}; category={preflight.category}; latency_ms={preflight_latency}",
+            cause=preflight.category
+            or "Conductor HTTPS/1.1 preflight failed (transport, certificate chain, redirect, or key-auth challenge)",
+            remediation=preflight.remediation
+            or (
                 "Confirm the approved corporate CA bundle includes the issuing chain, TLS verification stays enabled, "
-                "HTTP/2 is disabled for the worker, and the gateway returns HTTP/1.1 401 with the configured realm."
+                "HTTP/2 is disabled for the worker, and the gateway returns an APISIX key-auth HTTP/1.1 401 without a Basic realm."
             ),
             owner="corporate-it",
             retryable=True,
         )
 
+    if preflight.server_time:
+        try:
+            server_time = parsedate_to_datetime(preflight.server_time)
+            if server_time.tzinfo is None:
+                server_time = server_time.replace(tzinfo=UTC)
+            skew_seconds = abs((datetime.now(UTC) - server_time).total_seconds())
+        except (TypeError, ValueError):
+            collector.skip(
+                "clock", "network", "Gateway Date header is unreadable; clock skew not measured"
+            )
+        else:
+            if skew_seconds > 60:
+                collector.warn(
+                    "clock",
+                    "network",
+                    f"Local clock differs from gateway time by {round(skew_seconds)}s; TLS and JWT/clock checks may fail",
+                    cause="Host clock skew exceeds 60s",
+                    remediation="Enable NTP/time synchronization on the worker host.",
+                    owner="corporate-it",
+                )
+            else:
+                collector.pass_(
+                    "clock",
+                    "network",
+                    f"Local clock differs from gateway time by {round(skew_seconds)}s",
+                )
+
     # Authenticated count=0 poll: validates credentials without claiming work
+    auth_started = time.perf_counter()
     try:
-        client = ConductorClient(conductor, SecretResolver())
+        client = ConductorClient(
+            conductor,
+            SecretResolver(),
+            worker_id=config.registration.worker_id,
+            credential_store=CredentialStore.default(config),
+        )
     except ComexError as exc:
         collector.fail(
             "conductor_auth",
             "authentication",
             f"Worker credentials unavailable ({exc.code.value}: {exc.message})",
-            cause="Secret reference could not be resolved or TLS configuration is invalid",
-            remediation="Provide COMEX_WORKER_PASSWORD (or the configured secret reference) to the service environment.",
+            cause="Credential store could not be loaded, worker identity mismatched, or TLS configuration is invalid",
+            remediation=(
+                "Enroll the instance with 'comex-worker register' (or fix conductor.credential_ref/"
+                "registration.worker_id); never place the API key in config or logs."
+            ),
             owner="platform",
         )
     else:
         try:
             auth = await client.probe_authenticated(task_type)
+            auth_latency = auth.latency_ms
+            if auth_latency is None:
+                auth_latency = round((time.perf_counter() - auth_started) * 1000.0, 3)
+            timings["auth_ms"] = auth_latency
+            facts["auth_status_code"] = auth.status_code
+            facts["auth_failure_category"] = auth.category
             if auth.ok:
                 collector.pass_(
                     "conductor_auth",
                     "authentication",
                     "Authenticated count=0 poll accepted (no task claimed)",
                 )
+            elif auth.status_code == 426:
+                collector.fail(
+                    "conductor_auth",
+                    "authentication",
+                    f"{auth.detail}; category={auth.category}; latency_ms={auth_latency}",
+                    cause="Platform rejected the worker version (HTTP 426 WORKER_VERSION_UNSUPPORTED)",
+                    remediation=(
+                        "Upgrade comex-worker to a supported version, restart the instance, "
+                        "and rerun doctor; see docs/operations/runbook.md (Upgrade and rollback)."
+                    ),
+                    owner="platform",
+                    retryable=False,
+                )
             else:
                 collector.fail(
                     "conductor_auth",
                     "authentication",
-                    auth.detail,
-                    cause="Gateway rejected the worker identity or poll route",
-                    remediation="Verify worker username/password against the gateway htpasswd and the allowed task route.",
+                    f"{auth.detail}; category={auth.category}; latency_ms={auth_latency}",
+                    cause=auth.category or "Gateway rejected the worker identity or poll route",
+                    remediation=auth.remediation
+                    or (
+                        "Verify the instance API key/credential is active, the worker ID matches the server-issued "
+                        "identity, and the task type is allowed for this worker."
+                    ),
                     owner="corporate-it",
                     retryable=auth.status_code is None or auth.status_code >= 500,
                 )
@@ -337,6 +487,8 @@ async def _network_checks(config: AppConfig, collector: _Collector, task_type: s
                 owner="corporate-it",
                 retryable=True,
             )
+    timings["total_ms"] = round((time.perf_counter() - started) * 1000.0, 3)
+    return facts
 
 
 async def _sql_probe_checks(config: AppConfig, collector: _Collector) -> None:
@@ -404,6 +556,317 @@ async def _sql_probe_checks(config: AppConfig, collector: _Collector) -> None:
                 await connector.aclose()
 
 
+def _account_uid(account: str) -> int | None:
+    if os.name == "nt":
+        return None
+    import pwd
+
+    try:
+        return pwd.getpwnam(account).pw_uid
+    except KeyError:
+        return None
+
+
+def _mode(value: int) -> str:
+    return oct(stat.S_IMODE(value))
+
+
+def _permission_checks(config: AppConfig, collector: _Collector) -> None:
+    if os.name == "nt":
+        collector.skip("permissions", "identity", "POSIX permission checks are Linux-only")
+        return
+    account = config.host.service_account
+    if account is None:
+        collector.skip(
+            "state_permissions",
+            "identity",
+            "host.service_account is not pinned; POSIX permission verification skipped",
+        )
+        collector.skip(
+            "config_permissions",
+            "identity",
+            "host.service_account is not pinned; POSIX permission verification skipped",
+        )
+        collector.skip(
+            "credential_permissions",
+            "identity",
+            "host.service_account is not pinned; POSIX permission verification skipped",
+        )
+        return
+    expected_uid = _account_uid(account)
+    if expected_uid is None:
+        expected_uid = _account_uid(default_service_account(config.host.instance_id))
+    if expected_uid is None:
+        collector.fail(
+            "state_permissions",
+            "identity",
+            f"Service account {account!r} could not be resolved on this host",
+            cause="Configured POSIX service account/group does not exist",
+            remediation="Create the per-instance service account or fix host.service_account.",
+        )
+        collector.skip(
+            "config_permissions",
+            "identity",
+            "Service account could not be resolved for ownership verification",
+        )
+        collector.skip(
+            "credential_permissions",
+            "identity",
+            "Service account could not be resolved for ownership verification",
+        )
+        return
+
+    state_dir = config.host.state_dir
+    if not state_dir.exists():
+        collector.fail(
+            "state_permissions",
+            "identity",
+            f"State directory {state_dir} is missing",
+            cause="State directory was not created for this instance",
+            remediation="Run service install/install.sh for this instance and verify ownership.",
+        )
+    else:
+        info = state_dir.stat()
+        problems: list[str] = []
+        if stat.S_IMODE(info.st_mode) != 0o700:
+            problems.append(f"mode={_mode(info.st_mode)} expected=0o700")
+        if expected_uid is not None and info.st_uid != expected_uid:
+            problems.append(f"owner_uid={info.st_uid} expected={expected_uid}")
+        if problems:
+            collector.fail(
+                "state_permissions",
+                "identity",
+                f"State directory {state_dir} has unsafe permissions: " + ", ".join(problems),
+                cause="State directory is not restricted to the service account",
+                remediation="Set state_dir mode 0700 owned by the instance service account.",
+            )
+        else:
+            collector.pass_(
+                "state_permissions",
+                "identity",
+                f"State directory {state_dir} mode={_mode(info.st_mode)} owner_uid={info.st_uid}",
+            )
+
+    config_path = config.source_path
+    if config_path is None:
+        collector.skip("config_permissions", "identity", "Configuration source path is unavailable")
+    elif not config_path.exists():
+        collector.fail(
+            "config_permissions",
+            "identity",
+            "Configuration file is missing",
+            remediation="Point --config at the installed per-instance YAML file.",
+        )
+    else:
+        info = config_path.stat()
+        mode = stat.S_IMODE(info.st_mode)
+        problems = []
+        if mode & 0o007:
+            problems.append(f"world_access={_mode(mode)}")
+        if mode & 0o020:
+            problems.append(f"group_writable={_mode(mode)}")
+        if expected_uid is not None and info.st_uid not in {0, expected_uid}:
+            problems.append(f"owner_uid={info.st_uid} expected=0 or {expected_uid}")
+        if problems:
+            collector.fail(
+                "config_permissions",
+                "identity",
+                "Configuration file permissions are unsafe: " + ", ".join(problems),
+                cause="Configuration file is accessible beyond the service account/administrators",
+                remediation="Set the instance config to 0640 root:<service-group>.",
+            )
+        else:
+            collector.pass_(
+                "config_permissions",
+                "identity",
+                f"Configuration file mode={_mode(mode)} owner_uid={info.st_uid}",
+            )
+
+    try:
+        store = CredentialStore.default(config)
+    except ComexError as exc:
+        collector.skip(
+            "credential_permissions",
+            "authentication",
+            f"Credential store unavailable in this environment ({exc.code.value})",
+        )
+        return
+    if store.store_type == "systemd":
+        collector.skip(
+            "credential_permissions",
+            "authentication",
+            "systemd credentials are managed read-only by the service manager",
+        )
+        return
+    credential_path = store.path
+    if not credential_path.exists():
+        collector.skip(
+            "credential_permissions",
+            "authentication",
+            "Credential record is not installed yet",
+        )
+        return
+    if credential_path.is_symlink():
+        collector.fail(
+            "credential_permissions",
+            "authentication",
+            "Credential record is a symlink; refusing to trust it",
+            remediation="Replace the symlink with a service-owned 0600 credential file.",
+        )
+        return
+    info = credential_path.stat()
+    problems = []
+    if stat.S_IMODE(info.st_mode) != 0o600:
+        problems.append(f"mode={_mode(info.st_mode)} expected=0o600")
+    if expected_uid is not None and info.st_uid != expected_uid:
+        problems.append(f"owner_uid={info.st_uid} expected={expected_uid}")
+    if config.conductor.credential_ref == "credential:default":
+        parent = credential_path.parent
+        parent_info = parent.stat() if parent.exists() else None
+        if parent_info is None or stat.S_IMODE(parent_info.st_mode) != 0o700:
+            problems.append("credential directory mode must be 0o700")
+        elif expected_uid is not None and parent_info.st_uid != expected_uid:
+            problems.append("credential directory owner must be the service account")
+    if problems:
+        collector.fail(
+            "credential_permissions",
+            "authentication",
+            "Credential permissions are unsafe: " + ", ".join(problems),
+            cause="Credential file/directory is readable beyond the service account",
+            remediation="Set credential directory 0700 and credential file 0600 owned by the service account.",
+        )
+    else:
+        collector.pass_(
+            "credential_permissions",
+            "authentication",
+            f"Credential store permissions are restrictive mode={_mode(info.st_mode)}",
+        )
+
+
+def _ca_bundle_check(config: AppConfig, collector: _Collector) -> None:
+    bundle = resolve_ca_bundle(config.conductor.ca_bundle)
+    if bundle is None:
+        collector.skip(
+            "ca_bundle",
+            "tls",
+            "No explicit CA bundle configured; platform trust store is used",
+        )
+        return
+    try:
+        build_ssl_context(
+            config.conductor.ca_bundle,
+            client_cert=config.conductor.client_cert,
+            client_key=config.conductor.client_key,
+        )
+    except ComexError as exc:
+        collector.fail(
+            "ca_bundle",
+            "tls",
+            f"{exc.code.value}: {exc.message}",
+            cause="Configured CA bundle is missing, unreadable or invalid",
+            remediation=(
+                "Install the approved corporate CA bundle at the configured path; include the renewed "
+                "Zscaler root with critical Basic Constraints (the legacy root fails strict OpenSSL "
+                "verification). Keep TLS verification enabled and restart/reload the service."
+            ),
+            owner="corporate-it",
+        )
+    else:
+        collector.pass_(
+            "ca_bundle",
+            "tls",
+            f"CA bundle loaded and verified from {bundle}; TLS verification stays enabled "
+            "(legacy Zscaler root without critical Basic Constraints is rejected by OpenSSL)",
+        )
+
+
+def _instance_preflight_check(config: AppConfig, collector: _Collector) -> None:
+    if config.source_path is None:
+        collector.skip(
+            "instance_preflight",
+            "configuration",
+            "Configuration source path is unavailable for sibling instance scan",
+        )
+        return
+    conflicts = preflight_instance(config, config.source_path)
+    if conflicts:
+        collector.fail(
+            "instance_preflight",
+            "configuration",
+            "Sibling instance conflict: " + "; ".join(conflicts),
+            cause="Another instance config shares instance_id, state_dir, control_port or credential path",
+            remediation="Give each host-local instance a unique instance_id, state_dir, control_port and credential path.",
+        )
+    else:
+        collector.pass_(
+            "instance_preflight",
+            "configuration",
+            f"Instance {config.host.instance_id!r} has unique paths, port and credential",
+        )
+
+
+def _fixed_endpoints_check(config: AppConfig, collector: _Collector) -> None:
+    if config.host.environment == "development":
+        collector.skip(
+            "fixed_endpoints",
+            "configuration",
+            "Development environment allows local non-canonical endpoint URLs",
+        )
+        return
+    expected = (
+        ("conductor.base_url", config.conductor.base_url, CANONICAL_SERVER_URL),
+        ("conductor.heartbeat_url", config.conductor.heartbeat_url, CANONICAL_HEARTBEAT_URL),
+        ("registration.base_url", config.registration.base_url, CANONICAL_REGISTRATION_URL),
+        (
+            "registration.management_url",
+            config.registration.management_url,
+            CANONICAL_MANAGEMENT_URL,
+        ),
+    )
+    mismatches = [
+        f"{label} must equal {canonical}"
+        for label, actual, canonical in expected
+        if actual != canonical
+    ]
+    if mismatches:
+        collector.fail(
+            "fixed_endpoints",
+            "configuration",
+            "; ".join(mismatches),
+            cause="Worker endpoint configuration differs from the fixed corporate endpoints",
+            remediation=(
+                "Use the fixed worker endpoints: "
+                f"{CANONICAL_SERVER_URL}, {CANONICAL_HEARTBEAT_URL}, "
+                f"{CANONICAL_REGISTRATION_URL}; do not derive URLs from WM_* env."
+            ),
+        )
+    else:
+        collector.pass_(
+            "fixed_endpoints",
+            "configuration",
+            "Worker, heartbeat and registration URLs match the fixed endpoints",
+        )
+
+
+def build_support_bundle(config: AppConfig, doctor: dict[str, Any]) -> dict[str, Any]:
+    """Redacted support bundle: config references, platform facts, doctor network diagnostics."""
+    from comex_worker import __version__
+
+    return {
+        "schema_version": 1,
+        "generated_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+        "version": __version__,
+        "platform": {
+            "python": platform.python_version(),
+            "os": os_name(),
+            "hostname": socket.gethostname(),
+        },
+        "config": config_to_public_dict(config),
+        "doctor": doctor,
+        "redaction": "Secrets, credentials, SQL text/parameters/rows, registry and outbox are excluded",
+    }
+
+
 async def run_doctor(
     config: AppConfig,
     *,
@@ -428,11 +891,102 @@ async def run_doctor(
             "identity",
             f"Current identity={identity}; expected={expected or 'any (not pinned in config)'}",
         )
-    collector.pass_(
-        "runtime",
-        "platform",
-        f"python={platform.python_version()}; os={os_name()}; host={socket.gethostname()}",
+    supported_max = (
+        f"<{SUPPORTED_WORKER_VERSION_MAX_EXCLUSIVE}"
+        if SUPPORTED_WORKER_VERSION_MAX_EXCLUSIVE
+        else "no-max"
     )
+    runtime_detail = (
+        f"comex-worker={VERSION}; contract_version={CONTRACT_VERSION}; "
+        f"supported_worker_versions>={SUPPORTED_WORKER_VERSION_MIN} ({supported_max}); "
+        f"python={platform.python_version()}; os={os_name()}; host={socket.gethostname()}"
+    )
+    runtime_compat = read_runtime_compatibility_state(config)
+    runtime_denied = isinstance(runtime_compat, dict) and bool(runtime_compat.get("present"))
+    if runtime_denied and runtime_compat is not None:
+        runtime_detail += (
+            f"; runtime_denial={runtime_compat.get('reason') or 'platform rejected worker version'}"
+            f" operation={runtime_compat.get('operation') or '-'}"
+        )
+    if runtime_denied or not version_in_range(
+        VERSION, SUPPORTED_WORKER_VERSION_MIN, SUPPORTED_WORKER_VERSION_MAX_EXCLUSIVE
+    ):
+        collector.fail(
+            "runtime",
+            "platform",
+            runtime_detail,
+            cause=(
+                "Platform denied the worker runtime compatibility (HTTP 426) or this build is "
+                "outside the pinned supported version window"
+            ),
+            remediation=(
+                COMPATIBILITY_GUIDANCE
+                if runtime_denied
+                else "Install a supported comex-worker release, restart the instance, and rerun doctor."
+            ),
+        )
+    else:
+        collector.pass_("runtime", "platform", runtime_detail)
+    _instance_preflight_check(config, collector)
+    _fixed_endpoints_check(config, collector)
+    _permission_checks(config, collector)
+    _ca_bundle_check(config, collector)
+    heartbeat = read_heartbeat_state(config)
+    if not isinstance(heartbeat, dict) or not heartbeat.get("present"):
+        collector.skip(
+            "heartbeat",
+            "platform",
+            "No Worker Management heartbeat state recorded for this instance",
+        )
+    else:
+        heartbeat_detail = (
+            f"state={heartbeat.get('state')} last_success={heartbeat.get('last_success_at') or '-'} "
+            f"rotation_requested={heartbeat.get('rotation_requested')} "
+            f"upgrade_required={heartbeat.get('upgrade_required')} "
+            f"min_worker_version={heartbeat.get('min_worker_version') or '-'} "
+            f"contract_version={heartbeat.get('contract_version') or '-'} "
+            f"contract_version_supported={heartbeat.get('contract_version_supported')} "
+            f"contract_version_compatibility={heartbeat.get('contract_version_compatibility') or '-'} "
+            f"claiming_allowed={heartbeat.get('claiming_allowed')} "
+            f"clock_skew_seconds={heartbeat.get('clock_skew_seconds')}"
+        )
+        if heartbeat.get("auth_failed"):
+            collector.fail(
+                "heartbeat",
+                "authentication",
+                heartbeat_detail + " auth_failed=true",
+                cause="Worker Management rejected the heartbeat API key",
+                remediation=(
+                    "Re-enroll or rotate this instance credential through the documented flow; "
+                    "do not retry a revoked key in a tight loop."
+                ),
+                owner="platform",
+            )
+        elif (
+            heartbeat.get("upgrade_required")
+            or heartbeat.get("claiming_allowed") is False
+            or heartbeat.get("contract_version_compatibility") == "refuse"
+        ):
+            collector.fail(
+                "heartbeat",
+                "platform",
+                heartbeat_detail,
+                cause=(
+                    "Worker Management reports the installed version is below the platform minimum "
+                    "or the platform contract is incompatible"
+                ),
+                remediation=(
+                    "Upgrade comex-worker to a supported version and restart this instance; "
+                    "see docs/operations/runbook.md (Upgrade and rollback)."
+                ),
+            )
+        elif (
+            heartbeat.get("rotation_requested")
+            or abs(float(heartbeat.get("clock_skew_seconds") or 0)) > 60
+        ):
+            collector.warn("heartbeat", "platform", heartbeat_detail)
+        else:
+            collector.pass_("heartbeat", "platform", heartbeat_detail)
     try:
         templates = load_templates(
             config.host.queries_dir or config.host.state_dir / "queries", config.sql_policies
@@ -511,6 +1065,13 @@ async def run_doctor(
                     retryable=exc.retryable,
                 )
 
+    network: dict[str, Any] = {
+        "conductor_url": _sanitized_url(config.conductor.base_url),
+        "heartbeat_url": _sanitized_url(config.conductor.heartbeat_url),
+        "registration_url": _sanitized_url(config.registration.base_url),
+        "timings_ms": {},
+        "skipped": offline,
+    }
     if offline:
         collector.skip(
             "network",
@@ -519,7 +1080,7 @@ async def run_doctor(
         )
     else:
         task_type = config.workers[0].task_types[0]
-        await _network_checks(config, collector, task_type)
+        network = await _network_checks(config, collector, task_type)
         if include_sql:
             await _sql_probe_checks(config, collector)
         else:
@@ -530,6 +1091,10 @@ async def run_doctor(
         status: sum(1 for check in collector.checks if check.status == status)
         for status in ("pass", "fail", "skip", "warn")
     }
+    try:
+        credential_meta = CredentialStore.default(config).metadata()
+    except ComexError as exc:
+        credential_meta = {"present": False, "error": exc.message}
     from datetime import UTC, datetime
 
     return {
@@ -537,5 +1102,8 @@ async def run_doctor(
         "summary": summary,
         "checks": [check.to_dict() for check in collector.checks],
         "identity": identity,
+        "heartbeat": heartbeat,
+        "credential": credential_meta,
+        "network": network,
         "generated_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
     }

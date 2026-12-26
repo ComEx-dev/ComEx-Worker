@@ -1,0 +1,262 @@
+from __future__ import annotations
+
+import os
+import platform as platform_module
+import re
+import socket
+import tempfile
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import yaml
+from pydantic import ValidationError
+
+from comex_worker import __version__
+from comex_worker.core.config import AppConfig, load_config
+from comex_worker.core.errors import (
+    ConflictError,
+    RequestValidationError,
+    StorageError,
+)
+from comex_worker.credentials.store import (
+    CredentialRecord,
+    CredentialStore,
+    PreviousCredential,
+    fingerprint_for,
+)
+from comex_worker.registration.client import RegistrationClient
+from comex_worker.registration.models import (
+    EnrollmentRequest,
+    EnrollmentSession,
+    ExchangeResponse,
+    Platform,
+)
+from comex_worker.supervisor.lock import InstanceLock
+
+_NAME_CLEAN_RE = re.compile(r"[^A-Za-z0-9._ -]")
+_NAME_VALID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]*$")
+_HOSTNAME_CLEAN_RE = re.compile(r"[^A-Za-z0-9._-]")
+
+
+def detect_platform() -> Platform:
+    if Path("/.dockerenv").exists() or Path("/run/.containerenv").exists():
+        return "docker"
+    system = platform_module.system().lower()
+    if system == "windows":
+        return "windows"
+    if system == "darwin":
+        return "darwin"
+    return "linux"
+
+
+def _safe_worker_name(config: AppConfig, hostname: str) -> str:
+    raw = config.host.name or f"comex-worker-{hostname}"
+    cleaned = _NAME_CLEAN_RE.sub("-", raw).strip()[:128]
+    if not cleaned or not _NAME_VALID_RE.fullmatch(cleaned):
+        return "comex-worker"
+    return cleaned
+
+
+def _safe_hostname() -> str:
+    raw = socket.gethostname() or "localhost"
+    cleaned = _HOSTNAME_CLEAN_RE.sub("-", raw).strip("._-")[:255]
+    return cleaned or "localhost"
+
+
+def build_enrollment_request(config: AppConfig) -> EnrollmentRequest:
+    hostname = _safe_hostname()
+    task_types = sorted({task for worker in config.workers for task in worker.task_types})
+    try:
+        return EnrollmentRequest(
+            name=_safe_worker_name(config, hostname),
+            hostname=hostname,
+            platform=detect_platform(),
+            worker_version=__version__,
+            requested_task_types=task_types,
+        )
+    except ValidationError as exc:
+        raise RequestValidationError(
+            "Local configuration cannot produce a valid enrollment request"
+        ) from exc
+
+
+def build_credential_record(
+    exchange: ExchangeResponse,
+    *,
+    previous: PreviousCredential | None = None,
+    rotated_at: str | None = None,
+) -> CredentialRecord:
+    installed_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+    return CredentialRecord(
+        worker_id=exchange.worker_id,
+        server_url=exchange.server_url,
+        heartbeat_url=exchange.heartbeat_url,
+        registration_url=exchange.registration_url,
+        consumer_name=f"worker-{exchange.worker_id}-v{exchange.credential_version}",
+        credential_version=exchange.credential_version,
+        api_key=exchange.api_key,
+        fingerprint=fingerprint_for(exchange.api_key),
+        contract_version=exchange.contract_version,
+        installed_at=installed_at,
+        rotated_at=rotated_at,
+        previous=previous,
+    )
+
+
+def update_registration_worker_id(
+    config: AppConfig,
+    worker_id: str | None,
+    *,
+    store_path: Path,
+) -> tuple[bool, str | None]:
+    path = config.source_path
+    if path is None:
+        return (
+            False,
+            "Configuration path is unavailable; credential was installed but not referenced",
+        )
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return (
+                False,
+                "Configuration root must be a mapping; credential was installed but not referenced",
+            )
+        registration = raw.get("registration")
+        if registration is None:
+            registration = {}
+            raw["registration"] = registration
+        if not isinstance(registration, dict):
+            return (
+                False,
+                "registration section must be a mapping; credential was installed but not referenced",
+            )
+        if worker_id is None:
+            registration.pop("worker_id", None)
+            if not registration:
+                raw.pop("registration", None)
+        else:
+            registration["worker_id"] = worker_id
+        mode = path.stat().st_mode & 0o777
+        fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
+        temporary = Path(temp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                yaml.safe_dump(raw, handle, sort_keys=False)
+            load_config(temporary)
+            os.chmod(temporary, mode)
+            os.replace(temporary, path)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
+        return True, None
+    except Exception:
+        return (
+            False,
+            f"Credential is installed at {store_path} but the configuration file could not be updated; "
+            "fix the configuration path/permissions and set registration.worker_id manually if needed",
+        )
+
+
+def _default_display(session: EnrollmentSession) -> None:
+    print(f"Open this URL to approve the worker: {session.verification_uri}", flush=True)
+    print(f"User code: {session.user_code}", flush=True)
+
+
+def _open_browser(url: str) -> bool:
+    try:
+        import webbrowser
+
+        return bool(webbrowser.open(url))
+    except Exception:
+        return False
+
+
+def enroll_worker(
+    config: AppConfig,
+    *,
+    headless: bool = False,
+    timeout_seconds: float | None = None,
+    client: RegistrationClient | None = None,
+    store: CredentialStore | None = None,
+    display: Callable[[EnrollmentSession], None] | None = None,
+    opener: Callable[[str], bool] | None = None,
+) -> dict[str, Any]:
+    if timeout_seconds is not None and timeout_seconds <= 0:
+        raise RequestValidationError("--timeout must be a positive number of seconds")
+    credential_store = store or CredentialStore.default(config)
+    lock = InstanceLock(config.host.state_dir / "registration.lock")
+    if not lock.acquire():
+        raise ConflictError(
+            "Another register or unregister operation is already in progress for this state directory"
+        )
+    owned_client = client is None
+    active_client = client or RegistrationClient(config)
+    session: EnrollmentSession | None = None
+    try:
+        if credential_store.read() is not None:
+            raise ConflictError(
+                "A credential is already installed for this instance; "
+                "run 'comex-worker unregister' before registering again"
+            )
+        request = build_enrollment_request(config)
+        response = active_client.request_enrollment(request)
+        session = EnrollmentSession(
+            enrollment_id=response.enrollment_id,
+            user_code=response.user_code,
+            verification_uri=response.verification_uri,
+            device_secret=response.device_secret,
+            expires_at=active_client.monotonic() + response.expires_in,
+            interval_seconds=float(response.interval),
+            worker_name=request.name,
+            hostname=request.hostname,
+        )
+        deadline = session.expires_at
+        if timeout_seconds is not None:
+            deadline = min(deadline, active_client.monotonic() + timeout_seconds)
+        (display or _default_display)(session)
+        if not headless:
+            try:
+                (opener or _open_browser)(session.verification_uri)
+            except Exception:
+                pass
+        active_client.wait_for_ready(session, deadline=deadline)
+        exchange = active_client.exchange_once(session)
+        record = build_credential_record(exchange)
+        try:
+            credential_store.write(record)
+        except StorageError as exc:
+            raise StorageError(
+                "Enrollment exchange succeeded but the credential could not be installed; "
+                f"run 'comex-worker register' again and revoke any orphan worker in {active_client.management_url}"
+            ) from exc
+        config_updated, warning = update_registration_worker_id(
+            config, record.worker_id, store_path=credential_store.path
+        )
+        result: dict[str, Any] = {
+            "enrolled": True,
+            "name": exchange.name,
+            "worker_id": record.worker_id,
+            "credential_version": record.credential_version,
+            "fingerprint": record.fingerprint,
+            "consumer_name": record.consumer_name,
+            "contract_version": record.contract_version,
+            "server_url": record.server_url,
+            "heartbeat_url": record.heartbeat_url,
+            "registration_url": record.registration_url,
+            "installed_at": record.installed_at,
+            "store_type": credential_store.store_type,
+            "store_path": str(credential_store.path),
+            "config_updated": config_updated,
+        }
+        if warning:
+            result["warning"] = warning
+        return result
+    finally:
+        if session is not None:
+            session.clear()
+        if owned_client:
+            active_client.close()
+        lock.release()

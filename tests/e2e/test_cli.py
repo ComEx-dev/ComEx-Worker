@@ -38,9 +38,15 @@ def test_version_json_and_human() -> None:
     payload = _json_output(result)
     assert payload["ok"] is True
     assert payload["data"]["name"] == "comex-worker"
+    assert payload["data"]["version"] == "0.2.0"
+    assert payload["data"]["contract_version"] == "1.0.0"
+    assert payload["data"]["supported_worker_versions"] == {
+        "minimum": "0.2.0",
+        "maximum": None,
+    }
     human = _invoke(None, "version", json_output=False)
     assert human.exit_code == 0
-    assert "comex-worker 0.1.0" in human.output
+    assert "comex-worker 0.2.0 (contract 1.0.0" in human.output
 
 
 def test_init_scaffold_and_config_validate(tmp_path: Path) -> None:

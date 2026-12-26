@@ -6,6 +6,11 @@ from typing import Any
 
 from comex_worker.core.config import AppConfig
 from comex_worker.registry.store import Registry
+from comex_worker.supervisor.heartbeat import (
+    compatibility_summary,
+    read_heartbeat_state,
+    read_runtime_compatibility_state,
+)
 
 _WINDOWS: tuple[tuple[str, float], ...] = (("5m", 300.0), ("1h", 3600.0))
 _LATENCY_WINDOW_SECONDS = 3600.0
@@ -95,7 +100,6 @@ def compute_metrics(
     *,
     now: float | None = None,
 ) -> dict[str, Any]:
-    del config
     current = now or time.time()
     running_states = {
         "STARTING",
@@ -139,6 +143,9 @@ def compute_metrics(
             )
     return {
         "generated_at": current,
+        "compatibility": compatibility_summary(
+            read_heartbeat_state(config), read_runtime_compatibility_state(config)
+        ),
         "workers": {
             "running": running,
             "healthy": healthy,
@@ -420,6 +427,18 @@ def render_prometheus(snapshot: dict[str, Any]) -> str:
         "Task results waiting in the local outbox for Conductor delivery.",
         "gauge",
         [_line("comex_worker_pending_updates", snapshot["pending_updates"])],
+    )
+    compatibility = snapshot.get("compatibility") or {}
+    denied = bool(
+        compatibility.get("upgrade_required")
+        or compatibility.get("runtime_denied")
+        or compatibility.get("contract_version_compatibility") == "refuse"
+    )
+    metric(
+        "comex_worker_compatibility_denied",
+        "1 when the platform compatibility gate denies task claiming.",
+        "gauge",
+        [_line("comex_worker_compatibility_denied", 1 if denied else 0)],
     )
     return "\n".join(lines) + "\n"
 

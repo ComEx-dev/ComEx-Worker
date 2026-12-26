@@ -56,7 +56,7 @@ def write_project(
         raw["supervisor"]["control_port"] = control_port
     raw["resources"]["demo-sales"]["synthetic"]["rows"] = rows
     raw["sql_policies"]["demo-read"]["inline_max_rows"] = 1000
-    raw["sql_policies"]["demo-read"]["inline_max_bytes"] = 8 * 1024**2
+    raw["sql_policies"]["demo-read"]["inline_max_bytes"] = 32_768
     raw["workers"][0]["poll_interval_ms"] = 100
     raw["workers"][0]["max_poll_interval_ms"] = 500
     if mutate is not None:
@@ -120,3 +120,44 @@ def env_for_cli() -> dict[str, str]:
     for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE"):
         env.pop(key, None)
     return env
+
+
+def write_credential(
+    path: Path,
+    *,
+    worker_id: str = "11111111-1111-4111-8111-111111111111",
+    api_key: str = "cw_" + "A" * 43,
+    credential_version: int = 1,
+    previous: dict[str, Any] | None = None,
+) -> Path:
+    from comex_worker.core.constants import (
+        CANONICAL_HEARTBEAT_URL,
+        CANONICAL_REGISTRATION_URL,
+        CANONICAL_SERVER_URL,
+        CONTRACT_VERSION,
+    )
+    from comex_worker.credentials.store import (
+        CredentialRecord,
+        CredentialStore,
+        PreviousCredential,
+        fingerprint_for,
+    )
+
+    record: dict[str, Any] = {
+        "schema_version": 1,
+        "worker_id": worker_id,
+        "server_url": CANONICAL_SERVER_URL,
+        "heartbeat_url": CANONICAL_HEARTBEAT_URL,
+        "registration_url": CANONICAL_REGISTRATION_URL,
+        "consumer_name": f"worker-{worker_id}-v{credential_version}",
+        "credential_version": credential_version,
+        "api_key": api_key,
+        "fingerprint": fingerprint_for(api_key),
+        "contract_version": CONTRACT_VERSION,
+        "installed_at": "2026-12-26T00:00:00Z",
+    }
+    if previous is not None:
+        record["previous"] = PreviousCredential.model_validate(previous)
+    store = CredentialStore(path)
+    store.write(CredentialRecord.model_validate(record))
+    return path

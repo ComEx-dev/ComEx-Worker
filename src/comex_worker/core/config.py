@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import uuid
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit, urlunsplit
@@ -20,9 +21,15 @@ from pydantic import (
 
 from comex_worker.core.constants import (
     ARTIFACT_FORMATS,
+    CANONICAL_HEARTBEAT_URL,
+    CANONICAL_MANAGEMENT_URL,
+    CANONICAL_REGISTRATION_URL,
+    CANONICAL_SERVER_URL,
     DEFAULT_ALLOWED_FUNCTIONS,
+    DEFAULT_INLINE_MAX_BYTES,
     HARD_DENIED_FUNCTIONS,
     KNOWN_TASK_TYPES,
+    MAX_INLINE_POLICY_BYTES,
 )
 from comex_worker.core.errors import ConfigError
 from comex_worker.core.parameters import ParameterSpec, validate_schema_table
@@ -39,6 +46,48 @@ _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _TEMPLATE_ALLOW_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,127}(@[1-9][0-9]{0,5})?$")
 _PROC_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_$#@]{0,127}\.[A-Za-z_][A-Za-z0-9_$#@]{0,127}$")
 _SECRET_REF_RE = re.compile(r"^(env|file|systemd|dpapi):\S+$")
+_CREDENTIAL_REF_RE = re.compile(r"^(credential|file|systemd|dpapi):\S+$")
+
+
+class RegistrationConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    base_url: str = CANONICAL_REGISTRATION_URL
+    management_url: str = CANONICAL_MANAGEMENT_URL
+    worker_id: str | None = None
+    connect_timeout_seconds: float = Field(default=10.0, ge=0.5, le=300)
+    read_timeout_seconds: float = Field(default=30.0, ge=1, le=900)
+    poll_max_seconds: float = Field(default=30.0, ge=1, le=300)
+    verify_timeout_seconds: float = Field(default=10.0, ge=1, le=120)
+
+    @field_validator("base_url", "management_url")
+    @classmethod
+    def validate_url(cls, value: str) -> str:
+        raw = value.strip().rstrip("/")
+        parts = urlsplit(raw)
+        if parts.scheme not in ("http", "https"):
+            raise ValueError("registration URLs must use http or https")
+        if not parts.hostname or parts.username or parts.password:
+            raise ValueError("registration URLs must not contain credentials")
+        if parts.query or parts.fragment:
+            raise ValueError("registration URLs must not contain a query or fragment")
+        return raw
+
+    @field_validator("worker_id")
+    @classmethod
+    def validate_worker_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        try:
+            parsed = uuid.UUID(value)
+        except ValueError as exc:
+            raise ValueError(
+                "registration.worker_id must be the server-issued worker UUID"
+            ) from exc
+        if str(parsed) != value.lower():
+            raise ValueError("registration.worker_id must be the server-issued worker UUID")
+        return value.lower()
+
 
 ParameterType = Literal["string", "integer", "number", "boolean", "date", "datetime", "uuid"]
 ColumnType = Literal[
@@ -81,6 +130,7 @@ class HostConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: str | None = None
+    instance_id: str = "default"
     name: str | None = None
     environment: Environment = "production"
     state_dir: ConfigPath
@@ -93,6 +143,13 @@ class HostConfig(BaseModel):
     def validate_id(cls, value: str | None) -> str | None:
         if value is not None and not _HOST_ID_RE.fullmatch(value):
             raise ValueError("host.id must match [A-Za-z0-9][A-Za-z0-9._-]{2,63}")
+        return value
+
+    @field_validator("instance_id")
+    @classmethod
+    def validate_instance_id(cls, value: str) -> str:
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,31}", value):
+            raise ValueError("host.instance_id must match ^[a-z0-9][a-z0-9-]{1,31}$")
         return value
 
     @field_validator("name")
@@ -155,9 +212,11 @@ class ConductorConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     base_url: str
-    username: str
-    password_ref: str = "env:COMEX_WORKER_PASSWORD"
-    expected_auth_realm: str = "ComEx worker"
+    auth_mode: Literal["api_key", "basic"] = "api_key"
+    credential_ref: str = "credential:default"
+    heartbeat_url: str = CANONICAL_HEARTBEAT_URL
+    username: str | None = None
+    password_ref: str | None = None
     ca_bundle: OptionalConfigPath = None
     client_cert: OptionalConfigPath = None
     client_key: OptionalConfigPath = None
@@ -192,7 +251,9 @@ class ConductorConfig(BaseModel):
 
     @field_validator("username")
     @classmethod
-    def validate_username(cls, value: str) -> str:
+    def validate_username(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         value = value.strip()
         if not value or ":" in value or any(ch.isspace() for ch in value):
             raise ValueError("conductor.username must be non-empty and contain no colon or spaces")
@@ -200,10 +261,31 @@ class ConductorConfig(BaseModel):
 
     @field_validator("password_ref")
     @classmethod
-    def validate_password_ref(cls, value: str) -> str:
+    def validate_password_ref(cls, value: str | None) -> str | None:
         checked = _check_secret_ref(value, "conductor.password_ref")
-        assert checked is not None
         return checked
+
+    @field_validator("credential_ref")
+    @classmethod
+    def validate_credential_ref(cls, value: str) -> str:
+        if not _CREDENTIAL_REF_RE.fullmatch(value):
+            raise ValueError(
+                "conductor.credential_ref must be credential:default or file|systemd|dpapi:<target>"
+            )
+        scheme, target = value.split(":", 1)
+        if scheme in {"file", "dpapi"} and not Path(target).is_absolute():
+            raise ValueError("conductor.credential_ref file/dpapi paths must be absolute")
+        if scheme == "credential" and target != "default":
+            raise ValueError("conductor.credential_ref only supports credential:default")
+        return value
+
+    @field_validator("heartbeat_url")
+    @classmethod
+    def validate_heartbeat_url(cls, value: str) -> str:
+        raw = value.strip().rstrip("/")
+        if raw != CANONICAL_HEARTBEAT_URL:
+            raise ValueError("conductor.heartbeat_url must equal the fixed worker endpoint")
+        return raw
 
     @field_validator("proxy")
     @classmethod
@@ -226,6 +308,14 @@ class ConductorConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_timeouts(self) -> ConductorConfig:
+        if self.auth_mode == "api_key":
+            if self.username is not None or self.password_ref is not None:
+                raise ValueError(
+                    "conductor.username/password_ref are not allowed in api_key mode; "
+                    "set auth_mode: basic for the migration window or remove them"
+                )
+        elif self.username is None or self.password_ref is None:
+            raise ValueError("auth_mode: basic requires conductor.username and password_ref")
         if self.read_timeout_seconds * 1000 < self.poll_timeout_ms + 1000:
             raise ValueError("conductor.read_timeout_seconds must exceed poll_timeout_ms by >= 1s")
         if self.backoff_max_seconds < self.backoff_initial_seconds:
@@ -415,7 +505,9 @@ class SQLPolicyConfig(BaseModel):
     timeout_seconds: int = Field(default=60, ge=1, le=3600)
     max_batch_rows: int = Field(default=5000, ge=1, le=500_000)
     inline_max_rows: int = Field(default=1000, ge=1, le=1_000_000)
-    inline_max_bytes: int = Field(default=1024 * 1024, ge=1024, le=1024**3)
+    inline_max_bytes: int = Field(
+        default=DEFAULT_INLINE_MAX_BYTES, ge=1024, le=MAX_INLINE_POLICY_BYTES
+    )
 
     @field_validator("resource_id")
     @classmethod
@@ -713,6 +805,7 @@ class AppConfig(BaseModel):
     supervisor: SupervisorConfig = Field(default_factory=SupervisorConfig)
     limits: LimitsConfig = Field(default_factory=LimitsConfig)
     conductor: ConductorConfig
+    registration: RegistrationConfig = Field(default_factory=RegistrationConfig)
     servers: dict[str, ConductorServerConfig] = Field(default_factory=dict)
     active_server: str | None = None
     resources: dict[str, ResourceConfig]
@@ -746,6 +839,25 @@ class AppConfig(BaseModel):
         if self.host.environment != "development":
             if urlsplit(self.conductor.base_url).scheme != "https":
                 raise ValueError("conductor.base_url must use https outside development")
+            if self.conductor.base_url != CANONICAL_SERVER_URL:
+                raise ValueError(
+                    "conductor.base_url must equal the fixed worker endpoint "
+                    f"{CANONICAL_SERVER_URL}"
+                )
+            if urlsplit(self.conductor.heartbeat_url).scheme != "https":
+                raise ValueError("conductor.heartbeat_url must use https outside development")
+            if urlsplit(self.registration.base_url).scheme != "https":
+                raise ValueError("registration.base_url must use https outside development")
+            if self.registration.base_url != CANONICAL_REGISTRATION_URL:
+                raise ValueError(
+                    "registration.base_url must equal the fixed worker endpoint "
+                    f"{CANONICAL_REGISTRATION_URL}"
+                )
+            if self.registration.management_url != CANONICAL_MANAGEMENT_URL:
+                raise ValueError(
+                    "registration.management_url must equal the fixed worker endpoint "
+                    f"{CANONICAL_MANAGEMENT_URL}"
+                )
             for destination in self.storage.destinations:
                 if (
                     destination.endpoint_url

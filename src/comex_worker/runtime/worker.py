@@ -15,26 +15,43 @@ import psutil
 import structlog
 
 from comex_worker.conductor.client import ConductorClient
-from comex_worker.conductor.models import ConductorTask, TaskResultPayload
+from comex_worker.conductor.models import (
+    ConductorTask,
+    TaskResultPayload,
+    serialized_output_bytes,
+)
 from comex_worker.core.config import AppConfig, WorkerConfig
 from comex_worker.core.constants import (
+    COMPATIBILITY_GUIDANCE,
+    MAX_INLINE_RESULT_BYTES,
     VERSION,
     WorkerState,
 )
 from comex_worker.core.errors import (
     AppCancelledError,
+    AuthenticationError,
+    AuthorizationError,
     ComexError,
     ConflictError,
     ErrorCode,
     InternalError,
+    ResourceLimitError,
     WorkerRuntimeError,
+    WorkerVersionError,
 )
 from comex_worker.core.resilience import backoff_seconds
+from comex_worker.credentials.store import CredentialStore
 from comex_worker.observability.tracing import TracingHandle
 from comex_worker.registry.store import Registry
 from comex_worker.security.secrets import SecretResolver
 from comex_worker.security.templates import load_templates
 from comex_worker.storage.manager import StorageManager
+from comex_worker.supervisor.heartbeat import (
+    claiming_block_reason,
+    clear_runtime_compatibility_state,
+    read_heartbeat_state,
+    write_runtime_compatibility_state,
+)
 from comex_worker.tasks.executor import TaskExecutor, TaskOutcome
 
 logger = structlog.get_logger(__name__)
@@ -85,7 +102,12 @@ class WorkerRuntime:
             "status": WorkerState.STARTING.value,
             "conductor_connected": False,
         }
-        self.conductor = conductor or ConductorClient(config.conductor, self.secrets)
+        self.conductor = conductor or ConductorClient(
+            config.conductor,
+            self.secrets,
+            worker_id=config.registration.worker_id,
+            credential_store=CredentialStore.default(config),
+        )
         if executor is None:
             queries_dir = config.host.queries_dir or (config.host.state_dir / "queries")
             templates = load_templates(queries_dir, config.sql_policies)
@@ -111,6 +133,8 @@ class WorkerRuntime:
         self._loop_ready = False
         self._conductor_connected = False
         self._last_error_code: str | None = None
+        self._version_blocked = False
+        self._compatibility_reason: str | None = None
         self._active: set[asyncio.Task[None]] = set()
         self._claimed_ids: set[str] = set()
         self._completed_tasks = 0
@@ -178,6 +202,8 @@ class WorkerRuntime:
     async def run(self) -> None:
         structlog.contextvars.bind_contextvars(host_id=self.host_id, worker_id=self.worker_id)
         self.tracing.setup()
+        with suppress(Exception):
+            clear_runtime_compatibility_state(self.config)
         self._process = psutil.Process(self.pid)
         with suppress(Exception):
             self._process.cpu_percent(None)
@@ -311,12 +337,84 @@ class WorkerRuntime:
         )
 
     # ---- Poll loop --------------------------------------------------------
+    def _compatibility_block_reason(self) -> str | None:
+        return claiming_block_reason(read_heartbeat_state(self.config))
+
+    def _persist_compatibility_denial(self, *, reason: str, operation: str) -> None:
+        try:
+            write_runtime_compatibility_state(
+                self.config,
+                reason=reason,
+                operation=operation,
+                error_code=ErrorCode.CONFIG.value,
+            )
+        except Exception as exc:
+            logger.warning(
+                "worker.compatibility_state_write_failed",
+                error_type=type(exc).__name__,
+            )
+
+    def _apply_compatibility_block(self, reason: str) -> None:
+        self._loop_ready = True
+        self._conductor_connected = False
+        self._last_error_code = ErrorCode.CONFIG.value
+        self.runtime_status["status"] = self._compute_status()
+        self.runtime_status["conductor_connected"] = False
+        if reason != self._compatibility_reason:
+            self._compatibility_reason = reason
+            self._persist_compatibility_denial(reason=reason, operation="heartbeat")
+            logger.error(
+                "worker.compatibility_denied",
+                error_code=ErrorCode.CONFIG.value,
+                worker_version=VERSION,
+                reason=reason,
+                operator_message=COMPATIBILITY_GUIDANCE,
+            )
+            self._push_heartbeat()
+
+    def _clear_compatibility_block(self) -> None:
+        if self._compatibility_reason is not None and not self._version_blocked:
+            self._compatibility_reason = None
+            with suppress(Exception):
+                clear_runtime_compatibility_state(self.config)
+            logger.info("worker.compatibility_restored")
+
+    def _block_on_version_error(self, exc: WorkerVersionError, operation: str) -> None:
+        self._version_blocked = True
+        self._compatibility_reason = exc.message
+        self._loop_ready = True
+        self._conductor_connected = False
+        self._last_error_code = exc.code.value
+        self.runtime_status["status"] = self._compute_status()
+        self.runtime_status["conductor_connected"] = False
+        self._persist_compatibility_denial(reason=exc.message, operation=operation)
+        logger.error(
+            "worker.compatibility_denied",
+            error_code=exc.code.value,
+            message=exc.message,
+            diagnostic_ref=exc.diagnostic_ref,
+            operation=operation,
+            worker_version=VERSION,
+            operator_message=COMPATIBILITY_GUIDANCE,
+        )
+        self._push_heartbeat()
+
     async def _poll_loop(self) -> None:
         task_types = list(self.worker.task_types)
         index = 0
         empty_attempts = 0
         error_attempts = 0
         while not self._drain_requested:
+            if self._version_blocked:
+                await self._drain_event.wait()
+                return
+            heartbeat_reason = self._compatibility_block_reason()
+            if heartbeat_reason is not None:
+                self._apply_compatibility_block(heartbeat_reason)
+                await self._sleep_or_drain(1.0)
+                continue
+            was_blocked = self._compatibility_reason is not None
+            self._clear_compatibility_block()
             available = self.concurrency - len(self._active)
             if available <= 0:
                 self._slot_event.clear()
@@ -336,6 +434,10 @@ class WorkerRuntime:
                 )
             except asyncio.CancelledError:
                 raise
+            except WorkerVersionError as exc:
+                self._block_on_version_error(exc, "poll")
+                await self._drain_event.wait()
+                return
             except ComexError as exc:
                 self._last_poll_ms = 0.0
                 self._loop_ready = True
@@ -358,6 +460,19 @@ class WorkerRuntime:
                     diagnostic_ref=exc.diagnostic_ref,
                     backoff_seconds=round(delay, 3),
                 )
+                if isinstance(exc, (AuthenticationError, AuthorizationError)):
+                    delay = max(delay, 1.0)
+                    logger.error(
+                        "worker.auth_failed",
+                        error_code=exc.code.value,
+                        message=exc.message,
+                        operator_message=(
+                            "Worker credential was rejected; polling is degraded and "
+                            "bounded. Rotate or re-enroll this instance; the local "
+                            "credential record was kept."
+                        ),
+                        backoff_seconds=round(delay, 3),
+                    )
                 await self._sleep_or_drain(delay)
                 continue
             except Exception as exc:
@@ -385,7 +500,7 @@ class WorkerRuntime:
             self._last_error_code = None
             self.runtime_status["status"] = self._compute_status()
             self.runtime_status["conductor_connected"] = True
-            if became_ready:
+            if became_ready or was_blocked:
                 self._push_heartbeat()
             error_attempts = 0
             if tasks:
@@ -458,6 +573,10 @@ class WorkerRuntime:
                 next_task = await self._execute_one(current)
                 self._claimed_ids.discard(current.task_id)
                 if next_task is None:
+                    current = None
+                    break
+                if self._drain_requested or self._stopping:
+                    logger.info("worker.next_task_deferred_for_drain", task_id=next_task.task_id)
                     current = None
                     break
                 if next_task.task_id in self._claimed_ids:
@@ -851,6 +970,12 @@ class WorkerRuntime:
     def _reason(error: ComexError) -> str:
         return f"{error.code.value}: {error.message} (diagnostic {error.diagnostic_ref})"
 
+    def _conductor_worker_id(self) -> str:
+        identity = getattr(self.conductor, "worker_id", None)
+        if isinstance(identity, str) and identity:
+            return identity
+        raise WorkerRuntimeError("Conductor client has no worker identity")
+
     def _store_pending(
         self,
         task: ConductorTask,
@@ -858,6 +983,13 @@ class WorkerRuntime:
         output: dict[str, Any],
         reason: str | None,
     ) -> None:
+        if serialized_output_bytes(output) > MAX_INLINE_RESULT_BYTES:
+            logger.error(
+                "task.result_outbox_oversized_skipped",
+                task_id=task.task_id,
+                error_code=ErrorCode.RESOURCE_LIMIT.value,
+            )
+            return
         try:
             payload = TaskResultPayload.model_validate(
                 {
@@ -866,7 +998,7 @@ class WorkerRuntime:
                     "status": status,
                     "outputData": output,
                     "reasonForIncompletion": reason,
-                    "workerId": self.config.conductor.username,
+                    "workerId": self._conductor_worker_id(),
                 }
             )
             self.registry.upsert_pending_update(
@@ -895,7 +1027,7 @@ class WorkerRuntime:
                     "status": status,
                     "outputData": output,
                     "reasonForIncompletion": reason,
-                    "workerId": self.config.conductor.username,
+                    "workerId": self._conductor_worker_id(),
                 }
             )
         except Exception as exc:
@@ -903,12 +1035,15 @@ class WorkerRuntime:
             elapsed = (time.perf_counter() - started) * 1000.0
             return None, elapsed, False, ErrorCode.WORKER_RUNTIME.value
         try:
-            next_task = await self.conductor.update_task(payload)
+            claim_next = not (self._drain_requested or self._stopping)
+            next_task = await self.conductor.update_task(payload, claim_next=claim_next)
         except asyncio.CancelledError:
             self._store_pending(task, status, output, reason)
             raise
         except ComexError as exc:
             self._store_pending(task, status, output, reason)
+            if isinstance(exc, WorkerVersionError):
+                self._block_on_version_error(exc, "update")
             elapsed = (time.perf_counter() - started) * 1000.0
             logger.warning(
                 "task.result_report_failed",
@@ -986,6 +1121,9 @@ class WorkerRuntime:
     async def _pending_reporter_loop(self) -> None:
         interval = max(0.5, min(5.0, self.config.supervisor.heartbeat_interval_seconds))
         while True:
+            if self._version_blocked or self._compatibility_block_reason() is not None:
+                await asyncio.sleep(interval)
+                continue
             try:
                 pending = self.registry.pending_updates(worker_id=self.worker_id, limit=20)
                 for row in pending:
@@ -999,6 +1137,14 @@ class WorkerRuntime:
                         await self.conductor.update_task(payload, claim_next=False)
                     except asyncio.CancelledError:
                         raise
+                    except ResourceLimitError:
+                        self.registry.delete_pending_update(int(row["id"]))
+                        logger.warning(
+                            "task.result_outbox_oversized_dropped",
+                            task_id=payload.task_id,
+                            error_code=ErrorCode.RESOURCE_LIMIT.value,
+                        )
+                        continue
                     except ComexError as exc:
                         self.registry.mark_pending_attempt(
                             int(row["id"]), error_code=exc.code.value

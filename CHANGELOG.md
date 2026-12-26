@@ -3,6 +3,71 @@
 All notable changes to ComEx-Worker are recorded here. The format follows Keep
 a Changelog and the project uses semantic versioning.
 
+## [Unreleased]
+
+### Added
+
+- Linux per-instance systemd packaging per ADR-0010: `comex-worker@<instance>.service`
+  units with dedicated per-instance service accounts/groups, per-instance
+  config/env/state/credential/log paths, `StateDirectory`/`LogsDirectory`,
+  journald identifier `comex-worker-<instance>`, strict hardening, drain-aware
+  stop and bounded restart, sibling instance preflight for duplicate instance
+  id/state/control port/credential path, `service install|uninstall|start|stop|
+  restart|status` commands, static `LoadCredential` support, restrictive
+  permission and CA bundle doctor checks, and updated Linux install/uninstall
+  scripts and operations runbook. Live systemd 249 validation (two isolated
+  instances) covered install/start/status, doctor, journald, permissions,
+  graceful drain (359 ms), crash restart (~5.6 s), static `LoadCredential` and
+  peer-safe uninstall; fixed systemd 249 `RestartSteps`/`RestartMaxDelaySec`
+  incompatibility, systemd read-only `0400` credential files, and shared
+  config/query directory ownership across instances. Reboot recovery remains
+  open pending explicit reboot authorization.
+- Docker runtime packaging per ADR-0010: digest-pinned base images, read-only
+  rootfs with tmpfs/state/log/credential volumes, combined corporate CA mount
+  with `SSL_CERT_FILE`/`AWS_CA_BUNDLE`/`conductor.ca_bundle`, per-instance
+  Compose projects with distinct container/volume names, file-delivered SQL
+  secret, credential volume/hot-reload default with mounted-secret alternative,
+  log rotation and digest-pinned image requirement; removed Basic/SQL password
+  env and published ports from target examples. Added Docker packaging contract
+  tests and CI non-root/read-only/credential/healthcheck/Compose smoke checks.
+- Worker enrollment client (`comex-worker register [--headless|--no-browser]
+  [--timeout]`): request/status/exchange against contract 1.0.0, response URL
+  and metadata validation, poll interval/backoff/expiry/lockout handling,
+  one-time exchange recovery guidance, atomic OS-protected credential install
+  (`conductor.credential_ref`, Linux 0600 file/0700 dir, Windows DPAPI), and
+  `registration.worker_id` config update. `comex-worker unregister` revokes
+  server-side and wipes local state only after 202 or already-gone 401/403
+  responses. Top-level `status`/`list` expose worker identity and credential
+  metadata without the key.
+- Instance heartbeat loop in the supervisor: one API-key-authenticated
+  heartbeat per enrolled instance to `conductor.heartbeat_url` with strict
+  contract payload/response validation, aggregate active tasks/capacity across
+  local `workers[]` entries, drain/stopped transitions, bounded exponential
+  backoff for network/5xx/429, stop on 401/403, and `rotation_requested`,
+  `min_worker_version`, `upgrade_required`, contract-version and clock-skew
+  hints surfaced in status/doctor/logs without exposing secrets.
+
+### Changed
+
+- Worker transport now authenticates runtime poll/update with the per-instance
+  APISIX `apikey` header and server-issued worker identity; Basic auth remains
+  only behind explicit `conductor.auth_mode: basic` migration mode. Added
+  credential-record loading (`conductor.credential_ref`), `registration`
+  config/worker-ID mismatch checks, key-auth preflight/doctor probes with clock
+  diagnostics, `apikey`/device-secret redaction, and error classification for
+  401/403/409/410/426/429/5xx.
+- CLI `--help` now lists the target top-level commands (`register`,
+  `unregister`, `start`, `stop`, `restart`, `status`, `list`, `doctor`).
+  Enrollment/lifecycle top-level commands are reserved and exit with
+  `E_WORKER_RUNTIME` without side effects; `doctor` remains active. The local
+  list command is renamed to `comex-worker worker add`; `worker register` is
+  retired with an `E_VALIDATION` error pointing to `worker add` (top-level
+  `register` remains reserved for enrollment).
+- Inline task results are capped at 65536 bytes serialized `outputData`;
+  SQL policy `inline_max_bytes` now defaults to 32768 (maximum 61440,
+  migrating from 1 MiB) and oversized results fail with `E_RESOURCE_LIMIT`
+  directing operators to `comex.sql.extract` or artifact destinations.
+
 ## [0.1.0] - 2026-12-25
 
 ### Added

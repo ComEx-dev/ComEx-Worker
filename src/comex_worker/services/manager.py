@@ -18,6 +18,7 @@ def install_service(
     start: bool = True,
     env_file: Path | None = None,
     unit_dir: Path | None = None,
+    credential_source: Path | None = None,
 ) -> dict[str, Any]:
     if sys.platform == "linux":
         return systemd.install_service(
@@ -25,8 +26,9 @@ def install_service(
             config_path,
             dry_run=dry_run,
             start=start,
-            env_file=env_file or systemd.DEFAULT_ENV_FILE,
-            unit_dir=unit_dir or systemd.DEFAULT_UNIT_DIR,
+            env_file=env_file,
+            unit_dir=unit_dir,
+            credential_source=credential_source,
         )
     if sys.platform == "win32":
         return scm.install_service(
@@ -46,17 +48,37 @@ def uninstall_service(
     unit_dir: Path | None = None,
 ) -> dict[str, Any]:
     if sys.platform == "linux":
-        return systemd.uninstall_service(
-            config, dry_run=dry_run, unit_dir=unit_dir or systemd.DEFAULT_UNIT_DIR
-        )
+        return systemd.uninstall_service(config, dry_run=dry_run, unit_dir=unit_dir)
     if sys.platform == "win32":
         return scm.uninstall_service(config, dry_run=dry_run)
     raise WorkerRuntimeError("Service removal is supported on Windows and systemd Linux only")
 
 
-def service_status() -> dict[str, Any]:
+def start_service(config: AppConfig, *, dry_run: bool = False) -> dict[str, Any]:
     if sys.platform == "linux":
-        return systemd.service_status()
+        return systemd.start_service(config, dry_run=dry_run)
+    raise WorkerRuntimeError("Service start is supported on systemd Linux only")
+
+
+def stop_service(config: AppConfig, *, dry_run: bool = False) -> dict[str, Any]:
+    if sys.platform == "linux":
+        return systemd.stop_service(config, dry_run=dry_run)
+    raise WorkerRuntimeError("Service stop is supported on systemd Linux only")
+
+
+def restart_service(config: AppConfig, *, dry_run: bool = False) -> dict[str, Any]:
+    if sys.platform == "linux":
+        return systemd.restart_service(config, dry_run=dry_run)
+    raise WorkerRuntimeError("Service restart is supported on systemd Linux only")
+
+
+def service_status(
+    config: AppConfig | None = None,
+    *,
+    instance_id: str | None = None,
+) -> dict[str, Any]:
+    if sys.platform == "linux":
+        return systemd.service_status(config, instance_id=instance_id)
     if sys.platform == "win32":
         return scm.service_status()
     return {

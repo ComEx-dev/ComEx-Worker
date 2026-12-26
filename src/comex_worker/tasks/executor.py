@@ -11,6 +11,7 @@ from typing import Any, cast
 import structlog
 from pydantic import BaseModel, ValidationError
 
+from comex_worker.conductor.models import ensure_inline_output_limit
 from comex_worker.connectors.base import QueryBatch, QueryTimings, SqlConnector
 from comex_worker.connectors.factory import create_connector
 from comex_worker.core.config import AppConfig, WorkerConfig
@@ -258,6 +259,7 @@ class TaskExecutor:
             )
             raise WorkerRuntimeError("Task produced an output that violates its contract") from exc
         outcome.output = validated_output.model_dump(mode="json", by_alias=True)
+        ensure_inline_output_limit(outcome.output)
         return outcome
 
     # ---- SQL query / procedure helpers -----------------------------------

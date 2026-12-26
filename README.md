@@ -31,7 +31,7 @@ idempotency and metrics store, never a task queue.
 | Artifact governance | Per-destination allowed resources/formats, explicit egress approval, local atomic rename and S3-approved upload, TTL expiry cleanup; large results never go into Conductor task output |
 | Transformation | Streaming filter/select/rename/limit operations on local artifacts with typed filters, followed by export/re-encode |
 | Observability | JSON logs with redaction and rotation, per-worker log files, journald/Docker stdout capture, Windows Event Log handler, Prometheus text metrics, latency quantiles from execution timings, optional OpenTelemetry OTLP/HTTP spans |
-| CLI | `comex-worker` with `init`, `doctor`, `version`, `config validate/show`, `host status/inspect`, `worker list/start/stop/restart/inspect/scale/drain`, `service install/uninstall/status`, `logs`, `metrics`, `sql validate/probe`, `task validate`, `benchmark`, and service-entry `supervisor run` |
+| CLI | `comex-worker` with `init`, `doctor`, `version`, `config validate/show`, `host status/inspect`, `worker list/start/stop/restart/inspect/scale/drain`, `worker add` (local list; `worker register` retired), `server register/switch`, `service install/uninstall/status`, `logs`, `metrics`, `sql validate/probe`, `task validate`, `benchmark`, and service-entry `supervisor run`; top-level `register` (browser/headless enrollment), `unregister`, `status` (credential metadata) and `list` are active, while `start`/`stop`/`restart` and `register --rotate` remain reserved |
 | Deployment | Windows PowerShell install/service scripts + pywin32 service, Linux systemd unit generation/install scripts, production Dockerfile with ODBC Driver 18, single- and multi-worker Compose examples |
 | CI/CD | Linux and Windows test jobs, Ruff, mypy, schema/metadata drift checks, pip-audit, gitleaks, Docker build, Trivy scan, release artifacts and GHCR image workflow |
 
@@ -174,7 +174,7 @@ identity and add [conductor/workflows](conductor/workflows/) the same way.
 
 | Task | Output |
 |---|---|
-| `comex.sql.query` | Small bounded JSON rows (`<= inline_max_rows/bytes`, default policy 1000 / 1 MiB) |
+| `comex.sql.query` | Small bounded JSON rows (`<= inline_max_rows/bytes`, default policy 1000 / 32 KiB, serialized `outputData` <= 65536 bytes; larger results use extract/artifact) |
 | `comex.sql.extract` | Artifact manifest only (artifact ID, ref, schema, row count, size, SHA-256, expiry) |
 | `comex.sql.procedure` | Inline JSON or artifact manifest for an approved stored procedure |
 | `comex.sql.healthcheck` | Fixed read-only connectivity result |
@@ -221,15 +221,24 @@ Or render and install the unit with `comex-worker --config ... service install -
 
 ```bash
 docker build -t comex-worker:local .
-docker compose -f deploy/docker/docker-compose.single-worker.yml \
-  --env-file .env up -d --build
+export COMEX_INSTANCE=sales-a
+export COMEX_WORKER_IMAGE=ghcr.io/comex-dev/comex-worker@sha256:<digest>
+export COMEX_WORKER_CONFIG_PATH=/etc/comex-worker/sales-a/comex-worker.yaml
+export COMEX_WORKER_QUERIES_PATH=/etc/comex-worker/queries
+export COMEX_WORKER_CA_BUNDLE_PATH=/etc/comex-worker/trust/ca-certificates.crt
+export COMEX_SQL_PASSWORD_PATH=/run/secrets/sales-a-sql-password
+docker compose -f deploy/docker/docker-compose.single-worker.yml up -d
 ```
 
-Use single-worker containers for isolation and independent scaling; use the
-supervisor-managed multi-worker Compose example when several workers share a config,
-image and volumes. Mount `/etc/comex-worker/comex-worker.yaml`, query templates, the
-approved CA bundle, and state/log volumes. The image contains Microsoft ODBC Driver 18
-and runs as UID/GID `10001`, read-only root filesystem, dropped capabilities.
+One container is one supervisor instance and one enrolled worker identity/API
+key; run another Compose project with a distinct `COMEX_INSTANCE` and config for
+a second independent identity. Use the supervisor-managed multi-worker Compose
+example when one identity runs several local `workers[]` entries in a
+container. The image contains Microsoft ODBC Driver 18, runs as UID/GID
+`10001` on a read-only root filesystem with all capabilities dropped and no
+published ports, mounts the combined CA bundle over
+`/etc/ssl/certs/ca-certificates.crt`, stores credentials in a writable volume
+(or a mounted read-only secret), and keeps SQL secrets out of Compose env.
 
 See [Docker notes](docs/operations/runbook.md).
 

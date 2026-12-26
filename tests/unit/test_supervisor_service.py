@@ -48,7 +48,10 @@ def test_systemd_unit_rendering_has_hardening_and_no_secrets(dev_project: Any) -
     assert "Restart=on-failure" in unit
     assert "TimeoutStopSec=" in unit
     assert "NoNewPrivileges=true" in unit
-    assert "ProtectSystem=full" in unit
+    assert "ProtectSystem=strict" in unit
+    assert "StateDirectory=comex-worker/default" in unit
+    assert "SyslogIdentifier=comex-worker-default" in unit
+    assert "RestartPreventExitStatus=2" in unit
     assert "MemoryMax=1024M" in unit
     assert "COMEX_WORKER_PASSWORD" not in unit
     assert "password" not in unit.lower()

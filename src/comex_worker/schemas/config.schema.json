@@ -3,6 +3,15 @@
     "ConductorConfig": {
       "additionalProperties": false,
       "properties": {
+        "auth_mode": {
+          "default": "api_key",
+          "enum": [
+            "api_key",
+            "basic"
+          ],
+          "title": "Auth Mode",
+          "type": "string"
+        },
         "backoff_initial_seconds": {
           "default": 1.0,
           "maximum": 60,
@@ -81,6 +90,11 @@
           "title": "Connect Timeout Seconds",
           "type": "number"
         },
+        "credential_ref": {
+          "default": "credential:default",
+          "title": "Credential Ref",
+          "type": "string"
+        },
         "domain": {
           "anyOf": [
             {
@@ -93,9 +107,9 @@
           "default": null,
           "title": "Domain"
         },
-        "expected_auth_realm": {
-          "default": "ComEx worker",
-          "title": "Expected Auth Realm",
+        "heartbeat_url": {
+          "default": "https://worker.hecvncomex.com/heartbeat/v1",
+          "title": "Heartbeat Url",
           "type": "string"
         },
         "http2": {
@@ -105,9 +119,16 @@
           "type": "boolean"
         },
         "password_ref": {
-          "default": "env:COMEX_WORKER_PASSWORD",
-          "title": "Password Ref",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Password Ref"
         },
         "poll_timeout_ms": {
           "default": 1000,
@@ -148,8 +169,16 @@
           "type": "integer"
         },
         "username": {
-          "title": "Username",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Username"
         },
         "verify": {
           "const": true,
@@ -159,8 +188,7 @@
         }
       },
       "required": [
-        "base_url",
-        "username"
+        "base_url"
       ],
       "title": "ConductorConfig",
       "type": "object"
@@ -168,6 +196,15 @@
     "ConductorServerConfig": {
       "additionalProperties": false,
       "properties": {
+        "auth_mode": {
+          "default": "api_key",
+          "enum": [
+            "api_key",
+            "basic"
+          ],
+          "title": "Auth Mode",
+          "type": "string"
+        },
         "backoff_initial_seconds": {
           "default": 1.0,
           "maximum": 60,
@@ -246,6 +283,11 @@
           "title": "Connect Timeout Seconds",
           "type": "number"
         },
+        "credential_ref": {
+          "default": "credential:default",
+          "title": "Credential Ref",
+          "type": "string"
+        },
         "domain": {
           "anyOf": [
             {
@@ -258,9 +300,9 @@
           "default": null,
           "title": "Domain"
         },
-        "expected_auth_realm": {
-          "default": "ComEx worker",
-          "title": "Expected Auth Realm",
+        "heartbeat_url": {
+          "default": "https://worker.hecvncomex.com/heartbeat/v1",
+          "title": "Heartbeat Url",
           "type": "string"
         },
         "http2": {
@@ -270,9 +312,16 @@
           "type": "boolean"
         },
         "password_ref": {
-          "default": "env:COMEX_WORKER_PASSWORD",
-          "title": "Password Ref",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Password Ref"
         },
         "poll_timeout_ms": {
           "default": 1000,
@@ -313,8 +362,16 @@
           "type": "integer"
         },
         "username": {
-          "title": "Username",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Username"
         },
         "verify": {
           "const": true,
@@ -331,8 +388,7 @@
         }
       },
       "required": [
-        "base_url",
-        "username"
+        "base_url"
       ],
       "title": "ConductorServerConfig",
       "type": "object"
@@ -361,6 +417,11 @@
           ],
           "default": null,
           "title": "Id"
+        },
+        "instance_id": {
+          "default": "default",
+          "title": "Instance Id",
+          "type": "string"
         },
         "name": {
           "anyOf": [
@@ -703,6 +764,63 @@
       "title": "ProcedurePolicy",
       "type": "object"
     },
+    "RegistrationConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "base_url": {
+          "default": "https://worker.hecvncomex.com/registration",
+          "title": "Base Url",
+          "type": "string"
+        },
+        "connect_timeout_seconds": {
+          "default": 10.0,
+          "maximum": 300,
+          "minimum": 0.5,
+          "title": "Connect Timeout Seconds",
+          "type": "number"
+        },
+        "management_url": {
+          "default": "https://conductor.hecvncomex.com/workers",
+          "title": "Management Url",
+          "type": "string"
+        },
+        "poll_max_seconds": {
+          "default": 30.0,
+          "maximum": 300,
+          "minimum": 1,
+          "title": "Poll Max Seconds",
+          "type": "number"
+        },
+        "read_timeout_seconds": {
+          "default": 30.0,
+          "maximum": 900,
+          "minimum": 1,
+          "title": "Read Timeout Seconds",
+          "type": "number"
+        },
+        "verify_timeout_seconds": {
+          "default": 10.0,
+          "maximum": 120,
+          "minimum": 1,
+          "title": "Verify Timeout Seconds",
+          "type": "number"
+        },
+        "worker_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Worker Id"
+        }
+      },
+      "title": "RegistrationConfig",
+      "type": "object"
+    },
     "ResourceConfig": {
       "additionalProperties": false,
       "properties": {
@@ -885,8 +1003,8 @@
           "type": "array"
         },
         "inline_max_bytes": {
-          "default": 1048576,
-          "maximum": 1073741824,
+          "default": 32768,
+          "maximum": 61440,
           "minimum": 1024,
           "title": "Inline Max Bytes",
           "type": "integer"
@@ -1458,6 +1576,9 @@
     },
     "logging": {
       "$ref": "#/$defs/LoggingConfig"
+    },
+    "registration": {
+      "$ref": "#/$defs/RegistrationConfig"
     },
     "resources": {
       "additionalProperties": {

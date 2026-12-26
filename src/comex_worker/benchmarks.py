@@ -156,7 +156,7 @@ def _benchmark_config(root: Path, *, rows: int, concurrency: int) -> tuple[Path,
             "timeout_seconds": 900,
             "max_batch_rows": 50_000,
             "inline_max_rows": 1000,
-            "inline_max_bytes": 8 * 1024**2,
+            "inline_max_bytes": 61_440,
         }
     }
     config["workers"] = [

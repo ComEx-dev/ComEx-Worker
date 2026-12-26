@@ -56,6 +56,8 @@ class _FakeHandler(BaseHTTPRequestHandler):
         return
 
     def _auth_ok(self) -> bool:
+        if self.fake.api_key is not None:
+            return self.headers.get("apikey") == self.fake.api_key
         header = self.headers.get("Authorization", "")
         if not header.lower().startswith("basic "):
             return False
@@ -91,6 +93,9 @@ class _FakeHandler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def _challenge(self) -> None:
+        if self.fake.api_key is not None:
+            self._send(401, "Unauthorized", content_type="text/plain")
+            return
         self._send(
             401,
             "Unauthorized",
@@ -109,6 +114,7 @@ class _FakeHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         parts = urlsplit(self.path)
+        self.fake.request_paths.append(parts.path)
         if parts.path.startswith("/api/tasks/poll/batch/"):
             if not self._auth_ok():
                 self.fake.auth_challenges += 1
@@ -116,6 +122,12 @@ class _FakeHandler(BaseHTTPRequestHandler):
                 return
             if not self.fake.allow_auth:
                 self._challenge()
+                return
+            if self.fake.poll_status is not None:
+                self._send(
+                    self.fake.poll_status,
+                    {"error": {"code": "WORKER_VERSION_UNSUPPORTED"}},
+                )
                 return
             with self.fake.lock:
                 if self.fake.fail_polls > 0:
@@ -156,6 +168,7 @@ class _FakeHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parts = urlsplit(self.path)
+        self.fake.request_paths.append(parts.path)
         if parts.path not in {
             "/api/tasks/update-v2",
             "/api/tasks",
@@ -168,12 +181,27 @@ class _FakeHandler(BaseHTTPRequestHandler):
         if not self.fake.allow_auth:
             self._send(401, "Unauthorized", content_type="text/plain")
             return
+        if self.fake.update_status is not None:
+            self._send(
+                self.fake.update_status,
+                {"error": {"code": "WORKER_VERSION_UNSUPPORTED"}},
+            )
+            return
+        if self.fake.hold_updates:
+            self.fake.hold_updates = False
+            self.fake.update_held.set()
+            self.fake.release_update.wait(timeout=10)
         payload = self._read_json()
         if payload is None:
             self._send(400, {"error": "invalid json"})
             return
         with self.fake.lock:
+            self.fake.update_paths.append(parts.path)
             task_id = str(payload.get("taskId", ""))
+            if parts.path == "/api/tasks/update-v2" and self.fake.fail_update_v2_conflicts > 0:
+                self.fake.fail_update_v2_conflicts -= 1
+                self._send(409, {"error": {"code": "TASK_ALREADY_TERMINAL"}})
+                return
             if self.fake.fail_updates > 0:
                 self.fake.fail_updates -= 1
                 self.fake.failed_updates.append(payload)
@@ -182,6 +210,10 @@ class _FakeHandler(BaseHTTPRequestHandler):
             self.fake.updates.append(payload)
             self.fake.results.setdefault(task_id, []).append(payload)
             self.fake.update_statuses.append(str(payload.get("status", "")))
+            if self.fake.apply_then_fail_updates > 0:
+                self.fake.apply_then_fail_updates -= 1
+                self._send(504, {"error": {"code": "UPSTREAM_TIMEOUT"}})
+                return
             if parts.path == "/api/tasks":
                 self._send(200, task_id, content_type="text/plain")
                 return
@@ -211,10 +243,12 @@ class FakeConductor:
         password: str = "test-worker-password",
         *,
         realm: str = "ComEx worker",
+        api_key: str | None = None,
     ) -> None:
         self.username = username
         self.password = password
         self.realm = realm
+        self.api_key = api_key
         self.queue: list[dict[str, Any]] = []
         self.claimed: list[dict[str, Any]] = []
         self.updates: list[dict[str, Any]] = []
@@ -225,8 +259,17 @@ class FakeConductor:
         self.fail_polls = 0
         self.fail_updates = 0
         self.failed_updates: list[dict[str, Any]] = []
+        self.apply_then_fail_updates = 0
+        self.update_paths: list[str] = []
+        self.request_paths: list[str] = []
+        self.fail_update_v2_conflicts = 0
+        self.hold_updates = False
+        self.update_held = threading.Event()
+        self.release_update = threading.Event()
         self.delay_polls = 0
         self.allow_auth = True
+        self.poll_status: int | None = None
+        self.update_status: int | None = None
         self.last_poll_started = threading.Event()
         self.release_poll = threading.Event()
         self.lock = threading.RLock()

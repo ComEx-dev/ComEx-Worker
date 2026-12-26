@@ -32,9 +32,9 @@ limits:
   execution_retention_days: 30
 conductor:
   base_url: https://worker.hecvncomex.com/api
-  username: win-sql-01
-  password_ref: env:COMEX_WORKER_PASSWORD
-  expected_auth_realm: ComEx worker
+  auth_mode: api_key
+  credential_ref: credential:default
+  heartbeat_url: https://worker.hecvncomex.com/heartbeat/v1
   ca_bundle: C:/ProgramData/ComEx/Worker/trust/approved-ca-bundle.pem
   verify: true
   http2: false
@@ -48,6 +48,10 @@ conductor:
   backoff_max_seconds: 30
   circuit_failure_threshold: 5
   circuit_reset_seconds: 15
+registration:
+  base_url: https://worker.hecvncomex.com/registration
+  management_url: https://conductor.hecvncomex.com/workers
+  worker_id: null
 resources:
   sales-reporting:
     type: mssql
@@ -99,7 +103,7 @@ sql_policies:
     timeout_seconds: 300
     max_batch_rows: 5000
     inline_max_rows: 1000
-    inline_max_bytes: 1048576
+    inline_max_bytes: 32768
 storage:
   destinations:
   - id: local-artifacts

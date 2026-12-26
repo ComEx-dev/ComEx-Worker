@@ -2,8 +2,20 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
+
+CANONICAL_SERVER_URL = "https://worker.hecvncomex.com/api"
+CANONICAL_MANAGEMENT_URL = "https://conductor.hecvncomex.com/workers"
+CANONICAL_REGISTRATION_URL = "https://worker.hecvncomex.com/registration"
+CANONICAL_HEARTBEAT_URL = "https://worker.hecvncomex.com/heartbeat/v1"
 CONTRACT_VERSION = "1.0.0"
+SUPPORTED_WORKER_VERSION_MIN = "0.2.0"
+SUPPORTED_WORKER_VERSION_MAX_EXCLUSIVE: str | None = None
+USER_AGENT = f"comex-worker/{VERSION} (HTTP/1.1)"
+COMPATIBILITY_GUIDANCE = (
+    "Upgrade comex-worker to a supported version and restart this instance; "
+    "see docs/operations/runbook.md (Upgrade and rollback)."
+)
 
 TASK_SQL_QUERY = "comex.sql.query"
 TASK_SQL_EXTRACT = "comex.sql.extract"
@@ -26,6 +38,21 @@ KNOWN_TASK_TYPES: tuple[str, ...] = (
 ARTIFACT_FORMATS = ("jsonl", "csv", "parquet")
 COMPRESSIONS = ("none", "gzip", "zstd", "snappy")
 INLINE_OUTPUT_FORMAT = "json"
+
+# Contract 1.0.0 caps serialized outputData at 65536 bytes. Reserve 4096 bytes
+# for result envelope fields and column metadata beyond the measured rows.
+MAX_INLINE_RESULT_BYTES = 65_536
+INLINE_OUTPUT_ENVELOPE_RESERVE_BYTES = 4_096
+MAX_INLINE_POLICY_BYTES = MAX_INLINE_RESULT_BYTES - INLINE_OUTPUT_ENVELOPE_RESERVE_BYTES
+DEFAULT_INLINE_MAX_BYTES = 32_768
+INLINE_OUTPUT_GUIDANCE = "use comex.sql.extract or an artifact destination for large results"
+MAX_TASK_LOGS_BYTES = 16_384
+MAX_TASK_LOG_ENTRIES = 100
+MAX_TASK_LOG_CHARS = 4_096
+MAX_REASON_CHARS = 1_024
+MAX_CALLBACK_AFTER_SECONDS = 3_600
+MAX_POLL_COUNT = 10
+MAX_POLL_TIMEOUT_MS = 5_000
 
 
 class WorkerState(StrEnum):
