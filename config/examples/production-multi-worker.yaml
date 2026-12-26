@@ -99,7 +99,7 @@ sql_policies:
     timeout_seconds: 300
     max_batch_rows: 5000
     inline_max_rows: 1000
-    inline_max_bytes: 1048576
+    inline_max_bytes: 32768
 storage:
   destinations:
   - id: local-artifacts

@@ -171,7 +171,7 @@ identity and add [conductor/workflows](conductor/workflows/) the same way.
 
 | Task | Output |
 |---|---|
-| `comex.sql.query` | Small bounded JSON rows (`<= inline_max_rows/bytes`, default policy 1000 / 1 MiB) |
+| `comex.sql.query` | Small bounded JSON rows (`<= inline_max_rows/bytes`, default policy 1000 / 32 KiB, serialized `outputData` <= 65536 bytes; larger results use extract/artifact) |
 | `comex.sql.extract` | Artifact manifest only (artifact ID, ref, schema, row count, size, SHA-256, expiry) |
 | `comex.sql.procedure` | Inline JSON or artifact manifest for an approved stored procedure |
 | `comex.sql.healthcheck` | Fixed read-only connectivity result |
@@ -234,6 +234,10 @@ See [Docker notes](docs/operations/runbook.md).
 
 Run on the implementation host (`Python 3.12.14`, 8 logical CPUs, 15.8 GiB RAM,
 local NVMe) with the **synthetic development connector**, not SQL Server:
+
+_Historical note: the inline `small-query`/`concurrent-queries` profiles below
+predate the 64 KiB inline output cap and used 1,000 rows; those profiles now
+run 100 rows (with policy `inline_max_bytes` 32 KiB, max 61440 bytes)._
 
 | Profile | Rows | Wall time | Rows/s | Peak RSS delta | Artifact bytes |
 |---|---:|---:|---:|---:|---:|

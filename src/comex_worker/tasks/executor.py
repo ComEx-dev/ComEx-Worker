@@ -11,10 +11,13 @@ from typing import Any, cast
 import structlog
 from pydantic import BaseModel, ValidationError
 
+from comex_worker.conductor.models import serialized_output_bytes
 from comex_worker.connectors.base import QueryBatch, QueryTimings, SqlConnector
 from comex_worker.connectors.factory import create_connector
 from comex_worker.core.config import AppConfig, WorkerConfig
 from comex_worker.core.constants import (
+    INLINE_OUTPUT_GUIDANCE,
+    MAX_INLINE_RESULT_BYTES,
     TASK_DATA_EXPORT,
     TASK_DATA_TRANSFORM,
     TASK_SQL_EXTRACT,
@@ -32,6 +35,7 @@ from comex_worker.core.errors import (
     InternalError,
     NotFoundError,
     RequestValidationError,
+    ResourceLimitError,
     StorageError,
     WorkerRuntimeError,
 )
@@ -70,6 +74,14 @@ from comex_worker.tasks.transform import (
 )
 
 logger = structlog.get_logger(__name__)
+
+
+def ensure_inline_output_limit(output: dict[str, Any]) -> None:
+    if serialized_output_bytes(output) > MAX_INLINE_RESULT_BYTES:
+        raise ResourceLimitError(
+            "Inline task result exceeds the 65536-byte serialized output limit; "
+            + INLINE_OUTPUT_GUIDANCE
+        )
 
 
 @dataclass(slots=True)
@@ -258,6 +270,7 @@ class TaskExecutor:
             )
             raise WorkerRuntimeError("Task produced an output that violates its contract") from exc
         outcome.output = validated_output.model_dump(mode="json", by_alias=True)
+        ensure_inline_output_limit(outcome.output)
         return outcome
 
     # ---- SQL query / procedure helpers -----------------------------------

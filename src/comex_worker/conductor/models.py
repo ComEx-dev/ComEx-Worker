@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -47,6 +48,14 @@ class TaskResultPayload(BaseModel):
 
     def payload(self) -> dict[str, Any]:
         return self.model_dump(by_alias=True, exclude_none=True)
+
+
+def serialized_output_bytes(output_data: dict[str, Any]) -> int:
+    return len(
+        json.dumps(output_data, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode(
+            "utf-8"
+        )
+    )
 
 
 class PollProbeResult(BaseModel):

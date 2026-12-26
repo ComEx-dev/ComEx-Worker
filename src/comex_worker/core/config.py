@@ -21,8 +21,10 @@ from pydantic import (
 from comex_worker.core.constants import (
     ARTIFACT_FORMATS,
     DEFAULT_ALLOWED_FUNCTIONS,
+    DEFAULT_INLINE_MAX_BYTES,
     HARD_DENIED_FUNCTIONS,
     KNOWN_TASK_TYPES,
+    MAX_INLINE_POLICY_BYTES,
 )
 from comex_worker.core.errors import ConfigError
 from comex_worker.core.parameters import ParameterSpec, validate_schema_table
@@ -415,7 +417,9 @@ class SQLPolicyConfig(BaseModel):
     timeout_seconds: int = Field(default=60, ge=1, le=3600)
     max_batch_rows: int = Field(default=5000, ge=1, le=500_000)
     inline_max_rows: int = Field(default=1000, ge=1, le=1_000_000)
-    inline_max_bytes: int = Field(default=1024 * 1024, ge=1024, le=1024**3)
+    inline_max_bytes: int = Field(
+        default=DEFAULT_INLINE_MAX_BYTES, ge=1024, le=MAX_INLINE_POLICY_BYTES
+    )
 
     @field_validator("resource_id")
     @classmethod

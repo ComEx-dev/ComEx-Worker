@@ -90,7 +90,7 @@ def dev_config(root: Path, *, environment: str = "development") -> dict[str, Any
                 "timeout_seconds": 120,
                 "max_batch_rows": 5000,
                 "inline_max_rows": 100,
-                "inline_max_bytes": 1_048_576,
+                "inline_max_bytes": 32_768,
             }
         },
         "storage": {

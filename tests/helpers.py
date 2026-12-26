@@ -56,7 +56,7 @@ def write_project(
         raw["supervisor"]["control_port"] = control_port
     raw["resources"]["demo-sales"]["synthetic"]["rows"] = rows
     raw["sql_policies"]["demo-read"]["inline_max_rows"] = 1000
-    raw["sql_policies"]["demo-read"]["inline_max_bytes"] = 8 * 1024**2
+    raw["sql_policies"]["demo-read"]["inline_max_bytes"] = 32_768
     raw["workers"][0]["poll_interval_ms"] = 100
     raw["workers"][0]["max_poll_interval_ms"] = 500
     if mutate is not None:

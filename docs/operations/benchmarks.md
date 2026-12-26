@@ -9,6 +9,10 @@ local NVMe, Linux. The engine used its **synthetic development connector**
 (generated typed rows, no SQL Server/ODBC/network); timings mostly measure the
 streaming/artifact pipeline and synthetic fetch loop, not database execution.
 
+_Historical note: the inline `small-query`/`concurrent-queries` results below
+predate the 64 KiB inline output cap and used 1,000 rows; those profiles now
+run 100 rows (with policy `inline_max_bytes` 32 KiB, max 61440 bytes)._
+
 | Profile | Rows | Wall | Rows/s | RSS delta | Peak RSS | Output bytes | Format |
 |---|---:|---:|---:|---:|---:|---:|---|
 | `small-query` | 1,000 | 11.2 ms | 91,415 | +0.78 MiB | 84.1 MiB | 53,784 | inline JSON |

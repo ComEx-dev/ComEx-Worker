@@ -7,6 +7,10 @@ import pytest
 import yaml
 
 from comex_worker.core.config import config_to_public_dict, load_config
+from comex_worker.core.constants import (
+    DEFAULT_INLINE_MAX_BYTES,
+    MAX_INLINE_POLICY_BYTES,
+)
 from comex_worker.core.errors import ConfigError
 from comex_worker.core.scaffold import dev_config, dev_template
 from comex_worker.security.templates import load_templates
@@ -243,3 +247,22 @@ def test_stale_idempotency_window_must_exceed_task_budget(tmp_path: Path) -> Non
     raw["limits"]["idempotency_stale_seconds"] = 600
     with pytest.raises(ConfigError, match="idempotency_stale_seconds"):
         load_config(_write_raw(tmp_path, raw))
+
+
+def test_inline_policy_migrates_off_legacy_one_mib_cap(tmp_path: Path) -> None:
+    raw = dev_config(tmp_path)
+    assert raw["sql_policies"]["demo-read"]["inline_max_bytes"] == DEFAULT_INLINE_MAX_BYTES
+    legacy = dev_config(tmp_path)
+    legacy["sql_policies"]["demo-read"]["inline_max_bytes"] = 1024 * 1024
+    with pytest.raises(ConfigError, match="inline_max_bytes"):
+        load_config(_write_raw(tmp_path, legacy))
+    highest = dev_config(tmp_path)
+    highest["sql_policies"]["demo-read"]["inline_max_bytes"] = MAX_INLINE_POLICY_BYTES
+    assert (
+        load_config(_write_raw(tmp_path, highest)).sql_policies["demo-read"].inline_max_bytes
+        == MAX_INLINE_POLICY_BYTES
+    )
+    too_high = dev_config(tmp_path)
+    too_high["sql_policies"]["demo-read"]["inline_max_bytes"] = MAX_INLINE_POLICY_BYTES + 1
+    with pytest.raises(ConfigError, match="inline_max_bytes"):
+        load_config(_write_raw(tmp_path, too_high))

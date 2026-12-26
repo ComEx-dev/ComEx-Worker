@@ -44,6 +44,7 @@ from comex_worker.core.errors import (
     NotFoundError,
     RequestValidationError,
     SqlPolicyError,
+    WorkerRuntimeError,
 )
 from comex_worker.core.identity import (
     load_or_create_host_identity,
@@ -364,6 +365,93 @@ def doctor(
             raise typer.Exit(code=1)
 
 
+# ---- Reserved contract 1.0.0 top-level commands ---------------------------
+def _reserved(ctx: typer.Context, name: str, replacement: str) -> None:
+    with error_boundary(ctx):
+        raise WorkerRuntimeError(
+            f"'comex-worker {name}' is reserved for the contract 1.0.0 CLI and is not active yet; "
+            f"use {replacement} in the meantime. No credential or configuration was changed."
+        )
+
+
+@app.command()
+def register(
+    ctx: typer.Context,
+    rotate: bool = typer.Option(
+        False, "--rotate", help="Reserved for credential rotation enrollment."
+    ),
+) -> None:
+    """Reserved for enrollment; not active until the enrollment client lands (#7)."""
+    del rotate
+    _reserved(ctx, "register", "'comex-worker server register' or 'comex-worker worker add'")
+
+
+@app.command()
+def unregister(ctx: typer.Context) -> None:
+    """Reserved for credential revocation; not active until the enrollment client lands (#7)."""
+    _reserved(ctx, "unregister", "the existing local commands (no credential is stored yet)")
+
+
+@app.command()
+def start(
+    ctx: typer.Context,
+    instance: str | None = typer.Option(
+        None, "--instance", help="Enrolled instance id (reserved)."
+    ),
+) -> None:
+    """Reserved top-level lifecycle command; not active yet (use 'worker start')."""
+    del instance
+    _reserved(ctx, "start", "'comex-worker worker start'")
+
+
+@app.command()
+def stop(
+    ctx: typer.Context,
+    instance: str | None = typer.Option(
+        None, "--instance", help="Enrolled instance id (reserved)."
+    ),
+) -> None:
+    """Reserved top-level lifecycle command; not active yet (use 'worker stop')."""
+    del instance
+    _reserved(ctx, "stop", "'comex-worker worker stop'")
+
+
+@app.command()
+def restart(
+    ctx: typer.Context,
+    instance: str | None = typer.Option(
+        None, "--instance", help="Enrolled instance id (reserved)."
+    ),
+) -> None:
+    """Reserved top-level lifecycle command; not active yet (use 'worker restart')."""
+    del instance
+    _reserved(ctx, "restart", "'comex-worker worker restart'")
+
+
+@app.command("status")
+def command_status(
+    ctx: typer.Context,
+    instance: str | None = typer.Option(
+        None, "--instance", help="Enrolled instance id (reserved)."
+    ),
+) -> None:
+    """Reserved top-level status command; not active yet (use 'host status')."""
+    del instance
+    _reserved(ctx, "status", "'comex-worker host status'")
+
+
+@app.command("list")
+def command_list(
+    ctx: typer.Context,
+    instance: str | None = typer.Option(
+        None, "--instance", help="Enrolled instance id (reserved)."
+    ),
+) -> None:
+    """Reserved top-level list command; not active yet (use 'worker list')."""
+    del instance
+    _reserved(ctx, "list", "'comex-worker worker list'")
+
+
 # ---- Host -----------------------------------------------------------------
 def _render_host_status(status: dict[str, Any]) -> None:
     console = Console()
@@ -609,12 +697,12 @@ def worker_inspect(
         emit(ctx, data, render)
 
 
-@worker_app.command("register")
-def worker_register(
+@worker_app.command("add")
+def worker_add(
     ctx: typer.Context,
-    worker_id: str = typer.Argument(..., help="Worker id to register."),
+    worker_id: str = typer.Argument(..., help="Local worker entry id to add."),
 ) -> None:
-    """Register a worker id against the active Conductor server."""
+    """Add a local worker-list entry to the active Conductor server config (not enrollment)."""
     with error_boundary(ctx):
         try:
             validate_worker_id(worker_id)
@@ -645,10 +733,26 @@ def worker_register(
 
         def render(payload: dict[str, Any]) -> None:
             Console().print(
-                f"Registered worker {payload['worker_id']} on server {payload['active_server']}"
+                f"Added local worker-list entry {payload['worker_id']} "
+                f"on server {payload['active_server']} (not enrollment)"
             )
 
         emit(ctx, data, render)
+
+
+@worker_app.command("register")
+def worker_register(
+    ctx: typer.Context,
+    worker_id: str = typer.Argument(..., help="Retired local-list alias; use 'worker add'."),
+) -> None:
+    """Retired: use 'worker add' for the local list; top-level 'register' enrollment is not active."""
+    with error_boundary(ctx):
+        raise RequestValidationError(
+            "'comex-worker worker register' is retired and no longer changes the local worker list; "
+            f"use 'comex-worker worker add {worker_id}' for the local list. "
+            "Top-level 'comex-worker register' is reserved for server enrollment and is not active yet. "
+            "No credential or configuration was changed."
+        )
 
 
 # ---- Supervisor -----------------------------------------------------------

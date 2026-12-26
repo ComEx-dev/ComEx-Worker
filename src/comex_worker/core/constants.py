@@ -26,6 +26,14 @@ ARTIFACT_FORMATS = ("jsonl", "csv", "parquet")
 COMPRESSIONS = ("none", "gzip", "zstd", "snappy")
 INLINE_OUTPUT_FORMAT = "json"
 
+# Contract 1.0.0 caps serialized outputData at 65536 bytes. Reserve 4096 bytes
+# for result envelope fields and column metadata beyond the measured rows.
+MAX_INLINE_RESULT_BYTES = 65_536
+INLINE_OUTPUT_ENVELOPE_RESERVE_BYTES = 4_096
+MAX_INLINE_POLICY_BYTES = MAX_INLINE_RESULT_BYTES - INLINE_OUTPUT_ENVELOPE_RESERVE_BYTES
+DEFAULT_INLINE_MAX_BYTES = 32_768
+INLINE_OUTPUT_GUIDANCE = "use comex.sql.extract or an artifact destination for large results"
+
 
 class WorkerState(StrEnum):
     STARTING = "STARTING"

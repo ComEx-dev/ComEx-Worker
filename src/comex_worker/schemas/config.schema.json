@@ -885,8 +885,8 @@
           "type": "array"
         },
         "inline_max_bytes": {
-          "default": 1048576,
-          "maximum": 1073741824,
+          "default": 32768,
+          "maximum": 61440,
           "minimum": 1024,
           "title": "Inline Max Bytes",
           "type": "integer"

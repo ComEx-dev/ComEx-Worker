@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
+from comex_worker.conductor.models import serialized_output_bytes
 from comex_worker.connectors.base import PoolStats, QueryBatch, QueryTimings, SqlConnector
 from comex_worker.core.config import load_config
 from comex_worker.core.constants import (
@@ -391,6 +392,66 @@ class SlowConnector(SqlConnector):
 
     async def aclose(self) -> None:
         return None
+
+
+class WideEscapedConnector(SqlConnector):
+    name = "wide-escaped"
+    supports_pagination = False
+
+    async def probe(self) -> None:
+        return None
+
+    async def stream(
+        self,
+        sql: str,
+        params: list[Any],
+        *,
+        batch_rows: int,
+        timeout_seconds: int,
+        timings: QueryTimings,
+    ) -> AsyncIterator[QueryBatch]:
+        del sql, params, batch_rows, timeout_seconds, timings
+        columns = [
+            ColumnMeta(name=f"column_{index}_" + "x" * 240, type="string") for index in range(20)
+        ]
+        row = tuple('"' * 1500 for _ in columns)
+        yield QueryBatch(columns=columns, rows=[row])
+
+    def pool_stats(self) -> PoolStats:
+        return PoolStats(in_use=0, max_connections=2)
+
+    async def aclose(self) -> None:
+        return None
+
+
+async def test_oversized_serialized_inline_result_fails_before_update(
+    tmp_path: Path, fake_conductor: FakeConductor
+) -> None:
+    def mutate(raw: dict[str, Any]) -> None:
+        raw["sql_policies"]["demo-read"]["inline_max_bytes"] = 61_440
+
+    config, registry, parts = _setup(tmp_path, fake_conductor, mutate=mutate)
+    executor = _executor(config, registry, parts["templates"], WideEscapedConnector())
+    runtime, task = await _start_runtime(config, registry, executor=executor)
+    try:
+        t = fake_conductor.enqueue(TASK_SQL_QUERY, _query_payload("req-big", "idem-big"))
+        result = await _wait_result(fake_conductor, t["taskId"])
+        assert result["status"] == "FAILED_WITH_TERMINAL_ERROR"
+        assert "E_RESOURCE_LIMIT" in result["reasonForIncompletion"]
+        assert "serialized output limit" in result["reasonForIncompletion"]
+        assert "comex.sql.extract" in result["reasonForIncompletion"]
+        assert "artifact" in result["reasonForIncompletion"]
+        assert '"' * 20 not in result["reasonForIncompletion"]
+        assert fake_conductor.updates
+        for update in fake_conductor.updates:
+            assert serialized_output_bytes(update["outputData"]) <= 65_536
+        execution = registry.recent_executions(worker_id="dev-worker-1")[0]
+        assert execution["status"] == "failed"
+        assert execution["error_code"] == "E_RESOURCE_LIMIT"
+        assert execution["retryable"] == 0
+        assert '"' * 20 not in (execution["error_message"] or "")
+    finally:
+        await _stop_runtime(runtime, task)
 
 
 async def test_retryable_error_reports_failed(
