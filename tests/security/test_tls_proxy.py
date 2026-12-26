@@ -87,6 +87,7 @@ def _start_https_gateway(tmp_path: Path) -> tuple[ThreadingHTTPServer, int] | No
 def _config(base_url: str, **overrides: Any) -> ConductorConfig:
     data = {
         "base_url": base_url,
+        "auth_mode": "basic",
         "username": "worker-1",
         "password_ref": "env:COMEX_WORKER_PASSWORD",
         "poll_timeout_ms": 100,

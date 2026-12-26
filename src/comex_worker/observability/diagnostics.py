@@ -6,6 +6,8 @@ import os
 import platform
 import socket
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any, Literal
 from urllib.parse import urlsplit
 from urllib.request import getproxies, proxy_bypass
@@ -92,6 +94,9 @@ class _Collector:
 
     def skip(self, name: str, category: str, detail: str) -> None:
         self.add(Check(name, category, "skip", "unavailable", detail))
+
+    def warn(self, name: str, category: str, detail: str, **kwargs: Any) -> None:
+        self.add(Check(name, category, "warn", "measured", detail, **kwargs))
 
 
 def current_identity() -> str:
@@ -262,32 +267,64 @@ async def _network_checks(config: AppConfig, collector: _Collector, task_type: s
         collector.pass_(
             "tls_conductor",
             "tls",
-            f"{preflight.detail}; http_version={preflight.http_version}; status={preflight.status_code}; realm={preflight.auth_realm}",
+            f"{preflight.detail}; http_version={preflight.http_version}; status={preflight.status_code}",
         )
     else:
         collector.fail(
             "tls_conductor",
             "tls",
             preflight.detail,
-            cause="Conductor HTTPS/1.1 preflight failed (transport, certificate chain, redirect, or gateway challenge)",
+            cause="Conductor HTTPS/1.1 preflight failed (transport, certificate chain, redirect, or key-auth challenge)",
             remediation=(
                 "Confirm the approved corporate CA bundle includes the issuing chain, TLS verification stays enabled, "
-                "HTTP/2 is disabled for the worker, and the gateway returns HTTP/1.1 401 with the configured realm."
+                "HTTP/2 is disabled for the worker, and the gateway returns an APISIX key-auth HTTP/1.1 401 without a Basic realm."
             ),
             owner="corporate-it",
             retryable=True,
         )
 
+    if preflight.server_time:
+        try:
+            server_time = parsedate_to_datetime(preflight.server_time)
+            if server_time.tzinfo is None:
+                server_time = server_time.replace(tzinfo=UTC)
+            skew_seconds = abs((datetime.now(UTC) - server_time).total_seconds())
+        except (TypeError, ValueError):
+            collector.skip(
+                "clock", "network", "Gateway Date header is unreadable; clock skew not measured"
+            )
+        else:
+            if skew_seconds > 60:
+                collector.warn(
+                    "clock",
+                    "network",
+                    f"Local clock differs from gateway time by {round(skew_seconds)}s; TLS and JWT/clock checks may fail",
+                    cause="Host clock skew exceeds 60s",
+                    remediation="Enable NTP/time synchronization on the worker host.",
+                    owner="corporate-it",
+                )
+            else:
+                collector.pass_(
+                    "clock",
+                    "network",
+                    f"Local clock differs from gateway time by {round(skew_seconds)}s",
+                )
+
     # Authenticated count=0 poll: validates credentials without claiming work
     try:
-        client = ConductorClient(conductor, SecretResolver())
+        client = ConductorClient(
+            conductor, SecretResolver(), worker_id=config.registration.worker_id
+        )
     except ComexError as exc:
         collector.fail(
             "conductor_auth",
             "authentication",
             f"Worker credentials unavailable ({exc.code.value}: {exc.message})",
-            cause="Secret reference could not be resolved or TLS configuration is invalid",
-            remediation="Provide COMEX_WORKER_PASSWORD (or the configured secret reference) to the service environment.",
+            cause="Credential store could not be loaded, worker identity mismatched, or TLS configuration is invalid",
+            remediation=(
+                "Enroll the instance with 'comex-worker register' (or fix conductor.credential_ref/"
+                "registration.worker_id); never place the API key in config or logs."
+            ),
             owner="platform",
         )
     else:
@@ -305,7 +342,10 @@ async def _network_checks(config: AppConfig, collector: _Collector, task_type: s
                     "authentication",
                     auth.detail,
                     cause="Gateway rejected the worker identity or poll route",
-                    remediation="Verify worker username/password against the gateway htpasswd and the allowed task route.",
+                    remediation=(
+                        "Verify the instance API key/credential is active, the worker ID matches the server-issued "
+                        "identity, and the task type is allowed for this worker."
+                    ),
                     owner="corporate-it",
                     retryable=auth.status_code is None or auth.status_code >= 500,
                 )

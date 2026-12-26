@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from contextlib import suppress
 from pathlib import Path
@@ -17,6 +18,7 @@ from comex_worker.core.errors import (
     SqlPolicyError,
 )
 from comex_worker.core.redaction import GLOBAL_REDACTOR, Redactor, redact_text, redact_value
+from comex_worker.security.credentials import WorkerCredential, load_worker_credential
 from comex_worker.security.secrets import SecretResolver, validate_secret_ref
 
 
@@ -148,3 +150,70 @@ def test_error_messages_are_safe_and_unmodified() -> None:
     err = ComexError("Service unavailable", code=ErrorCode.NETWORK, retryable=True)
     assert err.to_dict()["message"] == "Service unavailable"
     assert isinstance(err, Exception)
+
+
+def test_redaction_of_api_key_and_device_secret_headers() -> None:
+    redactor = Redactor()
+    api_key = "cw_" + "B" * 43
+    device_secret = "es_" + "C" * 43
+    text = (
+        f"apikey: {api_key}\nX-Enrollment-Secret: {device_secret}\n"
+        f"Authorization: Bearer abcdefghijklmnop\n"
+    )
+    redacted = redactor.redact_text(text)
+    for forbidden in (api_key, device_secret, "abcdefghijklmnop"):
+        assert forbidden not in redacted
+    assert redacted.count("[REDACTED]") >= 2
+    mapped = redactor.redact_value({"apikey": api_key, "x-enrollment-secret": device_secret})
+    assert mapped == {"apikey": "[REDACTED]", "x-enrollment-secret": "[REDACTED]"}
+
+
+def _credential_record(**overrides: object) -> dict[str, object]:
+    record: dict[str, object] = {
+        "schema_version": 1,
+        "worker_id": "11111111-1111-4111-8111-111111111111",
+        "server_url": "https://worker.hecvncomex.com/api",
+        "credential_version": 1,
+        "api_key": "cw_" + "D" * 43,
+    }
+    record.update(overrides)
+    return record
+
+
+def test_credential_file_load_validates_mode_identity_and_redacts(tmp_path: Path) -> None:
+    path = tmp_path / "credential.json"
+    record = _credential_record()
+    path.write_text(json.dumps(record), encoding="utf-8")
+    os.chmod(path, 0o600)
+    credential = load_worker_credential(f"file:{path}", expected_worker_id=str(record["worker_id"]))
+    assert credential.worker_id == record["worker_id"]
+    assert str(record["api_key"]) not in repr(credential)
+    assert str(record["api_key"]) not in str(redact_text(f"leak {record['api_key']}"))
+    with pytest.raises(ConfigError, match="worker_id"):
+        load_worker_credential(
+            f"file:{path}", expected_worker_id="22222222-2222-4222-8222-222222222222"
+        )
+    if os.name != "nt":
+        os.chmod(path, 0o644)
+        with pytest.raises(ConfigError, match="permissions"):
+            load_worker_credential(f"file:{path}")
+
+
+def test_credential_load_fails_closed_on_missing_or_malformed_record(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(ConfigError, match="not readable"):
+        load_worker_credential(f"file:{tmp_path / 'missing.json'}")
+    bad = tmp_path / "bad.json"
+    bad.write_text("{", encoding="utf-8")
+    os.chmod(bad, 0o600)
+    with pytest.raises(ConfigError, match="not valid JSON"):
+        load_worker_credential(f"file:{bad}")
+    bad.write_text(json.dumps(_credential_record(api_key="not-a-key")), encoding="utf-8")
+    with pytest.raises(ConfigError, match="invalid") as info:
+        load_worker_credential(f"file:{bad}")
+    assert "not-a-key" not in str(info.value)
+    with pytest.raises(ConfigError, match="unsupported credential reference"):
+        load_worker_credential("credential:other")
+    inline = WorkerCredential.model_validate(_credential_record())
+    assert inline.schema_version == 1

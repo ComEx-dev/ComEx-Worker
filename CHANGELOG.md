@@ -7,6 +7,13 @@ a Changelog and the project uses semantic versioning.
 
 ### Changed
 
+- Worker transport now authenticates runtime poll/update with the per-instance
+  APISIX `apikey` header and server-issued worker identity; Basic auth remains
+  only behind explicit `conductor.auth_mode: basic` migration mode. Added
+  credential-record loading (`conductor.credential_ref`), `registration`
+  config/worker-ID mismatch checks, key-auth preflight/doctor probes with clock
+  diagnostics, `apikey`/device-secret redaction, and error classification for
+  401/403/409/410/426/429/5xx.
 - CLI `--help` now lists the target top-level commands (`register`,
   `unregister`, `start`, `stop`, `restart`, `status`, `list`, `doctor`).
   Enrollment/lifecycle top-level commands are reserved and exit with

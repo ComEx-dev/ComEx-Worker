@@ -56,6 +56,8 @@ class _FakeHandler(BaseHTTPRequestHandler):
         return
 
     def _auth_ok(self) -> bool:
+        if self.fake.api_key is not None:
+            return self.headers.get("apikey") == self.fake.api_key
         header = self.headers.get("Authorization", "")
         if not header.lower().startswith("basic "):
             return False
@@ -91,6 +93,9 @@ class _FakeHandler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def _challenge(self) -> None:
+        if self.fake.api_key is not None:
+            self._send(401, "Unauthorized", content_type="text/plain")
+            return
         self._send(
             401,
             "Unauthorized",
@@ -211,10 +216,12 @@ class FakeConductor:
         password: str = "test-worker-password",
         *,
         realm: str = "ComEx worker",
+        api_key: str | None = None,
     ) -> None:
         self.username = username
         self.password = password
         self.realm = realm
+        self.api_key = api_key
         self.queue: list[dict[str, Any]] = []
         self.claimed: list[dict[str, Any]] = []
         self.updates: list[dict[str, Any]] = []

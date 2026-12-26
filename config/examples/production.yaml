@@ -34,9 +34,9 @@ limits:
   execution_retention_days: 30
 conductor:
   base_url: https://worker.hecvncomex.com/api
-  username: win-sql-01
-  password_ref: env:COMEX_WORKER_PASSWORD
-  expected_auth_realm: ComEx worker
+  auth_mode: api_key
+  credential_ref: credential:default
+  heartbeat_url: https://worker.hecvncomex.com/heartbeat/v1
   ca_bundle: /etc/comex-worker/trust/approved-ca-bundle.pem
   verify: true
   http2: false
@@ -50,6 +50,10 @@ conductor:
   backoff_max_seconds: 30
   circuit_failure_threshold: 5
   circuit_reset_seconds: 15
+registration:
+  base_url: https://worker.hecvncomex.com/registration
+  management_url: https://conductor.hecvncomex.com/workers
+  worker_id: null
 resources:
   sales-reporting:
     type: mssql
