@@ -2,6 +2,7 @@
 param(
     [string]$InstallRoot = 'C:\Program Files\ComEx\Worker',
     [string]$ConfigDir = 'C:\ProgramData\ComEx\Worker',
+    [string]$Instance = 'default',
     [string]$PythonExe = '',
     [string]$OdbcMsiPath = '',
     [string]$WheelPath = ''
@@ -39,7 +40,8 @@ if ($driverNames -notcontains 'ODBC Driver 18 for SQL Server') {
 
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $venv = Join-Path $InstallRoot 'venv'
-New-Item -ItemType Directory -Force -Path $InstallRoot, $ConfigDir, $ConfigDir\queries, $ConfigDir\trust, $ConfigDir\logs | Out-Null
+$InstanceDir = Join-Path $ConfigDir "instances\$Instance"
+New-Item -ItemType Directory -Force -Path $InstallRoot, $InstanceDir, (Join-Path $InstanceDir 'state'), (Join-Path $InstanceDir 'queries'), (Join-Path $InstanceDir 'trust'), (Join-Path $InstanceDir 'logs'), (Join-Path $InstanceDir 'credentials') | Out-Null
 if (-not (Test-Path (Join-Path $venv 'Scripts\python.exe'))) {
     & $PythonExe -m venv $venv
     if ($LASTEXITCODE -ne 0) { throw 'Failed to create the Python virtual environment.' }
@@ -52,13 +54,13 @@ if ($WheelPath) {
 }
 if ($LASTEXITCODE -ne 0) { throw 'Failed to install comex-worker into the service venv.' }
 
-$configTarget = Join-Path $ConfigDir 'comex-worker.yaml'
+$configTarget = Join-Path $InstanceDir 'comex-worker.yaml'
 if (-not (Test-Path $configTarget)) {
     Copy-Item (Join-Path $repo 'config\examples\windows-production.yaml') $configTarget
     Write-Host "Installed example config $configTarget; edit SQL objects, CA and service account before starting."
 }
 Get-ChildItem (Join-Path $repo 'config\queries\*.yaml') | ForEach-Object {
-    $target = Join-Path $ConfigDir "queries\$($_.Name)"
+    $target = Join-Path $InstanceDir "queries\$($_.Name)"
     if (-not (Test-Path $target)) { Copy-Item $_.FullName $target }
 }
 Write-Host 'Dependencies installed.'

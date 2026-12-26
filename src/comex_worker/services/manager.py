@@ -94,10 +94,16 @@ def upgrade_service(
     dry_run: bool = False,
     start: bool = True,
     backup_dir: Path | None = None,
+    artifact_dir: Path | None = None,
 ) -> dict[str, Any]:
     if sys.platform == "win32":
         return scm.upgrade_service(
-            config, config_path, dry_run=dry_run, start=start, backup_dir=backup_dir
+            config,
+            config_path,
+            dry_run=dry_run,
+            start=start,
+            backup_dir=backup_dir,
+            artifact_dir=artifact_dir,
         )
     raise WorkerRuntimeError("Service upgrade is supported on Windows only")
 
@@ -109,10 +115,16 @@ def rollback_service(
     backup_dir: Path,
     dry_run: bool = False,
     start: bool = True,
+    artifact_dir: Path | None = None,
 ) -> dict[str, Any]:
     if sys.platform == "win32":
         return scm.rollback_service(
-            config, config_path, backup_dir=backup_dir, dry_run=dry_run, start=start
+            config,
+            config_path,
+            backup_dir=backup_dir,
+            dry_run=dry_run,
+            start=start,
+            artifact_dir=artifact_dir,
         )
     raise WorkerRuntimeError("Service rollback is supported on Windows only")
 

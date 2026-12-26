@@ -106,7 +106,8 @@ The script:
    when missing, and creates the venv under `C:\Program Files\ComEx\Worker\venv`;
 2. installs ComEx-Worker from a wheel (`-WheelPath`) or repository;
 3. copies `config\examples\windows-production.yaml` if absent and query
-   templates into `C:\ProgramData\ComEx\Worker`.
+   templates into the per-instance directory
+   `C:\ProgramData\ComEx\Worker\instances\<instance>` (default `default`).
 
 Each Windows instance has its own directory under
 `C:\ProgramData\ComEx\Worker\instances\<instance>` (default instance `default`);
@@ -173,10 +174,12 @@ Lifecycle scripts (all accept `-Instance`): `start-service.ps1`,
 `stop-service.ps1`, `restart-service.ps1`, `status-service.ps1`,
 `uninstall-service.ps1`, `upgrade-service.ps1`, `rollback-service.ps1`.
 `service upgrade` drains/stops, backs up config and state (credentials
-excluded) and restarts; use `--no-start` to replace the installed artifact/
-config between stop/backup and start. `service rollback --backup-dir <path>`
-restores config/state and restarts. Run `doctor` under the service account
-after upgrade/rollback; Event Log and doctor checks cover service state,
+excluded; pass `--artifact-dir` to snapshot the installed artifact) and
+restarts; use `--no-start` to replace the installed artifact/config between
+stop/backup and start. `service rollback --backup-dir <path>` restores
+config/state (and artifact when `--artifact-dir` was backed up) and restarts.
+The CLI runs `doctor` after restart and exits non-zero when unhealthy; Event
+Log and doctor checks cover service state,
 account privilege, DPAPI protect/unprotect, ACLs, CA bundle, Event Log source
 and sibling instance preflight.
 Set `COMEX_WORKER_PASSWORD`/`COMEX_SQL_PASSWORD` for the service environment

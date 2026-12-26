@@ -4,6 +4,7 @@ param(
     [string]$ConfigPath = '',
     [string]$InstallRoot = 'C:\Program Files\ComEx\Worker',
     [string]$BackupDir = '',
+    [string]$ArtifactDir = '',
     [switch]$NoStart
 )
 
@@ -19,6 +20,7 @@ if (-not (Test-Path $cli)) { throw "comex-worker CLI not found at $cli. Run inst
 if (-not (Test-Path $ConfigPath)) { throw "Configuration not found at $ConfigPath." }
 $arguments = @('--config', $ConfigPath, 'service', 'upgrade')
 if ($BackupDir) { $arguments += @('--backup-dir', $BackupDir) }
+if ($ArtifactDir) { $arguments += @('--artifact-dir', $ArtifactDir) }
 if ($NoStart) { $arguments += '--no-start' }
 & $cli @arguments
 if ($LASTEXITCODE -ne 0) { throw 'Service upgrade failed.' }

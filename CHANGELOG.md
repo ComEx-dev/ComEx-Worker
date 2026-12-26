@@ -13,7 +13,9 @@ a Changelog and the project uses semantic versioning.
   DPAPI credential paths, restrictive ACL apply/verify, Event Log source
   registration, `service start|stop|restart|preflight|upgrade|rollback`, and
   Windows doctor checks for service state, account privilege, DPAPI roundtrip,
-  ACLs, CA bundle, Event Log source and sibling instance uniqueness/isolation.
+  ACLs, CA bundle, Event Log source and sibling instance uniqueness/isolation;
+  upgrade/rollback snapshot config/state (optional artifact directory) with a
+  post-restart doctor gate.
 - Worker enrollment client (`comex-worker register [--headless|--no-browser]
   [--timeout]`): request/status/exchange against contract 1.0.0, response URL
   and metadata validation, poll interval/backoff/expiry/lockout handling,

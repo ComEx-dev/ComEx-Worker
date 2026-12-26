@@ -185,6 +185,55 @@ def test_windows_preflight_requires_dedicated_account_and_reports_event_log(
     assert any("invalid" in issue for issue in result["issues"])
 
 
+def test_windows_preflight_rejects_shared_account_and_scans_custom_config_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PROGRAMDATA", str(tmp_path))
+    config_a_path, config_a = _windows_project(tmp_path, "sales-a", control_port=9211)
+    config_b_path, _config_b = _windows_project(tmp_path, "sales-b", control_port=9212)
+    raw_b = yaml.safe_load(config_b_path.read_text(encoding="utf-8"))
+    raw_b["host"]["service_account"] = config_a.host.service_account
+    config_b_path.write_text(yaml.safe_dump(raw_b, sort_keys=False), encoding="utf-8")
+    shared = scm.preflight_windows(config_a, config_a_path)
+    assert any("service_account is shared" in issue for issue in shared["issues"])
+    custom_root = tmp_path / "custom"
+    custom_path = write_project(
+        custom_root,
+        mutate=lambda raw: raw["host"].update(
+            {
+                "instance_id": "sales-c",
+                "service_account": ".\\svc-comex-sales-c",
+                "state_dir": str(custom_root / "c-state"),
+                "queries_dir": str(custom_root / "c-queries"),
+            }
+        ),
+    )
+    raw_custom = yaml.safe_load(custom_path.read_text(encoding="utf-8"))
+    raw_custom["supervisor"]["control_port"] = 9213
+    raw_custom["conductor"]["credential_ref"] = f"dpapi:{tmp_path / 'c-cred.dpapi'}"
+    custom_path.write_text(yaml.safe_dump(raw_custom, sort_keys=False), encoding="utf-8")
+    raw_sibling = yaml.safe_load(custom_path.read_text(encoding="utf-8"))
+    raw_sibling["host"]["instance_id"] = "sales-d"
+    raw_sibling["host"]["service_account"] = ".\\svc-comex-sales-d"
+    raw_sibling["host"]["state_dir"] = str(custom_root / "d-state")
+    raw_sibling["conductor"]["credential_ref"] = f"dpapi:{tmp_path / 'd-cred.dpapi'}"
+    sibling_path = custom_path.parent / "other-instance.yaml"
+    sibling_path.write_text(yaml.safe_dump(raw_sibling, sort_keys=False), encoding="utf-8")
+    custom_config = load_config(custom_path)
+    custom_result = scm.preflight_windows(custom_config, custom_path)
+    assert custom_result["ok"] is False
+    assert any("control_port is shared" in issue for issue in custom_result["issues"])
+
+
+def test_windows_acl_matching_is_exact_and_rights_are_not_substring_based() -> None:
+    assert scm._entry_matches("BUILTIN\\Administrators", ("BUILTIN\\Administrators",))
+    assert not scm._entry_matches("OTHERDOMAIN\\svc-comex-a", (".\\svc-comex-a",))
+    assert not scm._rights_sufficient(["R"], "RX")
+    assert scm._rights_sufficient(["RX"], "RX")
+    assert scm._rights_sufficient(["M"], "RX")
+    assert "\\\\" not in scm.EVENT_LOG_REGISTRY_PATH
+
+
 def _fake_acl_runner(
     account: str, rights_by_path: dict[str, str], *, inherited: bool = False, extra: bool = False
 ) -> Any:
@@ -245,18 +294,20 @@ def test_windows_acl_apply_and_verify(tmp_path: Path, monkeypatch: pytest.Monkey
         "*S-1-5-32-544:F" in call or "*S-1-5-32-544:(OI)(CI)F" in call for call in apply_calls
     )
     assert any(account in " ".join(call) for call in apply_calls)
-    assert scm.verify_acls(config, config_path) == []
+    assert scm.verify_acls(config, config_path, strict_files=False) == []
+    missing_issues = scm.verify_acls(config, config_path)
+    assert any("managed file is missing" in issue for issue in missing_issues)
     inherited_runner = _fake_acl_runner(account, rights_by_path, inherited=True)
     monkeypatch.setattr(scm, "_run_command", inherited_runner)
-    issues = scm.verify_acls(config, config_path)
+    issues = scm.verify_acls(config, config_path, strict_files=False)
     assert any("inherited" in issue for issue in issues)
     extra_runner = _fake_acl_runner(account, rights_by_path, extra=True)
     monkeypatch.setattr(scm, "_run_command", extra_runner)
-    issues = scm.verify_acls(config, config_path)
+    issues = scm.verify_acls(config, config_path, strict_files=False)
     assert any("unexpected principal" in issue for issue in issues)
     monkeypatch.setattr(scm, "_run_command", _fake_acl_runner(account, rights_by_path))
     with pytest.raises(Exception, match="ACL verification failed"):
-        monkeypatch.setattr(scm, "verify_acls", lambda _config, _path: ["bad ACL"])
+        monkeypatch.setattr(scm, "verify_acls", lambda _config, _path, **kwargs: ["bad ACL"])
         scm.apply_acls(config, config_path)
 
 
@@ -350,6 +401,38 @@ def test_windows_upgrade_rollback_backup_and_restore(
     assert rollback["restored"]["restored_state"] is True
 
 
+def test_windows_upgrade_rollback_artifact_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PROGRAMDATA", str(tmp_path))
+    config_path, config = _windows_project(tmp_path, "sales-a")
+    artifact = tmp_path / "installed-artifact"
+    artifact.mkdir()
+    (artifact / "version.txt").write_text("v1", encoding="utf-8")
+    backup_dir = tmp_path / "artifact-backup"
+    backup = scm.backup_instance(config, config_path, backup_dir, artifact_dir=artifact)
+    assert backup["artifact_included"] is True
+    (artifact / "version.txt").write_text("v2", encoding="utf-8")
+    with pytest.raises(Exception, match="artifact snapshot"):
+        scm.restore_instance(config, config_path, backup_dir)
+    restored = scm.restore_instance(config, config_path, backup_dir, artifact_dir=artifact)
+    assert restored["restored_artifact"] is True
+    assert (artifact / "version.txt").read_text(encoding="utf-8") == "v1"
+    assert restored["preserved_artifact_dir"] is not None
+    monkeypatch.setattr(scm, "_require_windows", lambda: None)
+    monkeypatch.setattr(scm, "_service_state", lambda _name: (True, "RUNNING"))
+    monkeypatch.setattr(scm, "stop_service", lambda *a, **k: {"stopped": True})
+    monkeypatch.setattr(scm, "start_service", lambda *a, **k: {"started": True})
+    plan = scm.upgrade_service(config, config_path, dry_run=True, artifact_dir=artifact)
+    assert plan["artifact_included"] is True
+    with pytest.raises(Exception, match="artifact snapshot"):
+        scm.rollback_service(config, config_path, backup_dir=backup_dir)
+    rollback = scm.rollback_service(
+        config, config_path, backup_dir=backup_dir, artifact_dir=artifact
+    )
+    assert rollback["restored"]["restored_artifact"] is True
+
+
 def test_windows_doctor_platform_checks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     config_path, config = _windows_project(tmp_path, "sales-a")
     bundle = tmp_path / "approved-ca-bundle.pem"
@@ -380,7 +463,7 @@ def test_windows_doctor_platform_checks(tmp_path: Path, monkeypatch: pytest.Monk
         },
     )
     monkeypatch.setattr(scm, "current_is_admin", lambda: False)
-    monkeypatch.setattr(scm, "verify_acls", lambda c, p: [])
+    monkeypatch.setattr(scm, "verify_acls", lambda c, p, **kwargs: [])
     monkeypatch.setattr(scm, "event_log_source_registered", lambda: True)
     monkeypatch.setattr("comex_worker.credentials.store.dpapi_roundtrip_probe", lambda: True)
     collector = _Collector()
@@ -413,7 +496,7 @@ def test_windows_doctor_platform_checks(tmp_path: Path, monkeypatch: pytest.Monk
         },
     )
     monkeypatch.setattr(scm, "current_is_admin", lambda: True)
-    monkeypatch.setattr(scm, "verify_acls", lambda c, p: ["inherited ACL entries remain"])
+    monkeypatch.setattr(scm, "verify_acls", lambda c, p, **kwargs: ["inherited ACL entries remain"])
     monkeypatch.setattr(scm, "event_log_source_registered", lambda: False)
     monkeypatch.setattr("comex_worker.credentials.store.dpapi_roundtrip_probe", lambda: False)
     bundle.unlink()

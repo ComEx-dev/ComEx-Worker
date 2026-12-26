@@ -4,6 +4,7 @@ param(
     [string]$ConfigPath = '',
     [string]$InstallRoot = 'C:\Program Files\ComEx\Worker',
     [Parameter(Mandatory = $true)][string]$BackupDir,
+    [string]$ArtifactDir = '',
     [switch]$NoStart
 )
 
@@ -18,6 +19,7 @@ $cli = Join-Path $InstallRoot 'venv\Scripts\comex-worker.exe'
 if (-not (Test-Path $cli)) { throw "comex-worker CLI not found at $cli. Run install-deps.ps1 first." }
 if (-not (Test-Path $ConfigPath)) { throw "Configuration not found at $ConfigPath." }
 $arguments = @('--config', $ConfigPath, 'service', 'rollback', '--backup-dir', $BackupDir)
+if ($ArtifactDir) { $arguments += @('--artifact-dir', $ArtifactDir) }
 if ($NoStart) { $arguments += '--no-start' }
 & $cli @arguments
 if ($LASTEXITCODE -ne 0) { throw 'Service rollback failed.' }

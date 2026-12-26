@@ -1075,6 +1075,9 @@ def service_upgrade(
     backup_dir: Path | None = typer.Option(
         None, "--backup-dir", help="Optional explicit backup directory."
     ),
+    artifact_dir: Path | None = typer.Option(
+        None, "--artifact-dir", help="Optional installed artifact directory to snapshot."
+    ),
 ) -> None:
     """Drain/stop, back up config and state, then restart this instance."""
     with error_boundary(ctx):
@@ -1086,8 +1089,14 @@ def service_upgrade(
             dry_run=dry_run,
             start=not no_start,
             backup_dir=backup_dir,
+            artifact_dir=artifact_dir,
         )
+        if not dry_run and result.get("state") == "RUNNING":
+            doctor = asyncio.run(run_doctor(config))
+            result["doctor"] = {"healthy": doctor["healthy"], "summary": doctor["summary"]}
         emit(ctx, result, lambda data: Console().print(json.dumps(data, indent=2, default=str)))
+        if result.get("doctor") and not result["doctor"]["healthy"]:
+            raise typer.Exit(code=1)
 
 
 @service_app.command("rollback")
@@ -1097,6 +1106,9 @@ def service_rollback(
     dry_run: bool = typer.Option(False, "--dry-run", help="Print the rollback plan only."),
     no_start: bool = typer.Option(
         False, "--no-start", help="Stop and restore, then leave the service stopped."
+    ),
+    artifact_dir: Path | None = typer.Option(
+        None, "--artifact-dir", help="Installed artifact directory to restore when backed up."
     ),
 ) -> None:
     """Stop, restore config and state from a backup, then restart this instance."""
@@ -1109,8 +1121,14 @@ def service_rollback(
             backup_dir=backup_dir,
             dry_run=dry_run,
             start=not no_start,
+            artifact_dir=artifact_dir,
         )
+        if not dry_run and result.get("state") == "RUNNING":
+            doctor = asyncio.run(run_doctor(config))
+            result["doctor"] = {"healthy": doctor["healthy"], "summary": doctor["summary"]}
         emit(ctx, result, lambda data: Console().print(json.dumps(data, indent=2, default=str)))
+        if result.get("doctor") and not result["doctor"]["healthy"]:
+            raise typer.Exit(code=1)
 
 
 # ---- Logs and metrics -----------------------------------------------------

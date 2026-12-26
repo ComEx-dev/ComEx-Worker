@@ -24,6 +24,9 @@ DESCRIPTION = "ComEx secure outbound worker supervisor"
 CONFIG_POINTER_NAME = "service-config.json"
 CONFIG_FILENAME = "comex-worker.yaml"
 EVENT_LOG_SOURCE = "ComEx-Worker"
+EVENT_LOG_REGISTRY_PATH = (
+    rf"SYSTEM\CurrentControlSet\Services\EventLog\Application\{EVENT_LOG_SOURCE}"
+)
 INSTANCE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,31}$")
 ADMIN_SID = "S-1-5-32-544"
 SYSTEM_SID = "S-1-5-18"
@@ -170,8 +173,6 @@ def _parse_sc_output(output: str) -> dict[str, str]:
             parsed["start_type"] = tokens[-1]
         elif key == "SERVICE_START_NAME":
             parsed["service_account"] = " ".join(tokens)
-        elif key == "WIN32_EXIT_CODE":
-            parsed["win32_exit_code"] = tokens[0]
     return parsed
 
 
@@ -190,6 +191,8 @@ def _run_command(command: list[str], timeout: float = 60.0) -> subprocess.Comple
 
 def _credential_path(config: AppConfig) -> Path | None:
     ref = config.conductor.credential_ref
+    if ":" not in ref:
+        raise WorkerRuntimeError("conductor.credential_ref is invalid for a Windows service")
     scheme, target = ref.split(":", 1)
     if scheme == "credential":
         return default_credential_path(instance_id=config.host.instance_id)
@@ -222,10 +225,16 @@ def _scan_sibling_configs(
     current = current_config_path.resolve()
     found: list[tuple[Path, AppConfig]] = []
     invalid: list[Path] = []
-    if not root.is_dir():
-        return found, invalid
+    candidates: list[Path] = []
+    if root.is_dir():
+        candidates.extend(sorted(root.glob(f"*/{CONFIG_FILENAME}")))
+    parent = current.parent
+    if parent.is_dir():
+        candidates.extend(sorted(parent.glob("*.yaml")))
+        candidates.extend(sorted(parent.glob("*.yml")))
+        candidates.extend(sorted(parent.glob(f"instances/*/{CONFIG_FILENAME}")))
     seen: set[Path] = set()
-    for path in sorted(root.glob(f"*/{CONFIG_FILENAME}")):
+    for path in candidates:
         resolved = path.resolve()
         if resolved in seen or resolved == current:
             continue
@@ -235,6 +244,13 @@ def _scan_sibling_configs(
         except (ComexError, ValueError):
             invalid.append(resolved)
     return found, invalid
+
+
+def _account_key(value: str | None) -> str:
+    if value is None:
+        return ""
+    key = value.strip().casefold()
+    return key[2:] if key.startswith(".\\") else key
 
 
 def preflight_windows(config: AppConfig, config_path: Path) -> dict[str, Any]:
@@ -265,6 +281,10 @@ def preflight_windows(config: AppConfig, config_path: Path) -> dict[str, Any]:
                 f"instance_id {instance!r} is already configured in {sibling.config_path}"
             )
             continue
+        current_account_key = _account_key(account)
+        sibling_account_key = _account_key(sibling_config.host.service_account)
+        if current_account_key and current_account_key == sibling_account_key:
+            issues.append(f"service_account is shared with {sibling.config_path}")
         if str(sibling.state_dir).casefold() == str(current.state_dir).casefold():
             issues.append(f"state_dir is shared with {sibling.config_path}")
         if (
@@ -316,6 +336,9 @@ def _acl_targets(config: AppConfig, config_path: Path) -> dict[str, dict[str, An
     root = instance_root(instance)
     add(root, "directory", "RX", create=True)
     add(Path(config_path), "file", "M")
+    # Enrollment replaces the instance config atomically, so the service account
+    # needs create/delete rights in the config directory; it remains restricted to
+    # the service account, Administrators and SYSTEM.
     add(Path(config_path).parent, "directory", "M", create=True)
     add(config_pointer_path(instance), "file", "R")
     add(config.host.state_dir, "directory", "M", create=True)
@@ -399,19 +422,18 @@ def _entry_matches(actual: str, aliases: tuple[str, ...]) -> bool:
             continue
         if actual_norm == alias_norm:
             return True
-        if actual_norm.split("\\")[-1] == alias_norm.split("\\")[-1]:
-            return True
     return False
 
 
-def _rights_sufficient(actual: str, required: str) -> bool:
+def _rights_sufficient(flags: list[str], required: str) -> bool:
+    tokens = {flag.upper() for flag in flags if flag.upper() not in {"OI", "CI", "I", "NP"}}
     if required == "F":
-        return "F" in actual
+        return "F" in tokens
     if required == "M":
-        return "M" in actual or "F" in actual
+        return bool(tokens & {"M", "F"})
     if required == "RX":
-        return any(right in actual for right in ("RX", "R", "M", "F"))
-    return any(right in actual for right in ("R", "M", "F"))
+        return bool(tokens & {"RX", "M", "F"})
+    return bool(tokens & {"R", "RX", "M", "F"})
 
 
 def _parse_icacls_output(path: Path, output: str) -> list[tuple[str, list[str]]]:
@@ -431,7 +453,7 @@ def _parse_icacls_output(path: Path, output: str) -> list[tuple[str, list[str]]]
     return entries
 
 
-def verify_acls(config: AppConfig, config_path: Path) -> list[str]:
+def verify_acls(config: AppConfig, config_path: Path, *, strict_files: bool = True) -> list[str]:
     _require_windows()
     issues: list[str] = []
     account = config.host.service_account
@@ -441,13 +463,19 @@ def verify_acls(config: AppConfig, config_path: Path) -> list[str]:
         "system": SYSTEM_ALIASES,
         "service_account": service_aliases,
     }
-    for spec in acl_specs(config, config_path):
+    specs = acl_specs(config, config_path)
+    managed_dirs = {
+        str(Path(spec["path"])).casefold() for spec in specs if spec["kind"] == "directory"
+    }
+    for spec in specs:
         path = Path(spec["path"])
         kind = spec["kind"]
         if kind == "directory" and not path.is_dir():
             issues.append(f"managed directory is missing: {path}")
             continue
         if kind == "file" and not path.is_file():
+            if strict_files:
+                issues.append(f"managed file is missing: {path}")
             continue
         result = _run_command(["icacls", str(path)], timeout=30.0)
         if result.returncode != 0:
@@ -457,7 +485,9 @@ def verify_acls(config: AppConfig, config_path: Path) -> list[str]:
         if not entries:
             issues.append(f"no ACL entries were reported for {path}")
             continue
-        if kind == "directory" and any("I" in flags for _name, flags in entries):
+        if any("I" in flags for _name, flags in entries) and (
+            kind == "directory" or str(path.parent).casefold() not in managed_dirs
+        ):
             issues.append(f"inherited ACL entries remain on {path}")
         expected_roles = spec["service_account_rights"]
         for role, aliases in role_aliases.items():
@@ -466,7 +496,7 @@ def verify_acls(config: AppConfig, config_path: Path) -> list[str]:
             if not matching:
                 issues.append(f"required principal {role} is missing from ACLs on {path}")
                 continue
-            if not any(_rights_sufficient(" ".join(flags), required) for flags in matching):
+            if not any(_rights_sufficient(flags, required) for flags in matching):
                 issues.append(f"principal {role} has insufficient rights on {path}")
         known_aliases = tuple(alias for aliases in role_aliases.values() for alias in aliases)
         for name, _flags in entries:
@@ -499,7 +529,7 @@ def apply_acls(config: AppConfig, config_path: Path) -> list[dict[str, Any]]:
         result = _run_command(args, timeout=60.0)
         if result.returncode != 0:
             raise WorkerRuntimeError(f"Applying Windows ACLs failed for {path}")
-    issues = verify_acls(config, config_path)
+    issues = verify_acls(config, config_path, strict_files=False)
     if issues:
         raise WorkerRuntimeError("Windows ACL verification failed: " + "; ".join(issues[:3]))
     return specs
@@ -641,10 +671,7 @@ def event_log_source_registered() -> bool:
     _require_windows()
     try:
         winreg: Any = __import__("winreg")
-        key = winreg.OpenKey(
-            winreg.HKEY_LOCAL_MACHINE,
-            rf"SYSTEM\\CurrentControlSet\\Services\\EventLog\\Application\\{EVENT_LOG_SOURCE}",
-        )
+        key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, EVENT_LOG_REGISTRY_PATH)
         winreg.CloseKey(key)
         return True
     except OSError:
@@ -855,12 +882,28 @@ def restart_service(
     return plan
 
 
-def backup_instance(config: AppConfig, config_path: Path, backup_dir: Path) -> dict[str, Any]:
+def backup_instance(
+    config: AppConfig,
+    config_path: Path,
+    backup_dir: Path,
+    *,
+    artifact_dir: Path | None = None,
+) -> dict[str, Any]:
     backup_dir = Path(backup_dir)
     config_path = Path(config_path)
     state_dir = config.host.state_dir
+    artifact_path = Path(artifact_dir) if artifact_dir is not None else None
     if config_path.is_symlink() or state_dir.is_symlink():
         raise WorkerRuntimeError("Refusing to back up a symlinked Windows service path")
+    if artifact_path is not None:
+        if artifact_path.is_symlink() or not artifact_path.is_dir():
+            raise WorkerRuntimeError("The configured artifact directory is invalid")
+        if state_dir.is_dir() and state_dir.resolve().is_relative_to(artifact_path.resolve()):
+            raise WorkerRuntimeError(
+                "Refusing to back up an artifact directory that contains the state directory"
+            )
+        if backup_dir.resolve().is_relative_to(artifact_path.resolve()):
+            raise WorkerRuntimeError("Backup directory must not be inside the artifact directory")
     if backup_dir.exists():
         raise WorkerRuntimeError("Backup directory already exists")
     if state_dir.is_dir() and backup_dir.resolve().is_relative_to(state_dir.resolve()):
@@ -873,12 +916,17 @@ def backup_instance(config: AppConfig, config_path: Path, backup_dir: Path) -> d
     if state_dir.is_dir():
         shutil.copytree(state_dir, backup_dir / "state", symlinks=False)
         state_copied = True
+    artifact_copied = False
+    if artifact_path is not None:
+        shutil.copytree(artifact_path, backup_dir / "artifact", symlinks=False)
+        artifact_copied = True
     manifest = {
         "schema_version": 1,
         "instance_id": config.host.instance_id,
         "created_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
         "config_name": config_path.name,
         "state_included": state_copied,
+        "artifact_included": artifact_copied,
         "credentials_excluded": True,
     }
     (backup_dir / "manifest.json").write_text(
@@ -888,6 +936,7 @@ def backup_instance(config: AppConfig, config_path: Path, backup_dir: Path) -> d
         "backup_dir": str(backup_dir),
         "instance_id": config.host.instance_id,
         "state_included": state_copied,
+        "artifact_included": artifact_copied,
         "credentials_excluded": True,
     }
 
@@ -919,12 +968,21 @@ def restore_instance(
     config: AppConfig,
     config_path: Path,
     backup_dir: Path,
+    *,
+    artifact_dir: Path | None = None,
 ) -> dict[str, Any]:
     backup_dir = Path(backup_dir)
     config_path = Path(config_path)
     manifest = read_backup_manifest(backup_dir)
     if manifest["instance_id"] != config.host.instance_id:
         raise WorkerRuntimeError("Windows service backup belongs to a different instance")
+    artifact_included = manifest.get("artifact_included", False)
+    if not isinstance(artifact_included, bool):
+        raise WorkerRuntimeError("Windows service backup manifest is invalid")
+    if artifact_included and artifact_dir is None:
+        raise WorkerRuntimeError(
+            "Windows service backup includes an artifact snapshot; pass the artifact directory"
+        )
     if config_path.is_symlink() or config.host.state_dir.is_symlink():
         raise WorkerRuntimeError("Refusing to restore into a symlinked Windows service path")
     config_source = backup_dir / "config" / manifest["config_name"]
@@ -964,11 +1022,41 @@ def restore_instance(
                 "Unable to restore the Windows service state directory"
             ) from exc
         state_restored = True
+    artifact_restored = False
+    preserved_artifact: str | None = None
+    if artifact_included:
+        assert artifact_dir is not None
+        artifact_path = Path(artifact_dir)
+        artifact_source = backup_dir / "artifact"
+        if not artifact_source.is_dir():
+            raise WorkerRuntimeError("Windows service backup is missing its artifact snapshot")
+        if artifact_path.is_symlink():
+            raise WorkerRuntimeError("Refusing to restore into a symlinked artifact directory")
+        if artifact_path.exists() and not artifact_path.is_dir():
+            raise WorkerRuntimeError("The configured artifact directory is invalid")
+        artifact_path.parent.mkdir(parents=True, exist_ok=True)
+        if artifact_path.exists():
+            stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+            preserved_path = artifact_path.with_name(
+                f"{artifact_path.name}.pre-rollback-{stamp}-{uuid.uuid4().hex[:6]}"
+            )
+            artifact_path.rename(preserved_path)
+            preserved_artifact = str(preserved_path)
+        try:
+            shutil.copytree(artifact_source, artifact_path, symlinks=False)
+        except OSError as exc:
+            if preserved_artifact is not None:
+                shutil.rmtree(artifact_path, ignore_errors=True)
+                Path(preserved_artifact).rename(artifact_path)
+            raise WorkerRuntimeError("Unable to restore the artifact directory") from exc
+        artifact_restored = True
     return {
         "backup_dir": str(backup_dir),
         "restored_config": str(config_path),
         "restored_state": state_restored,
         "preserved_state_dir": preserved,
+        "restored_artifact": artifact_restored,
+        "preserved_artifact_dir": preserved_artifact,
         "credentials_touched": False,
     }
 
@@ -981,10 +1069,24 @@ def upgrade_service(
     start: bool = True,
     wait_seconds: float | None = None,
     backup_dir: Path | None = None,
+    artifact_dir: Path | None = None,
 ) -> dict[str, Any]:
     instance = config.host.instance_id
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     target_backup = backup_dir or (instance_root(instance) / "backups" / f"upgrade-{stamp}")
+    steps = ["stop service", "back up configuration and state (credentials excluded)"]
+    if artifact_dir is not None:
+        steps.insert(2, "back up the installed artifact directory")
+    if start:
+        steps.extend(["start service", "run doctor under the service account"])
+    else:
+        steps.extend(
+            [
+                "replace the installed artifact and configuration",
+                "run doctor under the service account",
+                "start service",
+            ]
+        )
     plan: dict[str, Any] = {
         "platform": "windows",
         "dry_run": dry_run,
@@ -994,13 +1096,9 @@ def upgrade_service(
         "config_path": str(Path(config_path).resolve()),
         "state_dir": str(config.host.state_dir),
         "backup_dir": str(target_backup),
-        "steps": [
-            "stop service",
-            "back up configuration and state (credentials excluded)",
-            "replace the installed artifact and configuration",
-            "run doctor under the service account",
-            "start service",
-        ],
+        "artifact_dir": str(Path(artifact_dir)) if artifact_dir is not None else None,
+        "artifact_included": artifact_dir is not None,
+        "steps": steps,
         "start_after_upgrade": start,
     }
     if dry_run:
@@ -1010,7 +1108,7 @@ def upgrade_service(
     if not installed:
         raise WorkerRuntimeError("Windows service is not installed")
     stop_result = stop_service(config, wait_seconds=wait_seconds)
-    backup = backup_instance(config, config_path, target_backup)
+    backup = backup_instance(config, config_path, target_backup, artifact_dir=artifact_dir)
     plan["stopped"] = stop_result.get("stopped", False)
     plan["backup"] = backup
     if start:
@@ -1030,8 +1128,17 @@ def rollback_service(
     dry_run: bool = False,
     start: bool = True,
     wait_seconds: float | None = None,
+    artifact_dir: Path | None = None,
 ) -> dict[str, Any]:
     instance = config.host.instance_id
+    steps = [
+        "stop service",
+        "restore configuration, state and optional artifact from backup (credentials excluded)",
+    ]
+    if start:
+        steps.extend(["start service", "run doctor under the service account"])
+    else:
+        steps.extend(["run doctor under the service account", "start service"])
     plan: dict[str, Any] = {
         "platform": "windows",
         "dry_run": dry_run,
@@ -1040,12 +1147,8 @@ def rollback_service(
         "service_name": service_name_for(instance),
         "config_path": str(Path(config_path).resolve()),
         "backup_dir": str(Path(backup_dir)),
-        "steps": [
-            "stop service",
-            "restore configuration and state from backup (credentials excluded)",
-            "run doctor under the service account",
-            "start service",
-        ],
+        "artifact_dir": str(Path(artifact_dir)) if artifact_dir is not None else None,
+        "steps": steps,
         "start_after_rollback": start,
     }
     if dry_run:
@@ -1054,11 +1157,15 @@ def rollback_service(
     manifest = read_backup_manifest(backup_dir)
     if manifest["instance_id"] != instance:
         raise WorkerRuntimeError("Windows service backup belongs to a different instance")
+    if manifest.get("artifact_included") and artifact_dir is None:
+        raise WorkerRuntimeError(
+            "Windows service backup includes an artifact snapshot; pass the artifact directory"
+        )
     installed, _state = _service_state(plan["service_name"])
     if not installed:
         raise WorkerRuntimeError("Windows service is not installed")
     stop_result = stop_service(config, wait_seconds=wait_seconds)
-    restored = restore_instance(config, config_path, backup_dir)
+    restored = restore_instance(config, config_path, backup_dir, artifact_dir=artifact_dir)
     plan["stopped"] = stop_result.get("stopped", False)
     plan["restored"] = restored
     if start:
