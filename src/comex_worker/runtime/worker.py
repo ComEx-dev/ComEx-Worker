@@ -863,7 +863,7 @@ class WorkerRuntime:
         identity = getattr(self.conductor, "worker_id", None)
         if isinstance(identity, str) and identity:
             return identity
-        return self.config.conductor.username or self.worker_id
+        raise WorkerRuntimeError("Conductor client has no worker identity")
 
     def _store_pending(
         self,

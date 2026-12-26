@@ -30,7 +30,7 @@ from comex_worker.core.errors import (
     TlsError,
 )
 from comex_worker.core.resilience import CircuitBreaker, backoff_seconds
-from comex_worker.security.credentials import WorkerCredential, load_worker_credential
+from comex_worker.credentials.store import CredentialRecord, CredentialStore
 from comex_worker.security.secrets import SecretResolver
 from comex_worker.security.tls import build_ssl_context
 
@@ -81,6 +81,8 @@ def _error_code(response: httpx.Response) -> str | None:
 def _retry_after_seconds(response: httpx.Response) -> float | None:
     raw = response.headers.get("retry-after")
     if raw is None or not raw.strip().isdigit():
+        if response.status_code == 429:
+            return 60.0
         return None
     return min(float(raw.strip()), 300.0)
 
@@ -112,16 +114,25 @@ class ConductorClient:
         )
         self._sleeper: Callable[[float], Awaitable[Any]] = sleeper or asyncio.sleep
         self._auth_mode = config.auth_mode
-        self._credential: WorkerCredential | None = None
+        self._credential: CredentialRecord | None = None
         self._api_key: str | None = None
         basic_auth: httpx.BasicAuth | None = None
         if config.auth_mode == "api_key":
-            credential = load_worker_credential(config.credential_ref, expected_worker_id=worker_id)
+            credential = CredentialStore.from_ref(config.credential_ref).read()
+            if credential is None:
+                raise ConfigError(
+                    "Worker credential is not installed; run 'comex-worker register' first"
+                )
+            if worker_id is not None and credential.worker_id != worker_id.lower():
+                raise ConfigError("Credential worker_id does not match registration.worker_id")
+            if self._base_url.startswith("https://") and credential.server_url != self._base_url:
+                raise ConfigError("Credential server_url does not match conductor.base_url")
             self._credential = credential
             self._api_key = credential.api_key
             self._worker_id = credential.worker_id
         else:
-            assert config.username is not None and config.password_ref is not None
+            if config.username is None or config.password_ref is None:
+                raise ConfigError("Basic auth mode requires conductor.username and password_ref")
             password = secrets.resolve(config.password_ref, label="conductor.password_ref")
             basic_auth = httpx.BasicAuth(config.username, password)
             self._worker_id = config.username
@@ -320,8 +331,13 @@ class ConductorClient:
         ``claim_next=False`` uses the v1 update route so outbox retries cannot
         claim a task that the caller is not ready to process.
         """
-        if self._auth_mode == "api_key" and payload.worker_id != self._worker_id:
-            payload = payload.model_copy(update={"worker_id": self._worker_id})
+        if self._auth_mode == "api_key":
+            if payload.worker_id is None:
+                payload = payload.model_copy(update={"worker_id": self._worker_id})
+            elif payload.worker_id != self._worker_id:
+                raise ConfigError(
+                    "Task result worker_id does not match the server-issued worker identity"
+                )
         ensure_inline_output_limit(payload.output_data)
         self._breaker.check()
         attempts = self._config.update_retries + 1
@@ -332,6 +348,8 @@ class ConductorClient:
             except (NetworkError, ProxyError) as exc:
                 last_error = exc
                 self._breaker.record_failure()
+                if claim_next and self._use_update_v2:
+                    raise
                 if attempt + 1 < attempts:
                     await self._sleeper(
                         backoff_seconds(
@@ -394,6 +412,8 @@ class ConductorClient:
                 last_error = NetworkError(
                     f"Conductor task update failed with HTTP {status}{suffix}", retryable=True
                 )
+                if claim_next and used_v2:
+                    raise last_error
                 if attempt + 1 < attempts:
                     retry_after = _retry_after_seconds(response)
                     await self._sleeper(
@@ -414,7 +434,7 @@ class ConductorClient:
         raise NetworkError("Conductor task update failed", retryable=True)
 
     async def preflight_unauthenticated(self, task_type: str) -> PollProbeResult:
-        """Unauthenticated poll expecting HTTP/1.1 401 with the configured realm."""
+        """Unauthenticated poll expecting the gateway key-auth HTTP/1.1 401 challenge."""
         return await preflight_unauthenticated_request(self._config, task_type)
 
     async def probe_authenticated(self, task_type: str) -> PollProbeResult:
@@ -423,6 +443,7 @@ class ConductorClient:
             response = await self._client.get(
                 self._poll_url(task_type),
                 params={"workerid": self._worker_id, "count": 0, "timeout": 0},
+                headers={"X-Request-Id": uuid.uuid4().hex},
             )
         except httpx.TimeoutException:
             return PollProbeResult(ok=False, detail="Authenticated poll probe timed out")
@@ -505,11 +526,18 @@ async def preflight_unauthenticated_request(
         return PollProbeResult(ok=False, detail="Cannot connect for HTTPS preflight")
     except httpx.HTTPError:
         return PollProbeResult(ok=False, detail="HTTPS preflight transport failed")
+    basic_challenge = "basic" in response.headers.get("www-authenticate", "").lower()
     detail = (
         f"expected HTTP/1.1 401 key-auth challenge; "
         f"got HTTP/{response.http_version} {response.status_code}"
     )
-    ok = response.http_version == "HTTP/1.1" and response.status_code == 401
+    if basic_challenge and config.auth_mode == "api_key":
+        detail = "Gateway returned a Basic-auth challenge; expected APISIX key-auth"
+    ok = (
+        response.http_version == "HTTP/1.1"
+        and response.status_code == 401
+        and (config.auth_mode == "basic" or not basic_challenge)
+    )
     return PollProbeResult(
         ok=ok,
         http_version=response.http_version,
