@@ -3,6 +3,7 @@ from __future__ import annotations
 from enum import StrEnum
 
 VERSION = "0.1.0"
+CONTRACT_VERSION = "1.0.0"
 
 TASK_SQL_QUERY = "comex.sql.query"
 TASK_SQL_EXTRACT = "comex.sql.extract"
