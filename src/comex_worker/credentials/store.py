@@ -213,6 +213,12 @@ def _dpapi_unprotect(raw: bytes) -> bytes:
     return bytes(plaintext)
 
 
+def dpapi_roundtrip_probe() -> bool:
+    marker = b"comex-worker-dpapi-probe"
+    protected = _dpapi_protect(marker)
+    return _dpapi_unprotect(protected) == marker
+
+
 class CredentialStore:
     def __init__(
         self,
@@ -229,15 +235,15 @@ class CredentialStore:
 
     @classmethod
     def default(cls, config: AppConfig) -> CredentialStore:
-        return cls.from_ref(config.conductor.credential_ref)
+        return cls.from_ref(config.conductor.credential_ref, instance_id=config.host.instance_id)
 
     @classmethod
-    def from_ref(cls, ref: str) -> CredentialStore:
+    def from_ref(cls, ref: str, *, instance_id: str = "default") -> CredentialStore:
         if ":" not in ref:
             raise ConfigError("conductor.credential_ref is invalid")
         scheme, target = ref.split(":", 1)
         if scheme == "credential" and target == "default":
-            path = default_credential_path()
+            path = default_credential_path(instance_id=instance_id)
             if not path.is_absolute():
                 raise ConfigError("COMEX_WORKER_CREDENTIAL_PATH must be an absolute path")
             dpapi = path.name.endswith(".dpapi") or os.name == "nt"

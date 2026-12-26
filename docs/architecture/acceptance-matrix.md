@@ -14,7 +14,7 @@ not yet demonstrated in the target environment.
 | 5 | Multiple workers consume same Conductor task type | E2E sequentially proves worker 1 and worker 2 consume the shared task type; runtime concurrency test; live gateway pending | Verified locally; live pending |
 | 6 | Host concurrency and DB connection limits enforced | Config load invariants + startup override validation + worker slot semaphore + pool limits; config/runtime/supervisor tests | Verified locally |
 | 7 | Worker status/resource usage via CLI | `host status/inspect`, `worker list/inspect`; CLI and e2e tests | Verified locally |
-| 8 | Windows Service and Linux systemd operation | Linux unit rendering/install dry-run/status tests; Windows pywin32 service + scripts; actual service managers not executed here | Implemented; real OS service pending |
+| 8 | Windows Service and Linux systemd operation | Linux unit rendering/install dry-run/status tests; Windows per-instance pywin32 service plans/fake SCM, ACL apply/verify, preflight, DPAPI/doctor checks and upgrade/rollback backup tests; actual service managers not executed here | Implemented; real OS service/reboot validation pending |
 | 9 | Docker deployment functional | Dockerfile + single/multi Compose + CI Docker build/CLI smoke/ODBC driver check | Implemented; image build verified in CI (not deployed) |
 | 10 | Large datasets bounded memory | Streaming writer + 100k Parquet test + 1M synthetic benchmark (RSS delta <5 MiB) | Verified locally (synthetic); real SQL pending |
 | 11 | Large outputs via authorized artifact refs | Extract/transform/export runtime tests, artifact manifests, destination allowlists | Verified locally |

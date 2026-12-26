@@ -104,6 +104,7 @@ class ConductorClient:
         secrets: SecretResolver,
         *,
         worker_id: str | None = None,
+        credential_store: CredentialStore | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
         sleeper: Callable[[float], Awaitable[Any]] | None = None,
     ) -> None:
@@ -120,7 +121,8 @@ class ConductorClient:
         self._api_key: str | None = None
         basic_auth: httpx.BasicAuth | None = None
         if config.auth_mode == "api_key":
-            credential = CredentialStore.from_ref(config.credential_ref).read()
+            store = credential_store or CredentialStore.from_ref(config.credential_ref)
+            credential = store.read()
             if credential is None:
                 raise ConfigError(
                     "Worker credential is not installed; run 'comex-worker register' first"

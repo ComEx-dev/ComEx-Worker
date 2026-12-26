@@ -108,17 +108,23 @@ The script:
 3. copies `config\examples\windows-production.yaml` if absent and query
    templates into `C:\ProgramData\ComEx\Worker`.
 
-Edit `C:\ProgramData\ComEx\Worker\comex-worker.yaml`:
+Each Windows instance has its own directory under
+`C:\ProgramData\ComEx\Worker\instances\<instance>` (default instance `default`);
+its service is `ComExWorker-<instance>` and its config pointer is
+`service-config.json` in that directory. Edit
+`C:\ProgramData\ComEx\Worker\instances\<instance>\comex-worker.yaml`:
 
-- set `host.service_account` (e.g. `CORP\svc-comex-worker`), resources, SQL
-  object names, policy allowlists, destinations and CA path;
-- place query templates under `C:\ProgramData\ComEx\Worker\queries`;
+- set `host.instance_id`, `host.service_account` (one dedicated non-admin
+  account per instance, e.g. `CORP\svc-comex-default`), resources, SQL object
+  names, policy allowlists, destinations and CA path; keep per-instance
+  `state_dir`, log file, credential path and `supervisor.control_port` unique;
+- place query templates under the instance `queries` directory;
 - install the approved corporate/SQL issuing CA:
   ```powershell
   .\deploy\windows\configure-corporate-ca.ps1 `
     -CertificatePath 'C:\Installers\corp-root.cer' `
     -Thumbprint 'ABCD...' `
-    -BundleTarget 'C:\ProgramData\ComEx\Worker\trust\approved-ca-bundle.pem'
+    -BundleTarget 'C:\ProgramData\ComEx\Worker\instances\default\trust\approved-ca-bundle.pem'
   ```
   Verify subject/issuer/thumbprint before import; the script imports into
   `LocalMachine\Root` after thumbprint match and copies the HTTPX bundle.
@@ -129,20 +135,33 @@ Edit `C:\ProgramData\ComEx\Worker\comex-worker.yaml`:
   directories. Avoid machine-wide `COMEX_WORKER_PASSWORD` where a secret file or
   DPAPI reference is available.
 
+Enrol the instance and write the DPAPI credential **as the service account** so
+the blob is protected for that account/profile (the credential file lives under
+`...\instances\<instance>\credentials\credential.json.dpapi`; credentials are
+excluded from backups; recovery is re-enrollment).
+
 Install and start the SCM service (dedicated account password is prompted and
 kept only in process environment `COMEX_WINDOWS_SERVICE_PASSWORD` for the
 install command):
 
 ```powershell
-.\deploy\windows\install-service.ps1
-.\deploy\windows\status-service.ps1
-.\deploy\windows\configure-service.ps1   # automatic start + recovery actions
+.\deploy\windows\install-service.ps1 -Instance default
+.\deploy\windows\status-service.ps1 -Instance default
+.\deploy\windows\configure-service.ps1 -Instance default   # automatic start + recovery actions
 ```
+
+`install-service.ps1` runs `service preflight` (dedicated account, sibling
+instance uniqueness of instance id/state dir/credential path/control port),
+applies and verifies restrictive ACLs, writes the per-instance pointer and
+registers the Event Log source. `service install --dry-run` prints the plan
+without changing the host. A second instance uses a different `host.instance_id`,
+dedicated service account, state/log/credential paths and control port; removing
+one instance leaves peers healthy.
 
 Verify under the **actual service account**, not the interactive user:
 
 ```powershell
-.\deploy\windows\verify-connectivity.ps1 -Credential (Get-Credential 'CORP\svc-comex-worker')
+.\deploy\windows\verify-connectivity.ps1 -Instance default -Credential (Get-Credential 'CORP\svc-comex-default')
 ```
 
 This registers a temporary scheduled task under that account, runs
@@ -150,16 +169,25 @@ This registers a temporary scheduled task under that account, runs
 account cannot log on as a batch job, grant the approved logon right or run
 doctor through the organization's approved service-account execution method.
 
-Lifecycle scripts: `start-service.ps1`, `stop-service.ps1`,
-`restart-service.ps1`, `status-service.ps1`, `uninstall-service.ps1`.
+Lifecycle scripts (all accept `-Instance`): `start-service.ps1`,
+`stop-service.ps1`, `restart-service.ps1`, `status-service.ps1`,
+`uninstall-service.ps1`, `upgrade-service.ps1`, `rollback-service.ps1`.
+`service upgrade` drains/stops, backs up config and state (credentials
+excluded) and restarts; use `--no-start` to replace the installed artifact/
+config between stop/backup and start. `service rollback --backup-dir <path>`
+restores config/state and restarts. Run `doctor` under the service account
+after upgrade/rollback; Event Log and doctor checks cover service state,
+account privilege, DPAPI protect/unprotect, ACLs, CA bundle, Event Log source
+and sibling instance preflight.
 Set `COMEX_WORKER_PASSWORD`/`COMEX_SQL_PASSWORD` for the service environment
 (machine environment via approved configuration) or switch to `file:`/`dpapi:`
 refs. Reboot and sign-in as the service account must show the service automatic
 start and successful `doctor`.
 
-> Windows service installation, pywin32 `pythonservice.exe`, Event Log and
-> corporate-account execution are implemented but pending validation on a real
-> Windows host. Do not claim them verified from Linux tests.
+> Windows per-instance service packaging, DPAPI/ACL/preflight/doctor checks,
+> Event Log and upgrade/rollback are implemented with automated plans/fake-SCM
+> tests; real Windows SCM/service-account/DPAPI/reboot/Zscaler validation
+> remains pending. Do not claim it verified from Linux tests.
 
 ## 5. Linux (systemd)
 

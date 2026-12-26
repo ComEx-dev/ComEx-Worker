@@ -5,6 +5,8 @@ import sys
 from contextlib import suppress
 from typing import Any
 
+import structlog
+
 if sys.platform == "win32":  # pragma: no cover - exercised on Windows
     import servicemanager
     import win32event
@@ -12,11 +14,14 @@ if sys.platform == "win32":  # pragma: no cover - exercised on Windows
     import win32serviceutil
 
     class ComexWorkerService(win32serviceutil.ServiceFramework):
-        _svc_name_ = "ComExWorker"
+        # pywin32 uses this as the Event Log source name; the SCM service name for
+        # each instance is passed to SvcDoRun as args[0].
+        _svc_name_ = "ComEx-Worker"
         _svc_display_name_ = "ComEx Worker Supervisor"
         _svc_description_ = "ComEx secure outbound worker supervisor"
 
         def __init__(self, args: list[str]) -> None:
+            self.service_name = args[0] if args else ""
             super().__init__(args)
             self.hWaitStop = win32event.CreateEvent(None, 0, 0, None)
             self._loop: asyncio.AbstractEventLoop | None = None
@@ -24,7 +29,7 @@ if sys.platform == "win32":  # pragma: no cover - exercised on Windows
             self._stop_requested = False
 
         def SvcStop(self) -> None:
-            self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING)
+            self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING, waitHint=60000)
             self._stop_requested = True
             if self._loop is not None and self._supervisor is not None:
                 with suppress(RuntimeError):
@@ -45,7 +50,7 @@ if sys.platform == "win32":  # pragma: no cover - exercised on Windows
                 (self._svc_name_, ""),
             )
             try:
-                config_path = resolve_service_config_path()
+                config_path = resolve_service_config_path(self.service_name)
                 config = load_config(config_path)
                 configure_logging(
                     level=config.logging.level,
@@ -53,6 +58,10 @@ if sys.platform == "win32":  # pragma: no cover - exercised on Windows
                     rotation_mb=config.logging.rotation_mb,
                     backup_count=config.logging.backup_count,
                     event_log=config.logging.event_log,
+                )
+                structlog.contextvars.bind_contextvars(
+                    instance_id=config.host.instance_id,
+                    service_name=self.service_name,
                 )
 
                 async def runner() -> None:
@@ -69,18 +78,22 @@ if sys.platform == "win32":  # pragma: no cover - exercised on Windows
 
                 asyncio.run(runner())
             except ComexError as exc:
+                # Re-raise so the pywin32 host reports a non-zero service error and
+                # SCM recovery actions apply to fatal startup failures.
                 servicemanager.LogErrorMsg(
                     f"ComEx Worker service failed: {exc.code.value}: {exc.message}"
                 )
+                raise
             except Exception as exc:
                 servicemanager.LogErrorMsg(
                     f"ComEx Worker service failed unexpectedly ({type(exc).__name__})"
                 )
+                raise
 
 else:  # pragma: no cover - non-Windows placeholder
 
     class ComexWorkerService:
-        _svc_name_ = "ComExWorker"
+        _svc_name_ = "ComEx-Worker"
         _svc_display_name_ = "ComEx Worker Supervisor"
         _svc_description_ = "ComEx secure outbound worker supervisor"
 

@@ -1,6 +1,7 @@
 [CmdletBinding()]
-param([string]$ServiceName = 'ComExWorker', [int]$TimeoutSeconds = 60)
+param([string]$Instance = 'default', [string]$ServiceName = '', [int]$TimeoutSeconds = 60)
 $ErrorActionPreference = 'Stop'
+if (-not $ServiceName) { $ServiceName = "ComExWorker-$Instance" }
 $svc = Get-Service -Name $ServiceName -ErrorAction Stop
 Stop-Service -Name $ServiceName
 $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds($TimeoutSeconds))

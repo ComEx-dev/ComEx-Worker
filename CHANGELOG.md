@@ -7,6 +7,13 @@ a Changelog and the project uses semantic versioning.
 
 ### Added
 
+- Windows per-instance service packaging: `ComExWorker-<instance>` SCM names,
+  per-instance `%PROGRAMDATA%\ComEx\Worker\instances\<instance>` config/pointer/
+  state/log/credential paths, dedicated non-admin service account preflight,
+  DPAPI credential paths, restrictive ACL apply/verify, Event Log source
+  registration, `service start|stop|restart|preflight|upgrade|rollback`, and
+  Windows doctor checks for service state, account privilege, DPAPI roundtrip,
+  ACLs, CA bundle, Event Log source and sibling instance uniqueness/isolation.
 - Worker enrollment client (`comex-worker register [--headless|--no-browser]
   [--timeout]`): request/status/exchange against contract 1.0.0, response URL
   and metadata validation, poll interval/backoff/expiry/lockout handling,

@@ -1,7 +1,7 @@
 # W-11 — Windows Service
 
 **Component:** W-11 Windows Service (pywin32 SCM host on Windows worker hosts).
-**Status:** Code and PowerShell scripts exist; local Linux tests cover plans only; no real Windows SCM/service validation is recorded. Evidence markers: `[V]` verified source, `[A]` assumption, `[P]` proposed, `[O]` open/needs validation.
+**Status:** Per-instance Windows service packaging, DPAPI credential paths, ACL verification, Event Log source registration, preflight and doctor checks are implemented and covered by local Linux tests with Windows plans/fakes; no real Windows SCM/DPAPI/reboot validation is recorded. Evidence markers: `[V]` verified source, `[A]` assumption, `[P]` proposed, `[O]` open/needs validation.
 
 ## 1. Component identifier and name
 
@@ -55,10 +55,10 @@ flowchart LR
 
 | Module | Path | Behaviour |
 |---|---|---|
-| Service | `src/comex_worker/services/windows/service.py` | `ComexWorkerService(ServiceFramework)`; `SvcStop` reports stop pending, calls `supervisor.request_shutdown`, sets stop event; `SvcDoRun` loads config, configures logging, creates identity/supervisor, runs asyncio loop |
-| SCM helper | `src/comex_worker/services/windows/scm.py` | Constants `SERVICE_NAME = ComExWorker`, `DISPLAY_NAME`, `DESCRIPTION`; `service_config_dir()` `%PROGRAMDATA%\ComEx\Worker`; pointer `service-config.json`; `install_service`/`uninstall_service`/`service_status`; `_configure_recovery` |
+| Service | `src/comex_worker/services/windows/service.py` | `ComexWorkerService(ServiceFramework)` reads the SCM service name from `args[0]` (`ComExWorker-<instance>`), resolves the per-instance config pointer, logs with `instance_id`/`service_name` context, and re-raises fatal failures so SCM recovery actions apply; `SvcStop` reports stop pending with a drain wait hint, calls `supervisor.request_shutdown`, sets stop event |
+| SCM helper | `src/comex_worker/services/windows/scm.py` | Per-instance service name `ComExWorker-<instance>`, paths under `%PROGRAMDATA%\ComEx\Worker\instances\<instance>`, config pointer `service-config.json`, ACL apply/verify (`icacls`), Event Log source registration, sibling-instance preflight, install/start/stop/restart/status/uninstall/upgrade/rollback |
 | Manager | `src/comex_worker/services/manager.py` | Platform dispatch to Windows SCM or Linux systemd |
-| CLI | `src/comex_worker/cli/app.py` | `service install [--dry-run] [--no-start]`, `service uninstall [--dry-run]`, `service status` |
+| CLI | `src/comex_worker/cli/app.py` | `service install [--dry-run] [--no-start]`, `uninstall`, `start`, `stop`, `restart`, `status`, `preflight`, `upgrade [--no-start] [--backup-dir]`, `rollback --backup-dir` |
 | Secrets | `src/comex_worker/security/secrets.py` | `dpapi:/absolute/path` decrypt via `win32crypt.CryptUnprotectData`; machines without Windows raise config error |
 | Logging | `src/comex_worker/observability/logging.py` | `logging.event_log` attaches `NTEventLogHandler('ComEx-Worker')` at WARNING on Windows; JSON formatter |
 | Config | `src/comex_worker/core/config.py` | `host.service_account`, `logging.event_log`, paths; `host.service_group` is rendered only for Linux |
@@ -74,9 +74,10 @@ flowchart LR
 
 ## 8. Interfaces and integration contracts
 
-**SCM registration:** service name `ComExWorker`, display name `ComEx Worker Supervisor`, description `ComEx secure outbound worker supervisor`, executable `<python_prefix>\Scripts\pythonservice.exe`, Python class `comex_worker.services.windows.service.ComexWorkerService`, start type automatic (`SERVICE_AUTO_START`), account = `host.service_account` (if empty: LocalSystem, warned as not recommended), password = `COMEX_WINDOWS_SERVICE_PASSWORD` in the install process environment `[V]` `scm.py`. Recovery actions: restart after 5 s, 15 s, 60 s, then no action; reset period 86400 s (`SERVICE_CONFIG_FAILURE_ACTIONS`) `[V]` `scm.py` `_configure_recovery`.
-**Config pointer:** `%PROGRAMDATA%\ComEx\Worker\service-config.json` written by `service install` with `{ "config_path": "<absolute path>" }`; `COMEX_WORKER_CONFIG` environment variable overrides the pointer; missing/invalid pointer fails service start with `WorkerRuntimeError` `[V]` `scm.py` `resolve_service_config_path`, `write_service_config_pointer`.
-**CLI/service status:** `sc.exe query <name>` and `sc.exe qc <name>` parsed for state/start type; JSON result fields `platform`, `service_name`, `installed`, `state`, `start_type`, `detail` `[V]` `scm.py` `service_status`; `service install --dry-run` prints a plan without changing SCM `[V]`.
+**SCM registration:** per-instance service name `ComExWorker-<instance>`, display name `ComEx Worker Supervisor (<instance>)`, description `ComEx secure outbound worker supervisor`, executable `<python_prefix>\Scripts\pythonservice.exe`, Python class `comex_worker.services.windows.service.ComexWorkerService` (pywin32 stores `PythonClass` per SCM service key and passes the service name as `args[0]`), start type automatic (`SERVICE_AUTO_START`), account = `host.service_account` (dedicated non-admin account required by preflight; LocalSystem/SYSTEM/Administrators rejected), password = `COMEX_WINDOWS_SERVICE_PASSWORD` in the install process environment `[V]` `scm.py`. Recovery actions: restart after 5 s, 15 s, 60 s, then no action; reset period 86400 s (`SERVICE_CONFIG_FAILURE_ACTIONS`) `[V]` `scm.py` `_configure_recovery`.
+**Config pointer:** `%PROGRAMDATA%\ComEx\Worker\instances\<instance>\service-config.json` written atomically by `service install` with `{ "instance_id": "<instance>", "config_path": "<absolute path>" }`; `COMEX_WORKER_CONFIG` environment variable overrides the pointer; missing/invalid/mismatched pointer fails service start with `WorkerRuntimeError` `[V]` `scm.py` `resolve_service_config_path`, `write_service_config_pointer`.
+**CLI/service status:** `sc.exe query <name>` and `sc.exe qc <name>` parsed for state/start type/account; JSON result fields `platform`, `instance_id`, `service_name`, `config_pointer`, `installed`, `state`, `start_type`, `service_account`, `detail` `[V]` `scm.py` `service_status`; `service install --dry-run` prints a plan without changing SCM `[V]`.
+**ACLs:** config/state/credential/log/queries/trust paths receive inheritance-removed ACLs (Administrators/SYSTEM full, service account read/execute or modify as needed) via `icacls`; install verifies ACLs and `doctor` fails closed on missing, inherited or unexpected entries `[V]` `scm.py` `apply_acls`, `verify_acls`.
 **Control plane:** no network inbound listener; only loopback control `127.0.0.1:<supervisor.control_port>` with `X-Comex-Token` from `state_dir/control.token` (0600), same as other platforms `[V]` `supervisor/control.py`.
 **Event Log:** Application log, source `ComEx-Worker`, WARNING+ JSON records when `logging.event_log: true`; start info and fatal service errors via `servicemanager.LogMsg`/`LogErrorMsg` `[V]` `observability/logging.py`, `service.py`. Event source registration and event IDs are not verified `[O]`.
 **Scripts contract (current):**
@@ -92,13 +93,13 @@ flowchart LR
 | `verify-connectivity.ps1` | `-ConfigPath`, `-InstallRoot`, `-Credential`, `-OutputFile` | Runs `doctor` as the service credential via a temporary scheduled task (`RunLevel Limited`), or locally; returns 1 if unhealthy `[V]` |
 | `uninstall-service.ps1` | service name / config path | Stops and removes service registration and pointer; does not remove config/state `[V]` `scm.py` |
 
-**Target multi-instance names (proposed):** service `ComExWorker-<instance>`, display `ComEx Worker Supervisor (<instance>)`, config pointer `%PROGRAMDATA%\ComEx\Worker\instances\<instance>\service-config.json`, config `...\instances\<instance>\comex-worker.yaml`, state `...\instances\<instance>\state`; `install-service.ps1`/`scm.py` must accept the instance and write per-instance pointer; no second service may overwrite the first `[P]` `[O]` (W-10). One enrolled worker identity + one API key belongs to one Windows service/supervisor instance; local `workers[]` entries inside that service are task-execution entries sharing its credential; multiple independent identities require multiple services `[P]`.
+**Target multi-instance names (implemented, live validation pending):** service `ComExWorker-<instance>`, display `ComEx Worker Supervisor (<instance>)`, config pointer `%PROGRAMDATA%\ComEx\Worker\instances\<instance>\service-config.json`, config `...\instances\<instance>\comex-worker.yaml`, state `...\instances\<instance>\state`; `install-service.ps1`/`scm.py` accept the instance and write per-instance pointers; preflight rejects duplicate instance ids, state dirs, credential paths and control ports across sibling instance configs; no second service overwrites the first `[V]` `[O]` (W-10). One enrolled worker identity + one API key belongs to one Windows service/supervisor instance; local `workers[]` entries inside that service are task-execution entries sharing its credential; multiple independent identities require multiple services `[V]`.
 
 ## 9. Data models and state transitions
 
 **SCM states:** standard Windows service states (`START_PENDING`, `RUNNING`, `STOP_PENDING`, `STOPPED`, etc.) through `win32serviceutil.ServiceFramework`; `SvcStop` reports `SERVICE_STOP_PENDING`, signals the asyncio supervisor shutdown, then returns; `SvcDoRun` blocks on `asyncio.run(runner())` until supervisor exits `[V]` `service.py`.
 **Worker runtime states inside the service:** supervisor lifecycle `STARTING -> RUNNING -> STOPPING -> STOPPED`; per-worker `STARTING/IDLE/BUSY/DEGRADED/DRAINING/STOPPING/STOPPED` plus supervisor-derived `UNHEALTHY/CRASHED` `[V]` `supervisor/supervisor.py`, `supervisor/status.py`, `core/constants.py`.
-**Config pointer state:** pointer written atomically enough via `write_text` (not fsynced/atomic at present) before SCM registration; removed on uninstall `[V]` `scm.py` `[O]` atomicity.
+**Config pointer state:** per-instance pointer written via temp file + `os.replace` before SCM registration; removed on uninstall `[V]` `scm.py`.
 **State files:** `state_dir/host.json` (host identity), `state_dir/registry.sqlite3` (+ WAL), `state_dir/supervisor.lock`, `state_dir/control.token` (0600 on POSIX), `state_dir/tmp/artifacts`, artifacts under destination roots `[V]` `core/identity.py`, `registry/store.py`, `supervisor/lock.py`, `supervisor/control.py`, `storage/manager.py`.
 **Credential state:** current `conductor.password_ref`/`resource.password_ref` references resolve at runtime; `dpapi:/absolute/path` uses `CryptUnprotectData` user-scope for the running account (current [V]). Target worker API-key credential is protected for the dedicated service account (user-scope recommended per ADR-0009; scope finalization open in W-03), under `C:\ProgramData\ComEx\Worker\<instance>\credentials\`. There is no DPAPI protect/create command or script in the repo yet; operators must create current blobs with an approved tool `[V]` `security/secrets.py`, `[O]`.
 
@@ -144,9 +145,9 @@ flowchart LR
 | Reboot | Service is automatic start; no explicit network dependency; worker poll retries until network is ready | `[V]` registration, `[O]` reboot validation pending |
 | Event Log handler unavailable | Warning `windows_event_log_unavailable`; service continues with stdout/file | `[V]` `logging.py` |
 | DPAPI decrypt failure / non-Windows use | `ConfigError` (DPAPI secrets only on Windows; decryption failed) -> service start failure | `[V]` `secrets.py` |
-| ACL misconfiguration | No install-time ACL hardening; ProgramData usually readable by Users; state/token may be exposed | `[O]` `[P]` W-11 ACL step |
-| Upgrade failure | No upgrade/rollback script; rerun `install-deps.ps1` changes venv in place; no previous-version snapshot | `[O]` `[P]` |
-| Two instances on one host | Second `service install` targets the same `ComExWorker` name and pointer; collides/overwrites | `[V]` `scm.py` constants `[O]` target parameterization |
+| ACL misconfiguration | Install applies and verifies restrictive ACLs on config/state/credential/log/queries/trust paths; doctor fails closed on missing/inherited/unexpected entries | `[V]` `scm.py` `apply_acls`, `verify_acls`; live `icacls` review `[O]` |
+| Upgrade failure | `service upgrade` stops, backs up config/state (credentials excluded), restarts; `service rollback --backup-dir` restores and restarts; artifact/config replacement remains an operator step between `--no-start` and start | `[V]` local backup/restore tests; live SCM/artifact validation `[O]` |
+| Two instances on one host | Per-instance service names, pointers, state/credential/log paths and preflight uniqueness checks; removing one leaves peers healthy | `[V]` `scm.py`; live two-service validation `[O]` |
 
 ## 13. Logging, monitoring and audit requirements
 
@@ -179,7 +180,7 @@ flowchart LR
 
 ## 16. Testing and acceptance criteria
 
-**Existing evidence:** pywin32 service class/scm code exists; `service install`/uninstall/status dry-run or plan tests; Linux-only tests assert Windows service planning behaviour and unsupported-platform errors; acceptance matrix says Windows service/SCM is implemented, real OS services pending; Windows CI job is configured but a real Windows run is pending `[V]` `tests/unit/test_supervisor_service.py`, `docs/architecture/acceptance-matrix.md` rows 8, 16; `README.md` status note.
+**Existing evidence:** pywin32 service class/scm code exists; per-instance install/start/stop/restart/status/uninstall/upgrade/rollback plans and fake SCM command handling, ACL apply/verify, sibling preflight, DPAPI path/roundtrip checks, Windows doctor checks and Event Log redaction are covered by `tests/unit/test_windows_service.py`; acceptance matrix says Windows service/SCM is implemented, real OS services pending; Windows CI job is configured but a real Windows run is pending `[V]` `tests/unit/test_windows_service.py`, `tests/unit/test_supervisor_service.py`, `docs/architecture/acceptance-matrix.md` rows 8, 16; `README.md` status note.
 **Required Windows validation (not yet recorded):** install on a fresh Windows host with dedicated AD account; start under SCM; `COMEX_WORKER_CONFIG` and pointer resolution; Event Log source/records; DPAPI protect/decrypt under the service identity; ACL review (`icacls`); SCM recovery after kill/crash and config failure; graceful stop/drain within timeout; reboot test (automatic start, network not ready, doctor after reboot); two service instances/names; upgrade and rollback; uninstall keeps/removes expected files `[O]`.
 **Target acceptance criteria:** (1) service runs as non-admin account with no interactive logon; (2) crash and config failure trigger recovery or fail visibly (correct exit code/state); (3) after reboot the service is RUNNING and `doctor` passes under the service account; (4) Event Log contains WARNING+ without secrets/rows; (5) DPAPI/file secrets readable only by service/admin; (6) two instance services coexist; (7) upgrade rollback restores previous working version and state; (8) stop drains active task and does not kill it before grace `[P]`.
 
@@ -195,12 +196,12 @@ flowchart LR
 ## 18. Open questions and technical blockers
 
 1. **Real Windows validation:** no verified Windows SCM, service account, DPAPI, Event Log or reboot test exists; this is the main blocker for production claims `[O]` (acceptance matrix rows 8/16).
-2. **Fatal-exit/SCM recovery semantics:** does a caught `SvcDoRun` exception/return cause SCM recovery actions to run? Need to set/report a non-zero service exit/error and validate `sc failure` behavior on Windows `[O]`.
-3. **pywin32 multiple services:** can multiple SCM services share `pythonservice.exe` and `ComexWorkerService`, or must each instance use a distinct Python class/entry point? Verify on Windows before implementing W-10 multi-instance `[O]`.
+2. **Fatal-exit/SCM recovery semantics:** `SvcDoRun` now re-raises fatal failures so pywin32 reports a non-zero service error; real `sc failure` recovery validation remains `[O]`.
+3. **pywin32 multiple services:** per-service registry `PythonClass` plus `args[0]` service name is implemented, so services can share `pythonservice.exe` and the class; live multi-service validation remains `[O]`.
 4. **Resolved by ADR-0010 (DPAPI):** user-scope DPAPI under the dedicated per-instance service account with no additional entropy; the worker store/`register` creates the protected blob atomically, ACL is service account + Administrators, records are excluded from backups and recovered by re-enrollment; still verify protect/unprotect under the real service account on Windows `[O]` validation.
-5. **ACL baseline:** no `icacls`/PowerShell ACL hardening exists; define directory/file ACLs and validate with `icacls`/`Get-Acl`; ensure state/token/log secret protection and Program Files integrity `[O]`.
-6. **Event Log source:** installation does not explicitly register the `ComEx-Worker` source; confirm whether pywin32 registers it and whether elevation is needed; define event IDs/retention `[O]`.
-7. **Upgrade/rollback:** no scripted procedure or backups; decide versioned venv directories or in-place pip upgrade and rollback; require doctor gate and state schema compatibility `[O]`.
+5. **ACL baseline:** `icacls`-based directory/file ACL application and verification exists; live `icacls`/`Get-Acl` review and Program Files integrity remain `[O]`.
+6. **Event Log source:** `service install` registers the `ComEx-Worker` source when `logging.event_log` is enabled and `doctor` checks registration; live Event Log record/elevation validation remains `[O]`.
+7. **Upgrade/rollback:** `service upgrade`/`service rollback` backup/restore config and state (credentials excluded) and restart; artifact/config replacement remains operator-driven; live SCM and doctor-gate validation remains `[O]`.
 8. **Resolved by ADR-0010 (account model):** one dedicated least-privilege local service account per independent instance (e.g. `svc-comex-<instance>`) with loaded profile; password/logon-right provisioning and Task Scheduler dependency remain implementation checks `[O]`.
 9. **Memory limits:** implement a Windows job object / resource limit or document host-level only; current `memory_max_mb` is ignored on Windows `[O]`.
 10. **`runbook.md` references:** Windows example paths use forward slashes in YAML (`C:/...`) while scripts use backslashes; normalise docs and verify Python path handling `[V]`/`[O]`.

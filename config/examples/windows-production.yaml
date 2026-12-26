@@ -2,10 +2,11 @@
 schema_version: 1
 host:
   id: null
+  instance_id: default
   environment: production
-  state_dir: ${COMEX_WORKER_STATE_DIR:-C:/ProgramData/ComEx/Worker/state}
-  queries_dir: ${COMEX_WORKER_QUERIES_DIR:-C:/ProgramData/ComEx/Worker/queries}
-  service_account: CORP\svc-comex-worker
+  state_dir: ${COMEX_WORKER_STATE_DIR:-C:/ProgramData/ComEx/Worker/instances/default/state}
+  queries_dir: ${COMEX_WORKER_QUERIES_DIR:-C:/ProgramData/ComEx/Worker/instances/default/queries}
+  service_account: CORP\svc-comex-default
   service_group: null
 supervisor:
   max_workers: 4
@@ -35,7 +36,7 @@ conductor:
   auth_mode: api_key
   credential_ref: credential:default
   heartbeat_url: https://worker.hecvncomex.com/heartbeat/v1
-  ca_bundle: C:/ProgramData/ComEx/Worker/trust/approved-ca-bundle.pem
+  ca_bundle: C:/ProgramData/ComEx/Worker/instances/default/trust/approved-ca-bundle.pem
   verify: true
   http2: false
   proxy: null
@@ -116,7 +117,7 @@ storage:
     - parquet
     default_ttl_seconds: 86400
     max_ttl_seconds: 604800
-    root: ${COMEX_WORKER_ARTIFACTS_DIR:-C:/ProgramData/ComEx/Worker/artifacts}
+    root: ${COMEX_WORKER_ARTIFACTS_DIR:-C:/ProgramData/ComEx/Worker/instances/default/artifacts}
 workers:
 - id: win-sql-01
   name: Corporate Sales SQL Worker
@@ -137,7 +138,7 @@ workers:
     sales-reporting: sales-readonly
 logging:
   level: INFO
-  file: ${COMEX_WORKER_LOG_FILE:-C:/ProgramData/ComEx/Worker/logs/comex-worker.log}
+  file: ${COMEX_WORKER_LOG_FILE:-C:/ProgramData/ComEx/Worker/instances/default/logs/comex-worker.log}
   rotation_mb: 20
   backup_count: 10
   event_log: true
