@@ -180,6 +180,10 @@ class Supervisor:
             self._monitor_task.cancel()
             with suppress(asyncio.CancelledError, Exception):
                 await self._monitor_task
+        if self._heartbeat_task is not None and not self._heartbeat_task.done():
+            self._heartbeat_task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await self._heartbeat_task
         await self._stop_all_processes()
         await self._stop_heartbeat()
         if self._lock.held:

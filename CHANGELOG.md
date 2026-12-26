@@ -16,6 +16,13 @@ a Changelog and the project uses semantic versioning.
   server-side and wipes local state only after 202 or already-gone 401/403
   responses. Top-level `status`/`list` expose worker identity and credential
   metadata without the key.
+- Instance heartbeat loop in the supervisor: one API-key-authenticated
+  heartbeat per enrolled instance to `conductor.heartbeat_url` with strict
+  contract payload/response validation, aggregate active tasks/capacity across
+  local `workers[]` entries, drain/stopped transitions, bounded exponential
+  backoff for network/5xx/429, stop on 401/403, and `rotation_requested`,
+  `min_worker_version`, `upgrade_required`, contract-version and clock-skew
+  hints surfaced in status/doctor/logs without exposing secrets.
 
 ### Changed
 

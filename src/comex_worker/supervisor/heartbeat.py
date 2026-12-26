@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from comex_worker.core.config import AppConfig
 from comex_worker.core.constants import CANONICAL_HEARTBEAT_URL, CONTRACT_VERSION, VERSION
-from comex_worker.core.errors import ConfigError, StorageError
+from comex_worker.core.errors import ComexError, ConfigError, ErrorCode, StorageError
 from comex_worker.core.redaction import GLOBAL_REDACTOR
 from comex_worker.core.resilience import backoff_seconds
 from comex_worker.security.tls import build_ssl_context
@@ -131,7 +131,27 @@ class InstanceSnapshot:
     service_name: str | None = None
 
 
-class HeartbeatError(Exception):
+def _taxonomy_code(code: str, *, retryable: bool, auth_failed: bool) -> ErrorCode:
+    if auth_failed:
+        return ErrorCode.AUTH
+    if code == "tls_error":
+        return ErrorCode.TLS
+    if code == "proxy_error":
+        return ErrorCode.PROXY
+    if code in {
+        "invalid_payload",
+        "invalid_response",
+        "redirect_error",
+        "worker_id_mismatch",
+        "payload_too_large",
+    }:
+        return ErrorCode.CONFIG
+    if retryable:
+        return ErrorCode.NETWORK
+    return ErrorCode.WORKER_RUNTIME
+
+
+class HeartbeatError(ComexError):
     def __init__(
         self,
         message: str,
@@ -142,10 +162,12 @@ class HeartbeatError(Exception):
         retry_after: float | None = None,
         auth_failed: bool = False,
     ) -> None:
-        super().__init__(message)
-        self.message = message
-        self.retryable = retryable
-        self.code = code
+        super().__init__(
+            message,
+            code=_taxonomy_code(code, retryable=retryable, auth_failed=auth_failed),
+            retryable=retryable,
+        )
+        self.wire_code = code
         self.status_code = status_code
         self.retry_after = retry_after
         self.auth_failed = auth_failed
@@ -177,17 +199,21 @@ def build_instance_snapshot(
             "active_tasks": max(0, int(item.get("active_tasks") or 0)),
             "effective_concurrency": max(
                 0,
-                int(item.get("effective_concurrency") or item.get("configured_concurrency") or 1),
+                int(item.get("configured_concurrency") or item.get("effective_concurrency") or 1),
             ),
         }
         for item in workers
     ]
     if stopping:
         state: HeartbeatState = "stopped"
-    elif any(row["desired_state"] == "stopped" and row["process_alive"] for row in rows) or any(
-        row["status"] in {"DRAINING", "STOPPING"} for row in rows
+    elif any(row["status"] == "DRAINING" for row in rows) or any(
+        row["desired_state"] == "stopped" and row["process_alive"] for row in rows
     ):
         state = "draining"
+    elif any(row["status"] == "STOPPING" for row in rows) and not any(
+        row["active_tasks"] > 0 for row in rows
+    ):
+        state = "stopped"
     elif any(
         row["derived_status"] in {"DEGRADED", "UNHEALTHY", "CRASHED"} or row["status"] == "DEGRADED"
         for row in rows
@@ -537,7 +563,6 @@ class HeartbeatLoop:
         self._rng = rng or random.SystemRandom()
         self._clock = clock or time.time
         self._interval = HEARTBEAT_DEFAULT_INTERVAL_SECONDS
-        self._offline_after = 90.0
         self._consecutive_failures = 0
         self._auth_failed = False
         self._stop_event = asyncio.Event()
@@ -596,7 +621,6 @@ class HeartbeatLoop:
         self._consecutive_failures = 0
         self._auth_failed = False
         self._interval = float(response.heartbeat_interval_seconds)
-        self._offline_after = float(response.offline_after_seconds)
         skew = 0.0
         try:
             server_time = _parse_rfc3339(response.server_time, "server_time")
@@ -692,18 +716,16 @@ class HeartbeatLoop:
             event = "heartbeat.auth_failed"
         elif error.status_code == 429:
             self._auth_failed = False
-            if error.retry_after is not None:
-                base = max(1.0, error.retry_after)
-                delay = min(
-                    base * (1.0 + self._rng.uniform(0.0, 0.2)),
-                    HEARTBEAT_MAX_BACKOFF_SECONDS,
-                )
-            else:
-                base = max(1.0, self._interval)
-                delay = min(
-                    base * (1.0 + self._rng.uniform(0.0, 0.25)),
-                    HEARTBEAT_MAX_BACKOFF_SECONDS,
-                )
+            base = (
+                max(1.0, error.retry_after)
+                if error.retry_after is not None
+                else max(1.0, self._interval)
+            )
+            multiplier = 2 ** min(failures - 1, 8)
+            delay = min(
+                base * multiplier * (1.0 + self._rng.uniform(0.0, 0.2)),
+                HEARTBEAT_MAX_BACKOFF_SECONDS,
+            )
             event = "heartbeat.rate_limited"
         elif error.retryable:
             self._auth_failed = False
@@ -727,7 +749,7 @@ class HeartbeatLoop:
             {
                 "last_attempt_at": _iso_time(attempt_at),
                 "consecutive_failures": failures,
-                "last_error_code": error.code,
+                "last_error_code": error.wire_code,
                 "last_error": error.message,
                 "last_error_status": error.status_code,
                 "auth_failed": self._auth_failed,
@@ -751,7 +773,7 @@ class HeartbeatLoop:
         logger.warning(
             event,
             worker_id=str(getattr(self._credential, "worker_id", "")),
-            error_code=error.code,
+            error_code=error.wire_code,
             status_code=error.status_code,
             retryable=error.retryable,
             consecutive_failures=failures,

@@ -197,10 +197,18 @@ async def test_heartbeat_transient_backoff_is_bounded_and_resets(
         delay = await loop.run_once()
         assert delay is not None
         assert 7.0 <= delay <= 8.4
+        server.push_response(
+            429,
+            {"error": {"code": "RATE_LIMITED"}},
+            headers={"Retry-After": "7"},
+        )
+        second_delay = await loop.run_once()
+        assert second_delay is not None
+        assert second_delay > delay
         state = read_heartbeat_state(config)
         assert state is not None
         assert state["last_error_code"] == "RATE_LIMITED"
-        assert state["consecutive_failures"] == 1
+        assert state["consecutive_failures"] == 2
         delays: list[float] = []
         for _ in range(3):
             server.push_response(503, {"error": {"code": "SERVICE_UNAVAILABLE"}})
