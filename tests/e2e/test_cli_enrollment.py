@@ -1,0 +1,433 @@
+from __future__ import annotations
+
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+import pytest
+from typer.testing import CliRunner
+
+from comex_worker.cli.app import app
+from comex_worker.core.config import load_config
+from comex_worker.core.constants import (
+    CANONICAL_HEARTBEAT_URL,
+    CANONICAL_REGISTRATION_URL,
+    CANONICAL_SERVER_URL,
+)
+from comex_worker.credentials.store import CredentialRecord, CredentialStore, fingerprint_for
+from comex_worker.supervisor.lock import InstanceLock
+from tests.helpers import env_for_cli, write_project
+
+runner = CliRunner()
+
+ENROLLMENT_ID = "11111111-1111-4111-8111-111111111111"
+WORKER_ID = "22222222-2222-4222-8222-222222222222"
+DEVICE_SECRET = "es_" + "C" * 43
+API_KEY = "cw_" + "D" * 43
+USER_CODE = "ABCD-EFGH"
+VERIFICATION_URI = f"https://conductor.hecvncomex.com/workers/register?code={USER_CODE}"
+
+
+def _invoke(config_path: Path, *args: str) -> Any:
+    return runner.invoke(
+        app,
+        ["--config", str(config_path), "--json", *args],
+        env=env_for_cli(),
+    )
+
+
+def _payload(result: Any) -> dict[str, Any]:
+    assert result.exit_code == 0, result.output
+    return json.loads(result.stdout)
+
+
+def _request_payload(**overrides: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "enrollment_id": ENROLLMENT_ID,
+        "device_secret": DEVICE_SECRET,
+        "user_code": USER_CODE,
+        "verification_uri": VERIFICATION_URI,
+        "expires_in": 60,
+        "interval": 0,
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _exchange_payload(**overrides: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "worker_id": WORKER_ID,
+        "api_key": API_KEY,
+        "credential_version": 1,
+        "server_url": CANONICAL_SERVER_URL,
+        "heartbeat_url": CANONICAL_HEARTBEAT_URL,
+        "registration_url": CANONICAL_REGISTRATION_URL,
+        "name": "dev-host",
+        "contract_version": "1.0.0",
+    }
+    payload.update(overrides)
+    return payload
+
+
+class FakeRegistrationServer:
+    def __init__(self) -> None:
+        self.requests: list[dict[str, Any]] = []
+        self.handlers: dict[str, Any] = {}
+        self.lock = threading.Lock()
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+            def do_POST(self) -> None:
+                operation = urlsplit(self.path).path.rstrip("/").rsplit("/", 1)[-1]
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                raw = self.rfile.read(length) if length else b""
+                try:
+                    body = json.loads(raw) if raw else None
+                except ValueError:
+                    body = None
+                headers = {key.lower(): value for key, value in self.headers.items()}
+                with fake.lock:
+                    fake.requests.append({"operation": operation, "headers": headers, "body": body})
+                    handler = fake.handlers.get(operation)
+                if handler is None:
+                    status, payload, extra = (
+                        404,
+                        {"error": {"code": "NOT_FOUND", "message": "not found"}},
+                        {},
+                    )
+                else:
+                    status, payload, extra = handler(headers, body)
+                data = b"" if payload is None else json.dumps(payload).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                for key, value in (extra or {}).items():
+                    self.send_header(key, value)
+                self.end_headers()
+                if data:
+                    self.wfile.write(data)
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._server.daemon_threads = True
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+
+    @property
+    def base_url(self) -> str:
+        host, port = self._server.server_address[:2]
+        return f"http://{host}:{port}/registration"
+
+    def operations(self, operation: str) -> list[dict[str, Any]]:
+        with self.lock:
+            return [item for item in self.requests if item["operation"] == operation]
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join(timeout=5)
+
+
+@pytest.fixture
+def fake_registration():
+    server = FakeRegistrationServer()
+    try:
+        yield server
+    finally:
+        server.close()
+
+
+def _project(tmp_path: Path, fake: FakeRegistrationServer) -> tuple[Path, Path]:
+    credential_path = (tmp_path / "credentials" / "credential.json").resolve()
+
+    def mutate(raw: dict[str, Any]) -> None:
+        raw["conductor"]["credential_ref"] = f"file:{credential_path}"
+        raw["conductor"]["auth_mode"] = "basic"
+        raw.setdefault("registration", {})["base_url"] = fake.base_url
+
+    return write_project(tmp_path, mutate=mutate), credential_path
+
+
+def _install_happy(fake: FakeRegistrationServer, states: list[str] | None = None) -> None:
+    sequence = iter(states or ["pending", "approved", "provisioning", "ready"])
+
+    def status(headers: dict[str, str], body: dict[str, Any]) -> tuple[int, Any, dict[str, str]]:
+        return (
+            200,
+            {
+                "enrollment_id": ENROLLMENT_ID,
+                "state": next(sequence, "ready"),
+                "expires_in": 60,
+                "interval": 0,
+            },
+            {},
+        )
+
+    fake.handlers = {
+        "request": lambda headers, body: (201, _request_payload(), {}),
+        "status": status,
+        "exchange": lambda headers, body: (200, _exchange_payload(), {}),
+    }
+
+
+def test_cli_register_headless_installs_credential_and_shows_metadata(
+    tmp_path: Path,
+    fake_registration: FakeRegistrationServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path, credential_path = _project(tmp_path, fake_registration)
+    _install_happy(fake_registration)
+    browser_calls: list[str] = []
+    monkeypatch.setattr("webbrowser.open", lambda url: browser_calls.append(url) or True)
+
+    result = _invoke(config_path, "register", "--headless")
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)["data"]
+    assert data["worker_id"] == WORKER_ID
+    assert data["credential_version"] == 1
+    assert data["fingerprint"] == fingerprint_for(API_KEY)
+    assert data["config_updated"] is True
+    assert browser_calls == []
+    combined = result.stdout + result.stderr
+    assert USER_CODE in result.stderr
+    assert VERIFICATION_URI in result.stderr
+    assert DEVICE_SECRET not in combined
+    assert API_KEY not in combined
+    assert credential_path.is_file()
+    stored = json.loads(credential_path.read_text(encoding="utf-8"))
+    assert stored["api_key"] == API_KEY
+    assert stored["worker_id"] == WORKER_ID
+    assert stored["fingerprint"] == fingerprint_for(API_KEY)
+    saved = load_config(config_path)
+    assert saved.registration.worker_id == WORKER_ID
+    assert saved.registration.base_url == fake_registration.base_url
+
+    status_result = _invoke(config_path, "status")
+    status_data = _payload(status_result)
+    assert status_data["data"]["worker_id"] == WORKER_ID
+    assert status_data["data"]["credential"]["fingerprint"] == fingerprint_for(API_KEY)
+    assert API_KEY not in status_result.output
+    list_result = _invoke(config_path, "list")
+    list_data = _payload(list_result)
+    assert list_data["data"]["instances"][0]["worker_id"] == WORKER_ID
+    assert API_KEY not in list_result.output
+
+    request_call = fake_registration.operations("request")[0]
+    assert request_call["headers"]["content-type"] == "application/json"
+    assert "authorization" not in request_call["headers"]
+    assert "x-enrollment-secret" not in request_call["headers"]
+    for call in fake_registration.operations("status") + fake_registration.operations("exchange"):
+        assert call["headers"]["x-enrollment-secret"] == DEVICE_SECRET
+        assert call["body"] == {"enrollment_id": ENROLLMENT_ID}
+
+
+def test_cli_register_rejected_leaves_no_credential(
+    tmp_path: Path, fake_registration: FakeRegistrationServer
+) -> None:
+    config_path, credential_path = _project(tmp_path, fake_registration)
+    _install_happy(fake_registration, states=["pending", "rejected"])
+    fake_registration.handlers["status"] = lambda headers, body: (
+        200,
+        {
+            "enrollment_id": ENROLLMENT_ID,
+            "state": "rejected",
+            "expires_in": 60,
+            "interval": 0,
+            "rejection_reason": "not allowed",
+        },
+        {},
+    )
+    result = _invoke(config_path, "register", "--headless")
+    assert result.exit_code == 3
+    payload = json.loads(result.stdout)
+    assert payload["error"]["code"] == "E_AUTHORIZATION"
+    assert "rejected" in payload["error"]["message"]
+    assert not credential_path.exists()
+    assert fake_registration.operations("exchange") == []
+
+
+def test_cli_register_timeout_expiry_leaves_no_credential(
+    tmp_path: Path, fake_registration: FakeRegistrationServer
+) -> None:
+    config_path, credential_path = _project(tmp_path, fake_registration)
+    fake_registration.handlers = {
+        "request": lambda headers, body: (201, _request_payload(expires_in=60, interval=1), {}),
+        "status": lambda headers, body: (
+            200,
+            {"enrollment_id": ENROLLMENT_ID, "state": "pending", "expires_in": 60, "interval": 1},
+            {},
+        ),
+    }
+    result = _invoke(config_path, "register", "--headless", "--timeout", "0.05")
+    assert result.exit_code == 5
+    payload = json.loads(result.stdout)
+    assert payload["error"]["code"] == "E_CONFLICT"
+    assert not credential_path.exists()
+    assert fake_registration.operations("exchange") == []
+
+
+def test_cli_register_exchange_consumed_recovery_message(
+    tmp_path: Path, fake_registration: FakeRegistrationServer
+) -> None:
+    config_path, credential_path = _project(tmp_path, fake_registration)
+    _install_happy(fake_registration, states=["ready"])
+    fake_registration.handlers["exchange"] = lambda headers, body: (
+        409,
+        {"error": {"code": "ENROLLMENT_CONSUMED", "message": "consumed"}},
+        {},
+    )
+    result = _invoke(config_path, "register", "--headless")
+    assert result.exit_code == 5
+    payload = json.loads(result.stdout)
+    assert payload["error"]["code"] == "E_CONFLICT"
+    assert "already consumed" in payload["error"]["message"]
+    assert "orphan" in payload["error"]["message"]
+    assert len(fake_registration.operations("exchange")) == 1
+    assert not credential_path.exists()
+    assert DEVICE_SECRET not in result.output
+
+
+def test_cli_register_invalid_exchange_url_fails_closed(
+    tmp_path: Path, fake_registration: FakeRegistrationServer
+) -> None:
+    config_path, credential_path = _project(tmp_path, fake_registration)
+    _install_happy(fake_registration, states=["ready"])
+    fake_registration.handlers["exchange"] = lambda headers, body: (
+        200,
+        _exchange_payload(server_url="https://evil.example.com/api"),
+        {},
+    )
+    result = _invoke(config_path, "register", "--headless")
+    assert result.exit_code == 7
+    payload = json.loads(result.stdout)
+    assert payload["error"]["code"] == "E_NETWORK"
+    assert not credential_path.exists()
+    assert DEVICE_SECRET not in result.output
+
+
+def test_cli_register_lockout_exit_code(
+    tmp_path: Path, fake_registration: FakeRegistrationServer
+) -> None:
+    config_path, credential_path = _project(tmp_path, fake_registration)
+    _install_happy(fake_registration, states=["pending"])
+    fake_registration.handlers["status"] = lambda headers, body: (
+        429,
+        {"error": {"code": "ENROLLMENT_LOCKED", "message": "locked"}},
+        {"Retry-After": "300"},
+    )
+    result = _invoke(config_path, "register", "--headless")
+    assert result.exit_code == 7
+    payload = json.loads(result.stdout)
+    assert payload["error"]["code"] == "E_NETWORK"
+    assert "locked" in payload["error"]["message"]
+    assert len(fake_registration.operations("status")) == 1
+    assert not credential_path.exists()
+
+
+def test_cli_register_concurrent_lock_conflict(
+    tmp_path: Path, fake_registration: FakeRegistrationServer
+) -> None:
+    config_path, credential_path = _project(tmp_path, fake_registration)
+    _install_happy(fake_registration)
+    config = load_config(config_path)
+    lock = InstanceLock(config.host.state_dir / "registration.lock")
+    assert lock.acquire()
+    try:
+        result = _invoke(config_path, "register", "--headless")
+    finally:
+        lock.release()
+    assert result.exit_code == 5
+    payload = json.loads(result.output)
+    assert payload["error"]["code"] == "E_CONFLICT"
+    assert fake_registration.operations("request") == []
+    assert not credential_path.exists()
+
+
+def _install_credential(config_path: Path, credential_path: Path) -> None:
+    assert config_path.is_file()
+    CredentialStore(credential_path).write(
+        CredentialRecord.model_validate(
+            {
+                "worker_id": WORKER_ID,
+                "server_url": CANONICAL_SERVER_URL,
+                "heartbeat_url": CANONICAL_HEARTBEAT_URL,
+                "registration_url": CANONICAL_REGISTRATION_URL,
+                "consumer_name": f"worker-{WORKER_ID}-v1",
+                "credential_version": 1,
+                "api_key": API_KEY,
+                "fingerprint": fingerprint_for(API_KEY),
+                "contract_version": "1.0.0",
+                "installed_at": "2026-12-26T00:00:00Z",
+            }
+        )
+    )
+
+
+def test_cli_unregister_202_wipes_local_state(
+    tmp_path: Path, fake_registration: FakeRegistrationServer
+) -> None:
+    config_path, credential_path = _project(tmp_path, fake_registration)
+    _install_credential(config_path, credential_path)
+    fake_registration.handlers["unregister"] = lambda headers, body: (
+        202,
+        {"operation_id": "op-1", "worker_id": WORKER_ID, "state": "revoking"},
+        {},
+    )
+    result = _invoke(config_path, "unregister")
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)["data"]
+    assert payload["local_credential_wiped"] is True
+    assert payload["operation_id"] == "op-1"
+    assert not credential_path.exists()
+    assert API_KEY not in result.output
+    call = fake_registration.operations("unregister")[0]
+    assert call["headers"]["apikey"] == API_KEY
+    assert call["headers"]["idempotency-key"]
+
+
+@pytest.mark.parametrize(
+    ("status", "payload"),
+    [
+        (401, {"error": {"code": "UNAUTHENTICATED", "message": "gone"}}),
+        (403, {"error": {"code": "WORKER_NOT_ACTIVE", "message": "gone"}}),
+    ],
+)
+def test_cli_unregister_already_gone_wipes_local_state(
+    tmp_path: Path,
+    fake_registration: FakeRegistrationServer,
+    status: int,
+    payload: dict[str, Any],
+) -> None:
+    config_path, credential_path = _project(tmp_path, fake_registration)
+    _install_credential(config_path, credential_path)
+    fake_registration.handlers["unregister"] = lambda headers, body: (status, payload, {})
+    result = _invoke(config_path, "unregister")
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)["data"]
+    assert data["already_unregistered"] is True
+    assert not credential_path.exists()
+
+
+def test_cli_unregister_5xx_keeps_local_credential(
+    tmp_path: Path, fake_registration: FakeRegistrationServer
+) -> None:
+    config_path, credential_path = _project(tmp_path, fake_registration)
+    _install_credential(config_path, credential_path)
+    fake_registration.handlers["unregister"] = lambda headers, body: (
+        503,
+        {"error": {"code": "SERVICE_UNAVAILABLE", "message": "down"}},
+        {},
+    )
+    result = _invoke(config_path, "unregister")
+    assert result.exit_code == 7
+    payload = json.loads(result.stdout)
+    assert payload["error"]["code"] == "E_NETWORK"
+    assert credential_path.exists()
+    assert API_KEY not in result.output

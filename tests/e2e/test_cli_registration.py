@@ -118,15 +118,11 @@ def test_reserved_top_level_commands_fail_without_side_effects(tmp_path: Path) -
     config_path = write_project(tmp_path)
     before = config_path.read_text(encoding="utf-8")
     commands = (
-        ("register",),
         ("register", "--rotate"),
-        ("unregister",),
         ("start",),
         ("start", "--instance", "worker-a"),
         ("stop",),
         ("restart",),
-        ("status",),
-        ("list",),
     )
     for args in commands:
         result = _invoke(config_path, *args)

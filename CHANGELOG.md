@@ -5,6 +5,18 @@ a Changelog and the project uses semantic versioning.
 
 ## [Unreleased]
 
+### Added
+
+- Worker enrollment client (`comex-worker register [--headless|--no-browser]
+  [--timeout]`): request/status/exchange against contract 1.0.0, response URL
+  and metadata validation, poll interval/backoff/expiry/lockout handling,
+  one-time exchange recovery guidance, atomic OS-protected credential install
+  (`conductor.credential_ref`, Linux 0600 file/0700 dir, Windows DPAPI), and
+  `registration.worker_id` config update. `comex-worker unregister` revokes
+  server-side and wipes local state only after 202 or already-gone 401/403
+  responses. Top-level `status`/`list` expose worker identity and credential
+  metadata without the key.
+
 ### Changed
 
 - Worker transport now authenticates runtime poll/update with the per-instance
