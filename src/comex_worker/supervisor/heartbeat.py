@@ -784,9 +784,12 @@ class HeartbeatLoop:
 
 
 def load_instance_credential(config: AppConfig) -> Any | None:
-    from comex_worker.security.credentials import load_worker_credential
+    from comex_worker.credentials.store import CredentialStore
 
-    return load_worker_credential(
-        config.conductor.credential_ref,
-        expected_worker_id=config.registration.worker_id,
-    )
+    credential = CredentialStore.default(config).read()
+    if credential is None:
+        return None
+    expected = config.registration.worker_id
+    if expected is not None and credential.worker_id != expected.lower():
+        raise ConfigError("Credential worker_id does not match registration.worker_id")
+    return credential

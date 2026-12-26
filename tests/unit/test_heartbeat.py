@@ -12,7 +12,9 @@ from structlog.testing import capture_logs
 
 from comex_worker.core.config import load_config
 from comex_worker.core.constants import VERSION
+from comex_worker.core.errors import ConfigError
 from comex_worker.core.identity import read_host_identity
+from comex_worker.credentials.store import CredentialRecord, CredentialStore, fingerprint_for
 from comex_worker.observability.diagnostics import run_doctor
 from comex_worker.supervisor.heartbeat import (
     HeartbeatLoop,
@@ -20,6 +22,7 @@ from comex_worker.supervisor.heartbeat import (
     InstanceSnapshot,
     build_instance_snapshot,
     detect_platform,
+    load_instance_credential,
     read_heartbeat_state,
 )
 from comex_worker.supervisor.status import build_host_status
@@ -451,3 +454,49 @@ async def test_supervisor_runs_one_heartbeat_loop_and_sends_final_stopped(
     state = read_heartbeat_state(config)
     assert state is not None
     assert state["state"] == "stopped"
+
+
+async def test_default_credential_loader_integrates_with_store_and_heartbeat(
+    dev_project: Any,
+    tmp_path: Path,
+) -> None:
+    config = dev_project.config
+    api_key = "cw_" + "B" * 43
+    worker_id = "11111111-1111-4111-8111-111111111111"
+    record = CredentialRecord(
+        worker_id=worker_id,
+        server_url="https://worker.hecvncomex.com/api",
+        heartbeat_url="https://worker.hecvncomex.com/heartbeat/v1",
+        registration_url="https://worker.hecvncomex.com/registration",
+        consumer_name=f"worker-{worker_id}-v1",
+        credential_version=1,
+        api_key=api_key,
+        fingerprint=fingerprint_for(api_key),
+        contract_version="1.0.0",
+        installed_at=utc_now_iso(),
+    )
+    path = tmp_path / "credential.json"
+    CredentialStore(path).write(record)
+    config.conductor.credential_ref = f"file:{path}"
+    config.registration.worker_id = worker_id
+    with FakeHeartbeatServer(worker_id=worker_id, api_key=api_key) as server:
+        config.conductor.heartbeat_url = server.heartbeat_url
+        credential = load_instance_credential(config)
+        assert credential is not None
+        assert credential.worker_id == worker_id
+        loop = HeartbeatLoop(
+            config,
+            credential,
+            _snapshot,
+            platform_fn=lambda: "linux",
+        )
+        await loop.run_once()
+        await loop.aclose()
+        assert server.requests[0]["headers"]["apikey"] == api_key
+    state = read_heartbeat_state(config)
+    assert state is not None
+    assert state["worker_id"] == worker_id
+    assert api_key not in json.dumps(state)
+    config.registration.worker_id = "22222222-2222-4222-8222-222222222222"
+    with pytest.raises(ConfigError):
+        load_instance_credential(config)
