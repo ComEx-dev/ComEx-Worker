@@ -180,6 +180,9 @@ Current worker model does not send `logs`; it never sends the rejected fields.
   `claim_next=True`; Conductor returns `204` or, if the updated task is
   terminal, may return a next `200` `Task` to the same slot. [V] architecture.md;
   `conductor/client.py:239-256`; adapter contract §5.
+- During drain/stop the worker reports through v1 (`claim_next=False`) so a
+  finishing in-flight task does not claim another task. [V] `runtime/worker.py`;
+  `tests/integration/test_runtime.py`.
 - 404/405 on update-v2 falls back to `POST /api/tasks` (v1) and disables v2 for
   the client. [V]
 - Outbox retries use v1 with `claim_next=False` so a retry cannot claim work the

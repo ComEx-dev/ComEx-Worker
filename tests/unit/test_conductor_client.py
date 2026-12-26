@@ -14,7 +14,12 @@ from comex_worker.conductor.client import (
     ConductorClient,
     preflight_unauthenticated_request,
 )
-from comex_worker.conductor.models import TaskResultPayload, serialized_output_bytes
+from comex_worker.conductor.models import (
+    TaskExecLog,
+    TaskResultPayload,
+    serialized_logs_bytes,
+    serialized_output_bytes,
+)
 from comex_worker.core.config import ConductorConfig
 from comex_worker.core.errors import (
     AuthenticationError,
@@ -141,6 +146,21 @@ async def test_poll_count_zero_and_204() -> None:
     assert calls[0].url.params["timeout"] == "0"
 
 
+async def test_poll_clamps_count_and_timeout_to_contract_caps() -> None:
+    captured: list[dict[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(dict(request.url.params))
+        return httpx.Response(200, json=[])
+
+    client = _client(handler)
+    await client.poll("comex.sql.query", count=99, timeout_ms=99_999)
+    await client.poll("comex.sql.query", count=-5, timeout_ms=-100)
+    await client.aclose()
+    assert captured[0] == {"workerid": WORKER_UUID, "count": "10", "timeout": "5000"}
+    assert captured[1] == {"workerid": WORKER_UUID, "count": "0", "timeout": "0"}
+
+
 @pytest.mark.parametrize(
     ("status", "error_type", "retryable"),
     [
@@ -224,6 +244,20 @@ async def test_update_v2_returns_next_task_and_sends_expected_payload() -> None:
     assert captured["body"]["outputData"] == {"ok": True}
 
 
+async def test_update_passes_supports_cancellation_through() -> None:
+    captured: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["body"] = json.loads(request.content)
+        return httpx.Response(204)
+
+    client = _client(handler)
+    payload = _payload().model_copy(update={"supports_cancellation": True})
+    assert await client.update_task(payload) is None
+    await client.aclose()
+    assert captured["body"]["supportsCancellation"] is True
+
+
 async def test_update_v2_204_and_fallback_to_v1() -> None:
     calls: list[tuple[str, str]] = []
 
@@ -287,6 +321,29 @@ async def test_update_rejects_oversized_output_before_sending_request() -> None:
     assert info.value.code is ErrorCode.RESOURCE_LIMIT
     assert "comex.sql.extract" in info.value.message
     assert "artifact" in info.value.message
+
+
+async def test_update_enforces_serialized_logs_limit_before_sending_request() -> None:
+    bodies: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(204)
+
+    client = _client(handler)
+    valid = _payload().model_copy(update={"logs": [TaskExecLog(log="ok")]})
+    assert await client.update_task(valid) is None
+    assert len(bodies) == 1
+    assert bodies[0]["logs"] == [{"log": "ok"}]
+
+    logs = [TaskExecLog(log="x" * 4000) for _ in range(5)]
+    assert serialized_logs_bytes(logs) > 16_384
+    oversized = _payload().model_copy(update={"logs": logs})
+    with pytest.raises(ResourceLimitError) as info:
+        await client.update_task(oversized)
+    await client.aclose()
+    assert len(bodies) == 1
+    assert "16384" in info.value.message
 
 
 @pytest.mark.parametrize(
@@ -594,6 +651,25 @@ async def test_update_v2_ambiguous_failure_is_not_retried() -> None:
     assert info.value.retryable is True
 
 
+async def test_update_v2_lost_response_timeout_not_retried_then_v1_replay() -> None:
+    paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        if request.url.path == "/api/tasks/update-v2":
+            raise httpx.ReadTimeout("response lost", request=request)
+        return httpx.Response(200, text="task-1")
+
+    client = _client(handler, update_retries=3)
+    with pytest.raises(NetworkError) as info:
+        await client.update_task(_payload())
+    assert info.value.retryable is True
+    assert paths == ["/api/tasks/update-v2"]
+    assert await client.update_task(_payload(), claim_next=False) is None
+    await client.aclose()
+    assert paths == ["/api/tasks/update-v2", "/api/tasks"]
+
+
 async def test_update_429_without_retry_after_defaults_to_60s() -> None:
     attempts = 0
     sleeps: list[float] = []
@@ -633,3 +709,16 @@ async def test_update_rejects_foreign_worker_id_locally() -> None:
         await client.update_task(payload)
     await client.aclose()
     assert calls == []
+
+
+async def test_update_surfaces_unsupported_field_error_code() -> None:
+    client = _client(
+        lambda request: httpx.Response(
+            400, json={"error": {"code": "UNSUPPORTED_FIELD", "message": "nope"}}
+        )
+    )
+    with pytest.raises(RequestValidationError) as info:
+        await client.update_task(_payload())
+    await client.aclose()
+    assert "UNSUPPORTED_FIELD" in str(info.value)
+    assert info.value.retryable is False

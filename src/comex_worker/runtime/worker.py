@@ -468,6 +468,10 @@ class WorkerRuntime:
                 if next_task is None:
                     current = None
                     break
+                if self._drain_requested or self._stopping:
+                    logger.info("worker.next_task_deferred_for_drain", task_id=next_task.task_id)
+                    current = None
+                    break
                 if next_task.task_id in self._claimed_ids:
                     logger.warning("worker.next_task_duplicate", task_id=next_task.task_id)
                     current = None
@@ -924,7 +928,8 @@ class WorkerRuntime:
             elapsed = (time.perf_counter() - started) * 1000.0
             return None, elapsed, False, ErrorCode.WORKER_RUNTIME.value
         try:
-            next_task = await self.conductor.update_task(payload)
+            claim_next = not (self._drain_requested or self._stopping)
+            next_task = await self.conductor.update_task(payload, claim_next=claim_next)
         except asyncio.CancelledError:
             self._store_pending(task, status, output, reason)
             raise

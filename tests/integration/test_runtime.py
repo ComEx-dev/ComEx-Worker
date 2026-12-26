@@ -536,10 +536,104 @@ async def test_pending_outbox_delivers_after_report_failure(
         # First update failed (503) and was stored; reporter delivered via v1 exactly once.
         assert len(fake_conductor.failed_updates) == 1
         assert len(fake_conductor.results[t["taskId"]]) == 1
+        assert fake_conductor.update_paths == ["/api/tasks/update-v2", "/api/tasks"]
         await wait_until(lambda: registry.pending_update_count() == 0, timeout=4)
         execution = registry.recent_executions(worker_id="dev-worker-1")[0]
         assert execution["status"] == "completed"
         assert execution["timings"]["report_ms"] > 0
+    finally:
+        await _stop_runtime(runtime, task)
+
+
+async def test_lost_update_v2_response_recovers_via_v1_outbox_without_reexecution(
+    tmp_path: Path, fake_conductor: FakeConductor
+) -> None:
+    config, registry, parts = _setup(tmp_path, fake_conductor)
+    connector = SlowConnector(delay=0.01)
+    executor = _executor(config, registry, parts["templates"], connector)
+    fake_conductor.apply_then_fail_updates = 1
+    runtime, task = await _start_runtime(config, registry, executor=executor)
+    try:
+        t = fake_conductor.enqueue(TASK_SQL_QUERY, _query_payload("req-lost", "idem-lost"))
+        result = await _wait_result(fake_conductor, t["taskId"], timeout=8)
+        assert result["status"] == "COMPLETED"
+        await wait_until(lambda: registry.pending_update_count() == 0, timeout=4)
+        assert connector.calls == 1
+        assert fake_conductor.update_paths[:2] == ["/api/tasks/update-v2", "/api/tasks"]
+        assert len(registry.recent_executions(worker_id="dev-worker-1")) == 1
+        assert all(not path.endswith("/ack") for path in fake_conductor.request_paths)
+    finally:
+        await _stop_runtime(runtime, task)
+
+
+async def test_duplicate_terminal_conflict_retries_via_v1_outbox(
+    tmp_path: Path, fake_conductor: FakeConductor
+) -> None:
+    config, registry, _parts = _setup(tmp_path, fake_conductor)
+    fake_conductor.fail_update_v2_conflicts = 1
+    runtime, task = await _start_runtime(config, registry)
+    try:
+        t = fake_conductor.enqueue(TASK_WORKER_HEALTHCHECK, {"request_id": "req-dup-terminal"})
+        result = await _wait_result(fake_conductor, t["taskId"], timeout=8)
+        assert result["status"] == "COMPLETED"
+        await wait_until(lambda: registry.pending_update_count() == 0, timeout=4)
+        assert fake_conductor.update_paths == ["/api/tasks/update-v2", "/api/tasks"]
+        assert len(fake_conductor.results[t["taskId"]]) == 1
+    finally:
+        await _stop_runtime(runtime, task)
+
+
+async def test_drain_during_inflight_update_v2_does_not_start_returned_next_task(
+    tmp_path: Path, fake_conductor: FakeConductor
+) -> None:
+    def mutate(raw: dict[str, Any]) -> None:
+        raw["workers"][0]["concurrency"] = 1
+
+    config, registry, parts = _setup(tmp_path, fake_conductor, mutate=mutate)
+    connector = SlowConnector(delay=0.05)
+    executor = _executor(config, registry, parts["templates"], connector)
+    fake_conductor.hold_updates = True
+    runtime, task = await _start_runtime(config, registry, executor=executor)
+    try:
+        first = fake_conductor.enqueue(TASK_SQL_QUERY, _query_payload("req-race-1", "idem-race-1"))
+        second = fake_conductor.enqueue(TASK_SQL_QUERY, _query_payload("req-race-2", "idem-race-2"))
+        assert await asyncio.to_thread(fake_conductor.update_held.wait, 5)
+        runtime.request_drain()
+        fake_conductor.release_update.set()
+        await asyncio.wait_for(task, timeout=8)
+        assert connector.calls == 1
+        assert fake_conductor.results.get(second["taskId"]) is None
+        results = fake_conductor.results.get(first["taskId"], [])
+        assert results and results[-1]["status"] == "COMPLETED"
+    finally:
+        fake_conductor.release_update.set()
+        await _stop_runtime(runtime, task)
+
+
+async def test_graceful_drain_finishes_inflight_task_without_claiming_more(
+    tmp_path: Path, fake_conductor: FakeConductor
+) -> None:
+    def mutate(raw: dict[str, Any]) -> None:
+        raw["workers"][0]["concurrency"] = 1
+
+    config, registry, parts = _setup(tmp_path, fake_conductor, mutate=mutate)
+    connector = SlowConnector(delay=1.0)
+    executor = _executor(config, registry, parts["templates"], connector)
+    runtime, task = await _start_runtime(config, registry, executor=executor)
+    try:
+        first = fake_conductor.enqueue(
+            TASK_SQL_QUERY, _query_payload("req-drain-1", "idem-drain-1")
+        )
+        second = fake_conductor.enqueue(
+            TASK_SQL_QUERY, _query_payload("req-drain-2", "idem-drain-2")
+        )
+        await wait_until(lambda: connector.active == 1, timeout=4)
+        runtime.request_drain()
+        await asyncio.wait_for(task, timeout=6)
+        results = fake_conductor.results.get(first["taskId"], [])
+        assert results and results[-1]["status"] == "COMPLETED"
+        assert connector.calls == 1
+        assert fake_conductor.results.get(second["taskId"]) is None
     finally:
         await _stop_runtime(runtime, task)
 

@@ -16,8 +16,10 @@ from comex_worker.conductor.models import (
     PollProbeResult,
     TaskResultPayload,
     ensure_inline_output_limit,
+    ensure_task_logs_limit,
 )
 from comex_worker.core.config import ConductorConfig
+from comex_worker.core.constants import MAX_POLL_COUNT, MAX_POLL_TIMEOUT_MS
 from comex_worker.core.errors import (
     AuthenticationError,
     AuthorizationError,
@@ -250,17 +252,19 @@ class ConductorClient:
     ) -> list[ConductorTask]:
         self._breaker.check()
         url = self._poll_url(task_type)
+        effective_count = max(0, min(MAX_POLL_COUNT, count))
+        effective_timeout = max(0, min(MAX_POLL_TIMEOUT_MS, timeout_ms))
         params: dict[str, str | int] = {
             "workerid": self._worker_id,
-            "count": max(0, min(10, count)),
-            "timeout": max(0, min(5000, timeout_ms)),
+            "count": effective_count,
+            "timeout": effective_timeout,
         }
         if self._auth_mode == "basic":
             effective_domain = domain if domain is not None else self._config.domain
             if effective_domain:
                 params["domain"] = effective_domain
         response = await self._request(
-            "GET", url, params=params, timeout=self._poll_timeout(timeout_ms)
+            "GET", url, params=params, timeout=self._poll_timeout(effective_timeout)
         )
         status = response.status_code
         if status in (200, 204):
@@ -339,6 +343,7 @@ class ConductorClient:
                     "Task result worker_id does not match the server-issued worker identity"
                 )
         ensure_inline_output_limit(payload.output_data)
+        ensure_task_logs_limit(payload.logs)
         self._breaker.check()
         attempts = self._config.update_retries + 1
         last_error: Exception | None = None
