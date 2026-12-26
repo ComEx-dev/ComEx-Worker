@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import ssl
 import tempfile
 from collections.abc import Callable
@@ -30,6 +29,7 @@ from comex_worker.core.errors import (
     TlsError,
 )
 from comex_worker.security.secrets import SecretResolver
+from tests.helpers import write_credential
 
 API_KEY = "cw_" + "A" * 43
 WORKER_UUID = "11111111-1111-4111-8111-111111111111"
@@ -37,20 +37,7 @@ WORKER_UUID = "11111111-1111-4111-8111-111111111111"
 
 def _credential_file() -> Path:
     path = Path(tempfile.mkdtemp(prefix="comex-cred-")) / "credential.json"
-    path.write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "worker_id": WORKER_UUID,
-                "server_url": "https://worker.example.test/api",
-                "credential_version": 1,
-                "api_key": API_KEY,
-            }
-        ),
-        encoding="utf-8",
-    )
-    os.chmod(path, 0o600)
-    return path
+    return write_credential(path, worker_id=WORKER_UUID, api_key=API_KEY)
 
 
 CREDENTIAL_PATH = _credential_file()
@@ -58,7 +45,7 @@ CREDENTIAL_PATH = _credential_file()
 
 def _config(**overrides: Any) -> ConductorConfig:
     data = {
-        "base_url": "https://worker.example.test/api",
+        "base_url": "https://worker.hecvncomex.com/api",
         "auth_mode": "api_key",
         "credential_ref": f"file:{CREDENTIAL_PATH}",
         "poll_timeout_ms": 1000,
@@ -97,7 +84,7 @@ def _payload() -> TaskResultPayload:
         task_id="task-1",
         status="COMPLETED",
         output_data={"ok": True},
-        worker_id="win-sql-01",
+        worker_id=WORKER_UUID,
     )
 
 
@@ -349,7 +336,7 @@ async def test_update_retries_network_5xx_with_bounded_attempts() -> None:
         sleeper=sleeper,
     )
     with pytest.raises(NetworkError) as info:
-        await client.update_task(_payload())
+        await client.update_task(_payload(), claim_next=False)
     await client.aclose()
     assert attempts == 3
     assert len(sleeps) == 2
@@ -404,7 +391,6 @@ async def test_unauthenticated_preflight_never_sends_authorization() -> None:
         return httpx.Response(
             401,
             headers={
-                "WWW-Authenticate": 'Basic realm="ComEx worker"',
                 "Date": "Fri, 26 Dec 2026 06:00:00 GMT",
             },
             text="Unauthorized",
@@ -470,7 +456,7 @@ async def test_preflight_rejects_open_or_wrong_realm_gateway() -> None:
         result = await preflight_unauthenticated_request(_config(), "comex.sql.query")
     finally:
         httpx.AsyncClient.__init__ = original_init  # type: ignore[method-assign]
-    assert result.ok is True
+    assert result.ok is False
 
 
 async def test_authenticated_probe_uses_count_zero_and_auth() -> None:
@@ -568,7 +554,7 @@ async def test_update_honors_retry_after_on_429() -> None:
         transport=httpx.MockTransport(handler),
         sleeper=sleeper,
     )
-    assert await client.update_task(_payload()) is None
+    assert await client.update_task(_payload(), claim_next=False) is None
     await client.aclose()
     assert attempts == 2
     assert sleeps == [2.0]
@@ -585,3 +571,65 @@ async def test_error_code_is_surfaced_without_body_leak() -> None:
     await client.aclose()
     assert "WORKER_NOT_ACTIVE" in str(info.value)
     assert "secret-body" not in str(info.value)
+
+
+async def test_update_v2_ambiguous_failure_is_not_retried() -> None:
+    attempts = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        return httpx.Response(503)
+
+    client = ConductorClient(
+        _config(update_retries=3),
+        SecretResolver(environ={}),
+        transport=httpx.MockTransport(handler),
+        sleeper=_noop_sleep,
+    )
+    with pytest.raises(NetworkError) as info:
+        await client.update_task(_payload())
+    await client.aclose()
+    assert attempts == 1
+    assert info.value.retryable is True
+
+
+async def test_update_429_without_retry_after_defaults_to_60s() -> None:
+    attempts = 0
+    sleeps: list[float] = []
+
+    async def sleeper(delay: float) -> None:
+        sleeps.append(delay)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return httpx.Response(429)
+        return httpx.Response(204)
+
+    client = ConductorClient(
+        _config(update_retries=2),
+        SecretResolver(environ={}),
+        transport=httpx.MockTransport(handler),
+        sleeper=sleeper,
+    )
+    assert await client.update_task(_payload(), claim_next=False) is None
+    await client.aclose()
+    assert attempts == 2
+    assert sleeps == [60.0]
+
+
+async def test_update_rejects_foreign_worker_id_locally() -> None:
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(204)
+
+    client = _client(handler)
+    payload = _payload().model_copy(update={"worker_id": "22222222-2222-4222-8222-222222222222"})
+    with pytest.raises(ConfigError, match="worker_id"):
+        await client.update_task(payload)
+    await client.aclose()
+    assert calls == []

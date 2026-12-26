@@ -25,6 +25,7 @@ not yet demonstrated in the target environment.
 | 16 | Security and cross-platform tests pass | 224 tests pass on Linux; Windows CI job configured; real Windows run pending | Linux verified; Windows pending |
 | 17 | Corporate proxy and TLS diagnostics | `doctor` tests incl. fake gateway, real self-signed TLS reject/trust test, proxy failure test | Verified locally; live Zscaler pending |
 | 18 | Deployment/operations documentation complete | README, AGENTS, SECURITY, ADRs, threat model, runbook, benchmarks, corporate dependencies | Documented |
+| 19 | Worker API-key transport and server-issued identity | `apikey` header, canonical credential store/worker ID, key-auth preflight + count=0 doctor probe, 401/403/426/429/5xx classification, redaction; `tests/security/test_api_key_auth.py`; live APISIX/Zscaler gateway pending | Implemented; live gateway pending |
 
 ## Remaining environment-dependent validations
 
@@ -32,7 +33,7 @@ not yet demonstrated in the target environment.
    login, object/procedure grants, real query latency/throughput.
 2. Zscaler/proxy: outbound HTTPS/1.1 path, CA bundle contents, no TLS
    interception failures, `NO_PROXY` behavior, proxy reachability.
-3. Deployed Conductor gateway: worker Basic-auth credential, allowed routes,
+3. Deployed Conductor gateway: per-instance API-key credential (`apikey`), allowed routes,
    task definitions/workflows published via admin control, end-to-end
    dispatch/result.
 4. Windows dedicated service account, pywin32 service install, Event Log,

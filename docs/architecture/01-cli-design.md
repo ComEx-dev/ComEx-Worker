@@ -139,13 +139,14 @@ Existing nested commands remain for compatibility and dense host operation:
 `config`, `host`, `worker`, `service`, `sql`, `task`, `server`, `supervisor`,
 plus `logs`, `metrics`, `benchmark`, `init`, `version`. [P]
 
-Current implementation (issue #6): `comex-worker --help` lists the target
-top-level commands; `doctor` is active, while `register`, `unregister`,
-`start`, `stop`, `restart`, `status` and `list` are reserved stubs that exit 5
-(`E_WORKER_RUNTIME`) with the equivalent nested command named and no state
-change. Enrollment is not yet active until the registration client (issue #7)
-lands. The former local-list command is `worker add`; `worker register` is
-retired and fails with `E_VALIDATION` without mutating config. [V]
+Current implementation (issue #7): `comex-worker --help` lists the target
+top-level commands; `register` (browser/headless enrollment, `--headless`/
+`--no-browser`, `--timeout`), `unregister`, `status` and `list` (credential
+metadata, never the API key) are active, while `start`, `stop`, `restart` and
+`register --rotate` remain reserved stubs that exit 5 (`E_WORKER_RUNTIME`) with
+the equivalent nested command named and no state change. The former local-list
+command is `worker add`; `worker register` is retired and fails with
+`E_VALIDATION` without mutating config. [V]
 
 ### 8.3 Multi-instance disambiguation
 

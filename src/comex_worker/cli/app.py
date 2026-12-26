@@ -51,9 +51,12 @@ from comex_worker.core.identity import (
     read_host_identity,
 )
 from comex_worker.core.scaffold import init_project
+from comex_worker.credentials.store import CredentialStore
 from comex_worker.observability.diagnostics import run_doctor
 from comex_worker.observability.logging import configure_logging
 from comex_worker.observability.metrics import compute_metrics, render_prometheus
+from comex_worker.registration.enroll import enroll_worker
+from comex_worker.registration.unregister import unregister_worker
 from comex_worker.security.secrets import SecretResolver
 from comex_worker.security.sql_policy import validate_sql_policy
 from comex_worker.services.manager import (
@@ -378,18 +381,84 @@ def _reserved(ctx: typer.Context, name: str, replacement: str) -> None:
 def register(
     ctx: typer.Context,
     rotate: bool = typer.Option(
-        False, "--rotate", help="Reserved for credential rotation enrollment."
+        False, "--rotate", help="Reserved for credential rotation enrollment (issue #11)."
+    ),
+    headless: bool = typer.Option(
+        False,
+        "--headless",
+        "--no-browser",
+        help="Print the verification URL and user code without opening a browser.",
+    ),
+    timeout: float | None = typer.Option(
+        None, "--timeout", help="Maximum seconds to wait for enrollment approval."
     ),
 ) -> None:
-    """Reserved for enrollment; not active until the enrollment client lands (#7)."""
-    del rotate
-    _reserved(ctx, "register", "'comex-worker server register' or 'comex-worker worker add'")
+    """Enroll this worker: request, display URL/user code, poll, exchange and install."""
+    with error_boundary(ctx):
+        if rotate:
+            raise WorkerRuntimeError(
+                "'comex-worker register --rotate' is not active yet; the rotation lifecycle "
+                "lands in issue #11. No credential or configuration was changed."
+            )
+        config = load_app_config(ctx)
+        json_mode = state_from(ctx).json_output
+
+        def display(session: Any) -> None:
+            console = Console(stderr=json_mode)
+            console.print(f"Open this URL to approve the worker: {session.verification_uri}")
+            console.print(f"User code: {session.user_code}")
+
+        data = enroll_worker(
+            config,
+            headless=headless,
+            timeout_seconds=timeout,
+            display=display,
+        )
+
+        def render(payload: dict[str, Any]) -> None:
+            console = Console()
+            console.print(
+                f"Enrolled worker {payload['worker_id']} "
+                f"(credential version {payload['credential_version']})"
+            )
+            console.print(f"  fingerprint: {payload['fingerprint']}")
+            console.print(f"  consumer: {payload['consumer_name']}")
+            console.print(f"  credential store: {payload['store_path']}")
+            if payload.get("warning"):
+                console.print(f"  warning: {payload['warning']}")
+
+        emit(ctx, data, render)
 
 
 @app.command()
-def unregister(ctx: typer.Context) -> None:
-    """Reserved for credential revocation; not active until the enrollment client lands (#7)."""
-    _reserved(ctx, "unregister", "the existing local commands (no credential is stored yet)")
+def unregister(
+    ctx: typer.Context,
+    reason: str | None = typer.Option(
+        None, "--reason", help="Optional unregister reason (max 256 characters)."
+    ),
+) -> None:
+    """Revoke the credential on the server and wipe local state only after acceptance."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        data = unregister_worker(config, reason=reason)
+
+        def render(payload: dict[str, Any]) -> None:
+            console = Console()
+            if payload["already_unregistered"]:
+                console.print(
+                    f"Worker {payload['worker_id']} was already unregistered; "
+                    "local credential wiped"
+                )
+            else:
+                console.print(
+                    f"Unregister accepted for worker {payload['worker_id']} "
+                    f"(operation {payload['operation_id']}, state {payload['state']})"
+                )
+                console.print(f"  local credential wiped: {payload['store_path']}")
+            if payload.get("warning"):
+                console.print(f"  warning: {payload['warning']}")
+
+        emit(ctx, data, render)
 
 
 @app.command()
@@ -432,24 +501,85 @@ def restart(
 def command_status(
     ctx: typer.Context,
     instance: str | None = typer.Option(
-        None, "--instance", help="Enrolled instance id (reserved)."
+        None, "--instance", help="Instance id to report (default: current config)."
     ),
 ) -> None:
-    """Reserved top-level status command; not active yet (use 'host status')."""
-    del instance
-    _reserved(ctx, "status", "'comex-worker host status'")
+    """Show configured worker identity and credential metadata (never the API key)."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        credential = CredentialStore.default(config).metadata()
+        data = {
+            "instance": instance or "default",
+            "config_path": str(config.source_path) if config.source_path else None,
+            "host_id": config.host.id,
+            "hostname": config.host.name,
+            "environment": config.host.environment,
+            "workers": [worker.id for worker in config.workers],
+            "worker_id": credential.get("worker_id"),
+            "credential": credential,
+        }
+
+        def render(payload: dict[str, Any]) -> None:
+            console = Console()
+            console.print(f"Instance {payload['instance']} host={payload['host_id']}")
+            console.print(f"Workers: {', '.join(payload['workers'])}")
+            cred = payload["credential"]
+            if not cred["present"]:
+                console.print("Credential: not installed (run 'comex-worker register')")
+                return
+            console.print(f"Worker ID: {cred['worker_id']}")
+            console.print(
+                f"Credential version: {cred['credential_version']} "
+                f"fingerprint={cred['fingerprint']}"
+            )
+            console.print(f"Installed at: {cred['installed_at']} ({cred['store_path']})")
+
+        emit(ctx, data, render)
 
 
 @app.command("list")
 def command_list(
     ctx: typer.Context,
     instance: str | None = typer.Option(
-        None, "--instance", help="Enrolled instance id (reserved)."
+        None, "--instance", help="Instance id label for the local entry."
     ),
 ) -> None:
-    """Reserved top-level list command; not active yet (use 'worker list')."""
-    del instance
-    _reserved(ctx, "list", "'comex-worker worker list'")
+    """List the configured local instance and its credential metadata (never the API key)."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        credential = CredentialStore.default(config).metadata()
+        entry = {
+            "instance": instance or "default",
+            "config_path": str(config.source_path) if config.source_path else None,
+            "host_id": config.host.id,
+            "workers": [worker.id for worker in config.workers],
+            "worker_id": credential.get("worker_id"),
+            "credential": credential,
+        }
+        data = {
+            "instances": [entry],
+            "workers": [
+                {"id": worker.id, "task_types": list(worker.task_types)}
+                for worker in config.workers
+            ],
+        }
+
+        def render(payload: dict[str, Any]) -> None:
+            table = Table(title="Configured instances")
+            for column in ("Instance", "Host", "Workers", "Worker ID", "Credential version"):
+                table.add_column(column, no_wrap=column in {"Instance", "Host", "Worker ID"})
+            for item in payload["instances"]:
+                cred = item["credential"]
+                table.add_row(
+                    item["instance"],
+                    str(item["host_id"] or "-"),
+                    ", ".join(item["workers"]),
+                    str(cred.get("worker_id") or "not enrolled"),
+                    str(cred.get("credential_version") or "-"),
+                )
+            Console().print(table)
+
+        emit(ctx, data, render)
 
 
 # ---- Host -----------------------------------------------------------------

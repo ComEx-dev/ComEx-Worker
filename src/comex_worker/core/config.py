@@ -274,13 +274,8 @@ class ConductorConfig(BaseModel):
     @classmethod
     def validate_heartbeat_url(cls, value: str) -> str:
         raw = value.strip().rstrip("/")
-        parts = urlsplit(raw)
-        if parts.scheme not in ("http", "https"):
-            raise ValueError("conductor.heartbeat_url must use http or https")
-        if not parts.hostname or parts.username or parts.password:
-            raise ValueError("conductor.heartbeat_url must not contain credentials")
-        if parts.query or parts.fragment:
-            raise ValueError("conductor.heartbeat_url must not contain a query or fragment")
+        if raw != CANONICAL_HEARTBEAT_URL:
+            raise ValueError("conductor.heartbeat_url must equal the fixed worker endpoint")
         return raw
 
     @field_validator("proxy")

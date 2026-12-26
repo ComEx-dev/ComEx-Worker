@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 from typing import Any
 
@@ -10,7 +9,7 @@ import pytest
 from comex_worker.core.config import load_config
 from comex_worker.observability.diagnostics import run_doctor
 from tests.fakes import FakeConductor
-from tests.helpers import write_project
+from tests.helpers import write_credential, write_project
 
 
 async def test_doctor_network_checks_against_fake_gateway(
@@ -76,19 +75,7 @@ async def test_doctor_api_key_mode_uses_key_auth_probe_and_clock(tmp_path: Path)
     api_key = "cw_" + "E" * 43
     worker_id = "11111111-1111-4111-8111-111111111111"
     credential_path = tmp_path / "credential.json"
-    credential_path.write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "worker_id": worker_id,
-                "server_url": "https://worker.example.test/api",
-                "credential_version": 1,
-                "api_key": api_key,
-            }
-        ),
-        encoding="utf-8",
-    )
-    os.chmod(credential_path, 0o600)
+    write_credential(credential_path, worker_id=worker_id, api_key=api_key)
     with FakeConductor(api_key=api_key) as fake:
 
         def mutate(raw: dict[str, Any]) -> None:
