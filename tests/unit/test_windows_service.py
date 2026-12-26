@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -58,11 +59,14 @@ def test_instance_id_defaults_and_validates(tmp_path: Path) -> None:
         / "credentials"
         / "credential.json.dpapi"
     )
-    assert default_credential_path(instance_id="sales-a") == Path(
-        "/var/lib/comex-worker/sales-a/credentials/credential.json"
+    expected_default = (
+        windows_credential_path(os.environ.get("PROGRAMDATA", r"C:\ProgramData"), "sales-a")
+        if os.name == "nt"
+        else Path("/var/lib/comex-worker/sales-a/credentials/credential.json")
     )
+    assert default_credential_path(instance_id="sales-a") == expected_default
     store = CredentialStore.from_ref("credential:default", instance_id="sales-a")
-    assert store.path == Path("/var/lib/comex-worker/sales-a/credentials/credential.json")
+    assert store.path == expected_default
 
 
 def test_windows_instance_paths_are_isolated(

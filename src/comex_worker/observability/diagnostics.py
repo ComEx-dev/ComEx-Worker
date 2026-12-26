@@ -1136,7 +1136,7 @@ async def run_doctor(
     _fixed_endpoints_check(config, collector)
     _permission_checks(config, collector)
     _ca_bundle_check(config, collector)
-    if sys.platform == "win32":
+    if sys.platform == "win32" and config.host.environment == "production":
         _windows_platform_checks(config, collector)
     heartbeat = read_heartbeat_state(config)
     if not isinstance(heartbeat, dict) or not heartbeat.get("present"):

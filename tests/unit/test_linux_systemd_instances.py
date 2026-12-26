@@ -56,6 +56,7 @@ def test_host_instance_id_defaults_and_validates(tmp_path: Path) -> None:
         load_config(bad)
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux credential path")
 def test_default_credential_path_is_per_instance(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("COMEX_WORKER_CREDENTIAL_PATH", raising=False)
     assert default_credential_path(environ={}, instance_id="sales-a") == Path(

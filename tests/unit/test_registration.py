@@ -464,8 +464,9 @@ def test_credential_store_roundtrip_permissions_and_atomic_failure(
     record = credential_record()
     assert API_KEY not in repr(record)
     store.write(record)
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
-    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    if os.name != "nt":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
     loaded = store.read()
     assert loaded is not None
     assert loaded.api_key == API_KEY
@@ -474,10 +475,11 @@ def test_credential_store_roundtrip_permissions_and_atomic_failure(
     assert "api_key" not in metadata
     assert API_KEY not in json.dumps(metadata)
 
-    os.chmod(path, 0o644)
-    with pytest.raises(ConfigError):
-        store.read()
-    os.chmod(path, 0o600)
+    if os.name != "nt":
+        os.chmod(path, 0o644)
+        with pytest.raises(ConfigError):
+            store.read()
+        os.chmod(path, 0o600)
 
     original = path.read_bytes()
     monkeypatch.setattr(
