@@ -42,6 +42,13 @@ or the Windows example. Key decisions:
   adjust both together.
 - Destinations list explicit `allowed_resources` and `allowed_formats`; S3
   requires `allow_egress: true` and an HTTPS endpoint outside development.
+- Inline SQL results are capped at 65536 bytes serialized `outputData`
+  (compact UTF-8 JSON). Policy `sql_policies.*.inline_max_bytes` defaults to
+  32768 and rejects values above 61440 (4096-byte envelope/column reserve);
+  legacy 1 MiB policy values fail config validation. Route larger results to
+  `comex.sql.extract` or an artifact destination; results are never silently
+  truncated. Live platform limits remain unverified until the adapter is
+  available.
 
 Secrets are refs only:
 
