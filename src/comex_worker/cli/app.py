@@ -56,6 +56,7 @@ from comex_worker.observability.diagnostics import run_doctor
 from comex_worker.observability.logging import configure_logging
 from comex_worker.observability.metrics import compute_metrics, render_prometheus
 from comex_worker.registration.enroll import enroll_worker
+from comex_worker.registration.rotate import rotate_worker
 from comex_worker.registration.unregister import unregister_worker
 from comex_worker.security.secrets import SecretResolver
 from comex_worker.security.sql_policy import validate_sql_policy
@@ -346,6 +347,16 @@ def _render_doctor(data: dict[str, Any]) -> None:
         f"identity={data['identity']} pass={summary['pass']} fail={summary['fail']} "
         f"skip={summary['skip']} healthy={data['healthy']}"
     )
+    cred = data.get("credential")
+    if isinstance(cred, dict) and cred.get("present"):
+        Console().print(
+            f"credential worker_id={cred.get('worker_id')} "
+            f"version={cred.get('credential_version')} "
+            f"fingerprint={cred.get('fingerprint')} "
+            f"rotation_pending={cred.get('rotation_pending')}"
+        )
+    elif isinstance(cred, dict) and cred.get("error"):
+        Console().print(f"credential error={cred['error']}")
     for check in data["checks"]:
         if check["status"] == "fail" and check.get("remediation"):
             Console().print(f"remediation [{check['name']}]: {check['remediation']}")
@@ -381,7 +392,9 @@ def _reserved(ctx: typer.Context, name: str, replacement: str) -> None:
 def register(
     ctx: typer.Context,
     rotate: bool = typer.Option(
-        False, "--rotate", help="Reserved for credential rotation enrollment (issue #11)."
+        False,
+        "--rotate",
+        help="Rotate the current credential using an open admin rotation request.",
     ),
     headless: bool = typer.Option(
         False,
@@ -395,13 +408,29 @@ def register(
 ) -> None:
     """Enroll this worker: request, display URL/user code, poll, exchange and install."""
     with error_boundary(ctx):
-        if rotate:
-            raise WorkerRuntimeError(
-                "'comex-worker register --rotate' is not active yet; the rotation lifecycle "
-                "lands in issue #11. No credential or configuration was changed."
-            )
         config = load_app_config(ctx)
         json_mode = state_from(ctx).json_output
+        if rotate:
+            rotated = rotate_worker(config, timeout_seconds=timeout)
+
+            def render_rotation(payload: dict[str, Any]) -> None:
+                console = Console()
+                console.print(
+                    f"Rotated worker {payload['worker_id']} "
+                    f"(credential version {payload['credential_version']})"
+                )
+                console.print(f"  fingerprint: {payload['fingerprint']}")
+                console.print(f"  consumer: {payload['consumer_name']}")
+                console.print(
+                    f"  previous version {payload['previous_credential_version']} kept until "
+                    f"{payload['overlap_valid_until']}"
+                )
+                console.print(f"  credential store: {payload['store_path']}")
+                if payload.get("warning"):
+                    console.print(f"  warning: {payload['warning']}")
+
+            emit(ctx, rotated, render_rotation)
+            return
 
         def display(session: Any) -> None:
             console = Console(stderr=json_mode)
@@ -528,11 +557,15 @@ def command_status(
                 console.print("Credential: not installed (run 'comex-worker register')")
                 return
             console.print(f"Worker ID: {cred['worker_id']}")
-            console.print(
-                f"Credential version: {cred['credential_version']} "
-                f"fingerprint={cred['fingerprint']}"
-            )
+            console.print(f"Credential version: {cred['credential_version']}")
+            console.print(f"  fingerprint: {cred['fingerprint']}")
             console.print(f"Installed at: {cred['installed_at']} ({cred['store_path']})")
+            if cred.get("rotation_pending"):
+                console.print(
+                    f"Rotation pending: previous version "
+                    f"{cred.get('previous_credential_version')} kept until "
+                    f"{cred.get('previous_valid_until')}"
+                )
 
         emit(ctx, data, render)
 

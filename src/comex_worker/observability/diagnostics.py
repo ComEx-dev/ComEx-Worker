@@ -23,6 +23,7 @@ from comex_worker.core.errors import (
     ErrorCode,
 )
 from comex_worker.core.identity import os_name
+from comex_worker.credentials.store import CredentialStore
 from comex_worker.security.secrets import SecretResolver
 from comex_worker.security.templates import load_templates
 from comex_worker.storage.manager import StorageManager
@@ -608,6 +609,10 @@ async def run_doctor(
         status: sum(1 for check in collector.checks if check.status == status)
         for status in ("pass", "fail", "skip", "warn")
     }
+    try:
+        credential_meta = CredentialStore.default(config).metadata()
+    except ComexError as exc:
+        credential_meta = {"present": False, "error": exc.message}
     from datetime import UTC, datetime
 
     return {
@@ -616,5 +621,6 @@ async def run_doctor(
         "checks": [check.to_dict() for check in collector.checks],
         "identity": identity,
         "heartbeat": heartbeat,
+        "credential": credential_meta,
         "generated_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
     }
