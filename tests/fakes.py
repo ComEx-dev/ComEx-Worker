@@ -123,6 +123,12 @@ class _FakeHandler(BaseHTTPRequestHandler):
             if not self.fake.allow_auth:
                 self._challenge()
                 return
+            if self.fake.poll_status is not None:
+                self._send(
+                    self.fake.poll_status,
+                    {"error": {"code": "WORKER_VERSION_UNSUPPORTED"}},
+                )
+                return
             with self.fake.lock:
                 if self.fake.fail_polls > 0:
                     self.fake.fail_polls -= 1
@@ -174,6 +180,12 @@ class _FakeHandler(BaseHTTPRequestHandler):
             return
         if not self.fake.allow_auth:
             self._send(401, "Unauthorized", content_type="text/plain")
+            return
+        if self.fake.update_status is not None:
+            self._send(
+                self.fake.update_status,
+                {"error": {"code": "WORKER_VERSION_UNSUPPORTED"}},
+            )
             return
         if self.fake.hold_updates:
             self.fake.hold_updates = False
@@ -256,6 +268,8 @@ class FakeConductor:
         self.release_update = threading.Event()
         self.delay_polls = 0
         self.allow_auth = True
+        self.poll_status: int | None = None
+        self.update_status: int | None = None
         self.last_poll_started = threading.Event()
         self.release_poll = threading.Event()
         self.lock = threading.RLock()

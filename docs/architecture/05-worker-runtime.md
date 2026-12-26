@@ -139,8 +139,8 @@ task-execution entries (they share the instance credential and server-issued
 worker ID). Entries do not send separate heartbeats. [P] canonical identity unit
 
 Response 200: `{worker_id, server_time, heartbeat_interval_seconds (30),
-offline_after_seconds (90), rotation_requested, min_worker_version (0.2.0
-proposed), contract_version (1.0.0), upgrade_required}`. [V] contract §3
+offline_after_seconds (90), rotation_requested, min_worker_version (0.2.0),
+contract_version (1.0.0), upgrade_required}`. [V] contract §3
 
 State mapping: local `STARTING` -> `starting`; `IDLE|BUSY` -> `running`;
 `DEGRADED` -> `degraded`; `DRAINING` -> `draining`; `STOPPING|STOPPED` ->
@@ -215,20 +215,36 @@ server skew >60 s warn (never use client time for auth). [V] contract §2, §6 /
 
 ### 8.6 Version reporting and minimum version
 
-- Worker reports `worker_version` (package `VERSION`, currently `0.1.0` [V];
-  target first contract-1.0.0 release `0.2.0` proposed [V] contract README §6)
-  in heartbeat and registration metadata. Platform returns `min_worker_version`
-  (default `0.2.0` proposed; from Worker Management server env
-  `WM_MIN_WORKER_VERSION`, delivered in the response — not a worker env) and
-  `upgrade_required`. [V] contract §3
-- If `worker_version < min_worker_version`: heartbeat stays 200 with
-  `upgrade_required=true` so the worker can surface the reason; runtime calls
-  (poll/update) return 426 `WORKER_VERSION_UNSUPPORTED`; worker must not claim
-  tasks and should show upgrade remediation in `doctor`/`status`. [V] contract
-  README §6, error-contract / [P]
+- Worker reports `worker_version` (package `VERSION` = `0.2.0`) in enrollment
+  metadata and heartbeat, and pins contract `1.0.0` in exchange validation,
+  credential metadata, `comex-worker version` and status output. Platform
+  returns `min_worker_version` (`0.2.0`; Worker Management env
+  `WM_MIN_WORKER_VERSION`, delivered in the response — not a worker env),
+  `contract_version` (`1.0.0`) and `upgrade_required`. Supported window:
+  worker `>= 0.2.0`, no exclusive upper bound in v1 (`WM_SUPPORTED_WORKER_MAX`
+  unset). [V] contract README §6 / platform ADR-0016
+- If local version is below `min_worker_version` or the platform sets
+  `upgrade_required`: heartbeat stays 200; worker persists
+  `claiming_allowed=false`; runtime stops claiming and stays `DEGRADED` while
+  the supervisor heartbeat continues (no restart loop); `status`/`doctor` show
+  version/upgrade guidance. Runtime poll/update 426
+  `WORKER_VERSION_UNSUPPORTED` has the same stop-claiming effect and retains
+  results in the outbox for post-upgrade replay. [V] contract §3, §7; error
+  contract §3 / implementation
+- Contract-version mismatch policy: enrollment exchange requires exact pinned
+  contract `1.0.0` and refuses any other or missing value; heartbeat same-major
+  minor/patch drift (for example `1.1.0`) warns and keeps claiming allowed; a
+  different major or unparseable `contract_version` refuses task claiming
+  (`claiming_allowed=false`, no restart loop). [V] implementation / tests
+  `tests/unit/test_versioning.py`, `tests/unit/test_heartbeat.py`
+- Worker upgrade/rollback is operator-driven per instance (drain/stop, back up
+  state/config, replace artifact, run `doctor`, start; roll back only within
+  the supported window and compatible state schema); see
+  `docs/operations/runbook.md` §5/§6/§10-§11 and ADR-0010 §4. [V] runbook /
+  ADR-0010
 - Version comparison is SemVer `MAJOR.MINOR.PATCH` (optional pre-release/build
-  per request regex); worker must parse its own version consistently. [V]
-  contract §3 request fields
+  per request regex); worker parses and compares versions consistently in
+  `core/versioning.py`. [V] contract §3 request fields / implementation
 
 ### 8.7 Registration state at runtime
 
@@ -292,7 +308,7 @@ operational states; exact names to be confirmed. [P]/[O]
 | `conductor.base_url` / `auth_mode` / `credential_ref` | see W-04 | [V]/[P] |
 | `heartbeat.interval_seconds` (proposed local default; server response authoritative) | 30 | [P] |
 | `heartbeat.offline_after_seconds` (server response, default 90) | 90 | [P] |
-| `WM_HEARTBEAT_INTERVAL_SECONDS` / `WM_HEARTBEAT_OFFLINE_AFTER_SECONDS` / `WM_MIN_WORKER_VERSION` / `WM_CONTRACT_VERSION` | 30 / 90 / 0.2.0 (proposed) / 1.0.0 | platform Worker Management server env (C-16 canonical), NOT worker env; values delivered to worker via runtime responses (heartbeat response carries `heartbeat_interval_seconds`, `offline_after_seconds`, `min_worker_version`, `contract_version`); [V] contract |
+| `WM_HEARTBEAT_INTERVAL_SECONDS` / `WM_HEARTBEAT_OFFLINE_AFTER_SECONDS` / `WM_MIN_WORKER_VERSION` / `WM_CONTRACT_VERSION` | 30 / 90 / 0.2.0 / 1.0.0 | platform Worker Management server env (C-16 canonical), NOT worker env; values delivered to worker via runtime responses (heartbeat response carries `heartbeat_interval_seconds`, `offline_after_seconds`, `min_worker_version`, `contract_version`); [V] contract |
 | `registration.worker_id` | server-issued | [P] |
 | `limits.max_task_seconds`, `idempotency_stale_seconds`, etc. | see W-07 | [V] |
 | `COMEX_WORKER_CONFIG` (worker env); fixed worker env URLs: `CONDUCTOR_SERVER_URL=https://worker.hecvncomex.com/api`, `WORKER_MANAGEMENT_URL=https://conductor.hecvncomex.com/workers`, `WORKER_REGISTRATION_URL=https://worker.hecvncomex.com/registration`, `WORKER_HEARTBEAT_URL=https://worker.hecvncomex.com/heartbeat/v1` (config `conductor.base_url`, `registration.management_url`, `registration.base_url`, `conductor.heartbeat_url`) | env/config | [V] `COMEX_WORKER_CONFIG`; [V] fixed endpoints validated against canonical |
@@ -396,7 +412,8 @@ Target acceptance: [P]
 3. 401 key response stops polling and surfaces revoked status within one backoff.
 4. `min_worker_version` above local version gives heartbeat 200 with
    `upgrade_required=true`, runtime 426; stops task claiming; upgrade message in
-   doctor/status.
+   doctor/status. [V] local tests `tests/unit/test_heartbeat.py`,
+   `tests/integration/test_runtime.py`
 5. Rotation request flag surfaced; after CLI rotation, runtime uses new key
    after adoption/restart; old key valid during overlap.
 6. Two instances on one host: separate worker IDs/credentials/state/ports;
@@ -434,9 +451,10 @@ Target acceptance: [P]
    surface `revoked`/`DEGRADED` in status/doctor and use bounded backoff;
    resume only after the credential record changes or operator restart. Never
    auto-delete the credential or tight-loop restarts. [V]
-3. Below minimum version: worker stays alive sending heartbeat `upgrade_required`
-   and stops runtime claiming; whether supervisor should surface/exit needs
-   decision. [V] contract / [O] policy
+3. Resolved: below minimum version the worker stays alive sending heartbeat
+   `upgrade_required`, stops runtime claiming and remains `DEGRADED` until an
+   operator upgrades/restarts; the supervisor does not exit or restart-loop.
+   [V] contract / ADR-0010 / implementation
 4. Resolved by ADR-0010: hot reload at the next credentialed request; no
    supervisor restart for default stores. `rotation_requested` remains
    informational only. [V]

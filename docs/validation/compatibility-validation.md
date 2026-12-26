@@ -55,8 +55,8 @@ distinguish implemented vs target and call out the gap above. [V]
 
 - Pinned custom contract: **1.0.0** (pinned baseline 2026-12-26 in
   `ComEx-Conductor/docs/contracts/`, with `openapi.yaml`; worker release `0.2.0`
-  proposed as first supported build). Worker does not duplicate schemas. [V]
-  contract README §3-§6 / [O] worker release version confirmation.
+  is the first supported build). Worker does not duplicate schemas. [V]
+  contract README §3-§6 / platform ADR-0016.
 - Worker consumes: enrollment, authentication, worker runtime, heartbeat, error
   contracts. The exact field names/status codes are proposed in W-01..W-06
   pending the platform contract; any mismatch is a release blocker. [P]/[O]
@@ -76,7 +76,7 @@ distinguish implemented vs target and call out the gap above. [V]
 | Proxy/CA | explicit proxy, `trust_env`, `ca_bundle`, `SSL_CERT_FILE`; renewed Zscaler root | preserve for registration/heartbeat clients | [V] current / [P] new clients |
 | HTTP | HTTP/1.1 forced, verify true, no redirects | same | [V] |
 | Config | `schema_version: 1`; `extra=forbid` | target fields; decide schema version | [O] |
-| Platform env names | — | C-16 canonical `WM_*` names are Worker Management server configuration (not worker env): `WM_WORKER_BASE_URL`, `WM_PUBLIC_BASE_URL` generate exchange response URLs/`verification_uri` and must agree with fixed worker endpoints; `WM_MIN_WORKER_VERSION` (0.2.0 proposed), `WM_HEARTBEAT_*`, `WM_CONTRACT_VERSION` reach the worker via runtime responses (`min_worker_version`, `heartbeat_interval_seconds`, `offline_after_seconds`, `contract_version`); `WM_OVERLAP_SECONDS`, `WM_ROTATION_TTL_SECONDS`, poll/body caps are platform-side. Fixed worker endpoint env config: `CONDUCTOR_SERVER_URL`, `WORKER_MANAGEMENT_URL`, `WORKER_REGISTRATION_URL`, `WORKER_HEARTBEAT_URL`; current code uses `CONDUCTOR_SERVER_URL` (it always did), target adds API key transport | [V] contract/C-16 |
+| Platform env names | — | C-16 canonical `WM_*` names are Worker Management server configuration (not worker env): `WM_WORKER_BASE_URL`, `WM_PUBLIC_BASE_URL` generate exchange response URLs/`verification_uri` and must agree with fixed worker endpoints; `WM_MIN_WORKER_VERSION` (0.2.0, no max bound in v1), `WM_HEARTBEAT_*`, `WM_CONTRACT_VERSION` reach the worker via runtime responses (`min_worker_version`, `heartbeat_interval_seconds`, `offline_after_seconds`, `contract_version`); `WM_OVERLAP_SECONDS`, `WM_ROTATION_TTL_SECONDS`, poll/body caps are platform-side. Fixed worker endpoint env config: `CONDUCTOR_SERVER_URL`, `WORKER_MANAGEMENT_URL`, `WORKER_REGISTRATION_URL`, `WORKER_HEARTBEAT_URL`; current code uses `CONDUCTOR_SERVER_URL` (it always did), target adds API key transport | [V] contract/C-16 / platform ADR-0016 |
 | Local state | SQLite `schema_version: 1` registry; host.json | unchanged (optional status/metrics fields) | [V]/[P] |
 | Dependency pinning | `conductor-python==2.1.0` dev; `httpx`, `pyodbc`, `sqlglot`, `pyarrow`, etc. | keep; contract test additions | [V] |
 | Windows service real run | CI configured; no real Windows run | must validate service account/DPAPI/proxy/CA | [O] |
@@ -106,6 +106,7 @@ distinguish implemented vs target and call out the gap above. [V]
 | Conductor contract test | `tests/unit/test_conductor_contract.py` | [V] exists; re-run in CI |
 | Windows suite | CI job `-m "not e2e and not performance"` | [V] configured / [O] real host |
 | Target contract tests | New tests against pinned 1.0.0 | [P] |
+| Version compatibility / minimum worker version | `tests/unit/test_versioning.py`, `tests/unit/test_heartbeat.py`, `tests/integration/test_runtime.py`; tested worker `0.2.0`, contract `1.0.0`; below-minimum (`0.1.9`, response min `0.9.0`), in-range (`0.2.0`), above exclusive max (`0.3.0` with max `0.3.0`), missing/invalid versions (`None`, `""`, malformed), contract drift (`1.1.0` warn, `2.0.0` refuse), runtime 426 poll/update stop-claiming | [V] local tests; live adapter/platform gate [O] |
 | Live end-to-end | Corporate/platform pilot | [O] |
 
 See [integration-validation.md](integration-validation.md) and
@@ -126,9 +127,11 @@ See [integration-validation.md](integration-validation.md) and
    identity unit resolved: one enrolled identity + API key per supervisor
    instance/service/container (local `workers[]` entries share it), multiple
    independent identities need multiple instances/services/containers. [V]/[P] identity / [O] config shape
-6. `WM_MIN_WORKER_VERSION` SemVer default `0.2.0` proposed (platform server env, delivered as `min_worker_version`); enforcement 426
-   runtime / `upgrade_required` heartbeat; confirm first worker release
-   version. [V]/[O]
+6. Resolved by platform ADR-0016: `WM_MIN_WORKER_VERSION=0.2.0`, no maximum
+   bound in v1; enforcement 426 runtime / `upgrade_required` heartbeat; first
+   worker release `0.2.0`. Worker stops claiming without restart loop and
+   surfaces upgrade guidance in status/doctor. [V] contract / implementation /
+   local tests
 7. Legacy CLI freeze/migration ownership. [O]
 8. Whether platform adapter returns Conductor Task unchanged. [O]
 9. **Resolved TaskResult field:** adapter accepts optional

@@ -11,7 +11,7 @@ file does not copy them. [V] brief §56, §76.
 | Item | Current (verified) | Target |
 |---|---|---|
 | Contract | none pinned; ComEx-Conductor contracts did not exist when the worker was built [V] brief §14 | Custom contract **1.0.0** (pinned baseline 2026-12-26), pinned in worker repo (see [README.md](README.md)) |
-| Worker version | `0.1.0` [V] `pyproject.toml` | **`0.2.0`** (proposed first contract-1.0.0 worker release per platform contract README §6; `[O]` confirm on release) |
+| Worker version | `0.2.0` [V] `pyproject.toml` | **`0.2.0`** (first contract-1.0.0 worker release per platform contract README §6 and ADR-0016) |
 | Conductor engine | OSS `3.34.12` [V] | OSS `3.34.12` (unchanged) [V] v3 |
 | Conductor SDK (dev only) | `conductor-python==2.1.0` [V] | Keep pinned; runtime remains async HTTPX adapter [V] ADR-0001 |
 | Worker auth | HTTP Basic (shared username + `password_ref`) [V] | APISIX API key; one per enrolled worker identity/supervisor instance, shared by its local `workers[]` entries [P] |
@@ -65,7 +65,7 @@ Summary of compatibility impact:
    may return 503 `ASSIGNMENT_PERSIST_FAILED` (Retry-After 1); poll count/timeout
    capped 10/5000 with 400 errors (worker clamps count to <=10); TaskResult
    accepts optional `supportsCancellation` and passes it through; below
-   `WM_MIN_WORKER_VERSION` (platform server env, delivered as `min_worker_version`; 0.2.0 proposed) runtime returns 426
+   `WM_MIN_WORKER_VERSION` (platform server env, delivered as `min_worker_version`; `0.2.0`, no max bound in v1) runtime returns 426
    `WORKER_VERSION_UNSUPPORTED` while heartbeat returns 200 with
    `upgrade_required`. [V] contracts / [P]
 6. **Rate limits/body limits**: registration request 10/min/IP; status/exchange
@@ -108,8 +108,7 @@ idempotency/outbox semantics; JSON CLI envelope and exit codes. [V]
 
 | Worker build | Contract 1.0.0 | Conductor 3.34.12 | Notes |
 |---|---|---|---|
-| Current `0.1.0` (Basic) | No | Yes (verified native routes) | Migration only; no enrollment/API key |
-| Target API-key build `0.2.0` | Yes (pinned 1.0.0) | Yes | Requires platform enrollment + WM heartbeat + adapter; runtime 426 on version gate |
+| Current API-key build `0.2.0` | Yes (pinned 1.0.0) | Yes | Requires platform enrollment + WM heartbeat + adapter; runtime 426 on version gate |
 | Worker < `min_worker_version` | Depends | Depends | Heartbeat 200 `upgrade_required`; runtime 426 `WORKER_VERSION_UNSUPPORTED`; worker surfaces incompatible (W-05) |
 
 ## 5. Migration plan
@@ -196,9 +195,9 @@ drift checks, pytest, Windows tests, Docker smoke [V]): [P]
    per supervisor instance shared by its `workers[]` entries (no per-entry
    enrollment); multi-instance config shape remains open. [V] heartbeat
    contract §6 / [P] identity / [O] config shape
-5. `min_worker_version` format is SemVer; default `0.2.0` proposed; enforcement:
-   426 on runtime, `upgrade_required` heartbeat. [V] contract / [O] exact first
-   release version confirmation.
+5. Resolved: `min_worker_version` is SemVer `0.2.0` (no max bound in v1);
+   enforcement: 426 on runtime, `upgrade_required` heartbeat, worker stops
+   claiming without restart loop. [V] contract / platform ADR-0016 / worker tests
 6. Whether Conductor 3.34.12 `/api/tasks/poll/{taskType}` single poll is needed
    (available, 204/200 semantics); worker initially uses batch poll only. [V]/[O]
 7. Ack absence confirmed for SDK 2.1.0; re-validate if Conductor/SDK upgrade. [V]/[O]

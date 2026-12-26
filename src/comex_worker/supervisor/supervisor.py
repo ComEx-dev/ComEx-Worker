@@ -24,6 +24,8 @@ from comex_worker.core.errors import (
 )
 from comex_worker.core.identity import HostIdentity
 from comex_worker.core.resilience import backoff_seconds
+from comex_worker.credentials.rotate import CredentialProvider
+from comex_worker.credentials.store import CredentialStore
 from comex_worker.observability.logging import worker_log_file
 from comex_worker.observability.metrics import compute_metrics, render_prometheus
 from comex_worker.registry.store import Registry
@@ -77,6 +79,7 @@ class Supervisor:
         self._credential_loader = credential_loader or (
             lambda: load_instance_credential(self.config)
         )
+        self._live_heartbeat_credential = credential_loader is None
         self._heartbeat_client = heartbeat_client
         self._heartbeat_loop: HeartbeatLoop | None = None
         self._heartbeat_task: asyncio.Task[None] | None = None
@@ -194,20 +197,36 @@ class Supervisor:
 
     def _start_heartbeat(self) -> None:
         try:
-            credential = self._credential_loader()
+            if self._live_heartbeat_credential:
+                store = CredentialStore.default(self.config)
+                credential = store.read()
+                if credential is not None:
+                    provider: Any = CredentialProvider.from_store(
+                        store,
+                        expected_worker_id=self.config.registration.worker_id,
+                    )
+                else:
+                    provider = None
+            else:
+                credential = self._credential_loader()
+                provider = (
+                    credential
+                    if isinstance(credential, CredentialProvider)
+                    else (CredentialProvider(credential) if credential is not None else None)
+                )
         except Exception as exc:
             logger.warning(
                 "heartbeat.credential_unavailable",
                 error_type=type(exc).__name__,
             )
             return
-        if credential is None:
+        if credential is None or provider is None:
             logger.info("heartbeat.disabled", reason="not_enrolled")
             return
         try:
             loop = HeartbeatLoop(
                 self.config,
-                credential,
+                provider,
                 self._heartbeat_snapshot,
                 client=self._heartbeat_client,
             )

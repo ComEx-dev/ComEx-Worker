@@ -167,7 +167,7 @@ class ExchangeResponse(BaseModel):
     @classmethod
     def validate_contract_version(cls, value: str) -> str:
         if value != CONTRACT_VERSION:
-            raise ValueError("contract_version is not supported (expected 1.0.0)")
+            raise ValueError(f"contract_version is not supported (expected {CONTRACT_VERSION})")
         return value
 
 
@@ -184,6 +184,22 @@ class UnregisterResponse(BaseModel):
         return _canonical_uuid(value, "worker_id")
 
 
+class RotationResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    enrollment_id: str = Field(pattern=UUID_PATTERN)
+    device_secret: str = Field(repr=False, pattern=DEVICE_CREDENTIAL_PATTERN)
+    kind: Literal["rotation"]
+    expires_in: int = Field(ge=1)
+    interval: int = Field(ge=0)
+    credential_version_expected: int = Field(ge=2)
+
+    @field_validator("enrollment_id")
+    @classmethod
+    def validate_enrollment_id(cls, value: str) -> str:
+        return _canonical_uuid(value, "enrollment_id")
+
+
 @dataclass(slots=True)
 class UnregisterOutcome:
     response: UnregisterResponse | None
@@ -193,15 +209,18 @@ class UnregisterOutcome:
 @dataclass(slots=True)
 class EnrollmentSession:
     enrollment_id: str
-    user_code: str
-    verification_uri: str
     device_secret: str = field(repr=False)
     expires_at: float
     interval_seconds: float
-    worker_name: str
-    hostname: str
+    user_code: str = ""
+    verification_uri: str = ""
+    worker_name: str = ""
+    hostname: str = ""
     state: str = "pending"
     attempts: int = 0
+    kind: Literal["initial", "rotation"] = "initial"
+    credential_version_expected: int | None = None
+    worker_id: str | None = None
 
     def clear(self) -> None:
         self.device_secret = ""

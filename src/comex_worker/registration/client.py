@@ -5,16 +5,17 @@ import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import NoReturn
+from urllib.parse import quote
 
 import httpx
 
 from comex_worker import __version__
 from comex_worker.conductor.client import _proxy_in_use, _tls_failure
 from comex_worker.core.config import AppConfig
+from comex_worker.core.constants import USER_AGENT
 from comex_worker.core.errors import (
     AuthenticationError,
     AuthorizationError,
-    ConfigError,
     ConflictError,
     NetworkError,
     NotFoundError,
@@ -22,6 +23,7 @@ from comex_worker.core.errors import (
     RequestValidationError,
     ResourceLimitError,
     TlsError,
+    WorkerVersionError,
 )
 from comex_worker.core.redaction import GLOBAL_REDACTOR
 from comex_worker.registration.models import (
@@ -29,13 +31,12 @@ from comex_worker.registration.models import (
     EnrollmentResponse,
     EnrollmentSession,
     ExchangeResponse,
+    RotationResponse,
     StatusResponse,
     UnregisterOutcome,
     UnregisterResponse,
 )
 from comex_worker.security.tls import build_ssl_context
-
-USER_AGENT = f"comex-worker/{__version__} (HTTP/1.1)"
 
 
 class RegistrationClient:
@@ -209,7 +210,11 @@ class RegistrationClient:
         if status == 415:
             raise RequestValidationError(text, request_id=request_id)
         if status == 426:
-            raise ConfigError(text, request_id=request_id)
+            raise WorkerVersionError(
+                f"Platform rejected worker version {__version__} (HTTP 426); "
+                "upgrade comex-worker and restart",
+                request_id=request_id,
+            )
         if status == 429 or status >= 500:
             raise NetworkError(text, retryable=True, request_id=request_id)
         raise NetworkError(text, retryable=False, request_id=request_id)
@@ -248,12 +253,32 @@ class RegistrationClient:
     def _expired_error(self, session: EnrollmentSession, deadline: float) -> ConflictError:
         if self._monotonic() >= session.expires_at and session.expires_at <= deadline:
             return ConflictError(
-                "Enrollment expired before approval; no credential was installed. "
-                "Run 'comex-worker register' again."
+                self._expired_message(
+                    session, before="exchange" if session.kind == "rotation" else "approval"
+                )
+            )
+        if session.kind == "rotation":
+            return ConflictError(
+                "Timed out waiting for the rotation enrollment; the current credential "
+                "record was kept and the rotation may still be in progress. "
+                "Check Worker Management and rerun 'comex-worker register --rotate' after "
+                "the existing request/enrollment expires."
             )
         return ConflictError(
             "Timed out waiting for enrollment approval; no credential was installed. "
             "The enrollment may remain pending until it expires."
+        )
+
+    def _expired_message(self, session: EnrollmentSession, *, before: str) -> str:
+        if session.kind == "rotation":
+            return (
+                f"Rotation request/enrollment expired before {before}; "
+                "the current credential record was kept. Start a new admin rotation "
+                "request and rerun 'comex-worker register --rotate'."
+            )
+        return (
+            f"Enrollment expired before {before}; no credential was installed. "
+            "Run 'comex-worker register' again."
         )
 
     def wait_for_ready(
@@ -310,21 +335,12 @@ class RegistrationClient:
                         f"Enrollment was rejected: {GLOBAL_REDACTOR.redact_text(reason)}"
                     )
                 if status.state == "expired":
-                    raise ConflictError(
-                        "Enrollment expired; no credential was installed. "
-                        "Run 'comex-worker register' again."
-                    )
+                    raise ConflictError(self._expired_message(session, before="exchange"))
                 if status.state == "failed":
                     code = status.error_code or "ENROLLMENT_FAILED"
-                    raise ConflictError(
-                        f"Enrollment failed ({GLOBAL_REDACTOR.redact_text(code)}); "
-                        "no credential was installed. Run 'comex-worker register' again."
-                    )
+                    raise ConflictError(self._terminal_state_message(session, f"failed ({code})"))
                 if status.state in ("consumed", "cancelled"):
-                    raise ConflictError(
-                        f"Enrollment is {status.state}; no credential was installed. "
-                        "Run 'comex-worker register' again."
-                    )
+                    raise ConflictError(self._terminal_state_message(session, f"{status.state}"))
                 poll_failures = 0
                 delay = interval
                 continue
@@ -361,16 +377,43 @@ class RegistrationClient:
                     retry_after_value,
                 )
                 continue
+            if status_code == 410:
+                raise ConflictError(self._expired_message(session, before="exchange"))
             self._raise_http_error(response, operation="Enrollment status")
+
+    def _terminal_state_message(self, session: EnrollmentSession, state: str) -> str:
+        if session.kind == "rotation":
+            return (
+                f"Rotation enrollment {state}; the current credential record was kept. "
+                "Check Worker Management, start a new admin rotation request and rerun "
+                "'comex-worker register --rotate'."
+            )
+        return (
+            f"Enrollment is {state}; no credential was installed. "
+            "Run 'comex-worker register' again."
+        )
 
     def _recovery_context(self, session: EnrollmentSession) -> str:
         now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        worker_part = f"worker_id={session.worker_id}, " if session.worker_id else ""
         return (
-            f"enrollment_id={session.enrollment_id}, name={session.worker_name}, "
+            f"{worker_part}enrollment_id={session.enrollment_id}, name={session.worker_name}, "
             f"hostname={session.hostname}, utc_time={now}"
         )
 
     def _lost_exchange_error(self, session: EnrollmentSession) -> NetworkError:
+        if session.kind == "rotation":
+            return NetworkError(
+                "Rotation exchange outcome is unknown because the response was not received; "
+                "the current credential record was kept and exchange will not be retried. "
+                f"Context: {self._recovery_context(session)}. "
+                f"Inspect Worker Management ({self.management_url}) for the worker credential "
+                "version/rotation state, let the rotation request/enrollment expire or revoke "
+                "the orphan new credential, then start a new admin rotation request and rerun "
+                "'comex-worker register --rotate' while the old key is valid. If the old key "
+                "was revoked, stop the worker and use admin-assisted rotation or re-enrollment.",
+                retryable=False,
+            )
         return NetworkError(
             "Enrollment exchange outcome is unknown because the response was not received; "
             "the API key was not installed and exchange will not be retried. "
@@ -384,10 +427,7 @@ class RegistrationClient:
     def exchange_once(self, session: EnrollmentSession) -> ExchangeResponse:
         while True:
             if self._monotonic() >= session.expires_at:
-                raise ConflictError(
-                    "Enrollment expired before exchange; no credential was installed. "
-                    "Run 'comex-worker register' again."
-                )
+                raise ConflictError(self._expired_message(session, before="exchange"))
             try:
                 response = self._post(
                     "exchange",
@@ -419,6 +459,16 @@ class RegistrationClient:
                 self.sleep(retry_after)
                 continue
             if status == 409 and code == "ENROLLMENT_CONSUMED":
+                if session.kind == "rotation":
+                    raise ConflictError(
+                        "Rotation enrollment was already consumed; the new API key was not "
+                        "delivered again and the current credential record was kept. "
+                        f"Context: {self._recovery_context(session)}. "
+                        f"Inspect Worker Management ({self.management_url}) for the worker "
+                        "credential version/rotation state, let the rotation request/enrollment "
+                        "expire or revoke the orphan new credential, then start a new admin "
+                        "rotation request and rerun 'comex-worker register --rotate'."
+                    )
                 raise ConflictError(
                     "Enrollment was already consumed; the API key was not delivered again. "
                     f"Context: {self._recovery_context(session)}. "
@@ -436,10 +486,199 @@ class RegistrationClient:
             if status == 429 or status >= 500:
                 raise self._lost_exchange_error(session)
             if status == 403 and code == "ENROLLMENT_REJECTED":
+                label = "Rotation enrollment" if session.kind == "rotation" else "Enrollment"
                 raise AuthorizationError(
-                    "Enrollment was rejected" + (f": {message}" if message else "")
+                    f"{label} was rejected" + (f": {message}" if message else "")
                 )
+            if status == 410:
+                raise ConflictError(self._expired_message(session, before="exchange"))
             self._raise_http_error(response, operation="Enrollment exchange")
+
+    def rotate(
+        self,
+        api_key: str,
+        *,
+        worker_id: str | None = None,
+        hostname: str | None = None,
+        platform: str | None = None,
+    ) -> RotationResponse:
+        GLOBAL_REDACTOR.register_secret(api_key)
+        body: dict[str, object] = {"worker_version": __version__}
+        if hostname is not None:
+            body["hostname"] = hostname
+        if platform is not None:
+            body["platform"] = platform
+        try:
+            response = self._post("rotate", body=body, headers={"apikey": api_key})
+        except NetworkError as exc:
+            raise self._lost_rotate_error(worker_id, hostname) from exc
+        if response.status_code == 202:
+            try:
+                rotation = RotationResponse.model_validate(response.json())
+            except Exception as exc:
+                raise NetworkError(
+                    "Registration server returned an invalid rotation response; "
+                    "the current credential record was kept",
+                    retryable=False,
+                ) from exc
+            GLOBAL_REDACTOR.register_secret(rotation.device_secret)
+            return rotation
+        code, message, _request_id = self._error_info(response)
+        status = response.status_code
+        suffix = f" ({code})" if code else ""
+        if status == 401:
+            raise AuthenticationError(
+                f"Rotation was rejected because the current API key is invalid or revoked "
+                f"(HTTP 401{suffix}); the local credential record was kept. "
+                "Use admin-assisted rotation or re-enrollment."
+            )
+        if status == 403:
+            raise AuthorizationError(
+                f"Rotation was denied because this worker is not active (HTTP 403{suffix}); "
+                "the local credential record was kept. The worker will degrade/stop; "
+                "use admin-assisted rotation or re-enrollment."
+            )
+        if status == 409 and code == "NO_ACTIVE_ROTATION_REQUEST":
+            raise ConflictError(
+                "No open admin rotation request exists; the current credential was kept. "
+                "Ask an administrator to start a rotation request, then rerun "
+                "'comex-worker register --rotate'."
+            )
+        if status == 409 and code == "ROTATION_IN_PROGRESS":
+            retry_after = self._retry_after(response, None)
+            wait = f" Retry after {int(retry_after)}s." if retry_after is not None else ""
+            raise ConflictError(
+                "A rotation enrollment is already in progress for this worker; no duplicate "
+                f"replacement was created and the current credential was kept.{wait} "
+                "Inspect Worker Management and wait for the existing rotation to finish or expire."
+            )
+        if status == 410 or code == "ROTATION_REQUEST_EXPIRED":
+            raise ConflictError(
+                "The rotation request expired before claim; the current credential remains "
+                "valid. Start a new admin rotation request and rerun "
+                "'comex-worker register --rotate'."
+            )
+        if status == 429:
+            retry_after = self._retry_after(response, None)
+            wait = f" Retry after {int(retry_after)}s." if retry_after is not None else ""
+            raise NetworkError(
+                f"Rotation was rate limited (HTTP 429{suffix}); the current credential was "
+                f"kept.{wait}",
+                retryable=True,
+            )
+        if status >= 500:
+            raise self._lost_rotate_error(worker_id, hostname)
+        if status == 400 and message:
+            raise RequestValidationError(f"Rotation request was invalid{suffix}: {message}")
+        self._raise_http_error(response, operation="Rotation")
+
+    def _lost_rotate_error(self, worker_id: str | None, hostname: str | None) -> NetworkError:
+        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        context = (
+            f"worker_id={worker_id or 'unknown'}, hostname={hostname or 'unknown'}, utc_time={now}"
+        )
+        return NetworkError(
+            "Rotation outcome is unknown because the response was not received; the current "
+            "credential record was kept and no retry was attempted. "
+            f"Context: {context}. Inspect Worker Management ({self.management_url}) for the "
+            "worker credential version/rotation state, let the rotation request/enrollment "
+            "expire or revoke the orphan new credential, then start a new admin rotation "
+            "request and rerun 'comex-worker register --rotate' while the old key is valid. "
+            "If the old key was revoked, stop the worker and use admin-assisted rotation or "
+            "re-enrollment.",
+            retryable=False,
+        )
+
+    def verify_api_key(
+        self,
+        worker_id: str,
+        api_key: str,
+        *,
+        task_type: str | None = None,
+    ) -> None:
+        GLOBAL_REDACTOR.register_secret(api_key)
+        resolved_task_type = task_type or self._config.workers[0].task_types[0]
+        url = (
+            f"{self._config.conductor.base_url.rstrip('/')}/tasks/poll/batch/"
+            f"{quote(resolved_task_type, safe='')}"
+        )
+        timeout = httpx.Timeout(
+            timeout=self._registration.verify_timeout_seconds,
+            connect=min(
+                self._registration.connect_timeout_seconds,
+                self._registration.verify_timeout_seconds,
+            ),
+            read=self._registration.verify_timeout_seconds,
+            write=self._registration.verify_timeout_seconds,
+            pool=self._registration.connect_timeout_seconds,
+        )
+        try:
+            response = self._client.get(
+                url,
+                params={"workerid": worker_id, "count": 0, "timeout": 0},
+                headers={"apikey": api_key},
+                timeout=timeout,
+            )
+        except httpx.ProxyError as exc:
+            raise ProxyError(
+                "New API key verification failed through the configured proxy"
+            ) from exc
+        except httpx.TimeoutException as exc:
+            raise NetworkError(
+                "New API key verification timed out; the current credential record was kept",
+                retryable=False,
+            ) from exc
+        except httpx.ConnectError as exc:
+            if _tls_failure(exc):
+                raise TlsError(
+                    "TLS certificate verification failed for the credential verification endpoint; "
+                    "check the approved CA bundle",
+                ) from exc
+            if _proxy_in_use(self._conductor, url):
+                raise ProxyError(
+                    "New API key verification failed through the configured proxy"
+                ) from exc
+            raise NetworkError(
+                "Unable to connect for new API key verification; the current credential "
+                "record was kept",
+                retryable=False,
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise NetworkError(
+                "New API key verification transport failed; the current credential was kept",
+                retryable=False,
+            ) from exc
+        if response.status_code == 200:
+            try:
+                payload = response.json()
+            except ValueError as exc:
+                raise NetworkError(
+                    "New API key verification returned an unreadable response; "
+                    "the current credential was kept",
+                    retryable=False,
+                ) from exc
+            if payload == []:
+                return
+            raise NetworkError(
+                "New API key verification returned unexpected tasks; "
+                "the current credential was kept",
+                retryable=False,
+            )
+        if response.status_code == 401:
+            raise AuthenticationError(
+                "The new API key was rejected during verification (HTTP 401); "
+                "the current credential record was kept."
+            )
+        if response.status_code == 403:
+            raise AuthorizationError(
+                "The new API key was denied during verification (HTTP 403); "
+                "the current credential record was kept."
+            )
+        raise NetworkError(
+            f"New API key verification failed (HTTP {response.status_code}); "
+            "the current credential record was kept.",
+            retryable=False,
+        )
 
     def unregister(
         self,
@@ -458,7 +697,9 @@ class RegistrationClient:
         except NetworkError as exc:
             raise NetworkError(
                 "Unregister outcome is unknown because the connection failed or timed out; "
-                "the local credential was kept. Retry 'comex-worker unregister'.",
+                "the local credential was kept. The server may already have revoked this "
+                "worker: rerun 'comex-worker unregister' (HTTP 401/403 WORKER_NOT_ACTIVE is "
+                "treated as already unregistered) or inspect Worker Management.",
                 retryable=True,
             ) from exc
         if response.status_code == 202:

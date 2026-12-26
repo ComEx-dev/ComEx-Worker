@@ -16,6 +16,8 @@ from comex_worker.core.constants import (
     TASK_WORKER_HEALTHCHECK,
 )
 from comex_worker.core.errors import DatabaseConnectionError
+from comex_worker.observability.diagnostics import run_doctor
+from comex_worker.observability.metrics import compute_metrics, render_prometheus
 from comex_worker.processing.artifacts import iter_artifact_batches
 from comex_worker.processing.models import ArtifactManifest, ColumnMeta
 from comex_worker.registry.store import Registry
@@ -23,6 +25,11 @@ from comex_worker.runtime.worker import WorkerRuntime
 from comex_worker.security.secrets import SecretResolver
 from comex_worker.security.templates import load_templates
 from comex_worker.storage.manager import StorageManager
+from comex_worker.supervisor.heartbeat import (
+    HeartbeatStateStore,
+    read_runtime_compatibility_state,
+)
+from comex_worker.supervisor.status import build_host_status
 from comex_worker.tasks.executor import TaskExecutor
 from tests.fakes import FakeConductor
 from tests.helpers import wait_until, write_project
@@ -689,3 +696,118 @@ async def test_forced_shutdown_cancels_active_task_and_stores_pending_cancel(
     assert len(pending) == 1
     assert pending[0]["payload"]["status"] == "CANCELED"
     assert pending[0]["task_id"] == t["taskId"]
+
+
+async def test_poll_426_stops_claiming_without_restart(
+    tmp_path: Path, fake_conductor: FakeConductor
+) -> None:
+    config, registry, _parts = _setup(tmp_path, fake_conductor)
+    fake_conductor.poll_status = 426
+    runtime, task = await _start_runtime(config, registry)
+    try:
+        await wait_until(
+            lambda: registry.get_worker("dev-worker-1")["service_status"] == "DEGRADED",
+            timeout=5,
+            message="worker did not degrade on version denial",
+        )
+        fake_conductor.enqueue(TASK_WORKER_HEALTHCHECK, {"request_id": "req-version-426"})
+        await asyncio.sleep(0.6)
+        polls = sum(1 for path in fake_conductor.request_paths if "/poll/batch/" in path)
+        assert polls == 1
+        assert fake_conductor.claimed == []
+        assert not task.done()
+        assert registry.get_worker("dev-worker-1")["error_code"] == "E_CONFIG"
+        marker = read_runtime_compatibility_state(config)
+        assert marker is not None
+        assert marker["present"] is True
+        assert marker["operation"] == "poll"
+        assert marker["error_code"] == "E_CONFIG"
+        assert "0.2.0" in marker["reason"]
+        status = build_host_status(config, registry, identity=None, supervisor_running=False)
+        assert status["compatibility"]["runtime_denied"] is True
+        assert status["compatibility"]["claiming_allowed"] is False
+        assert "Upgrade comex-worker" in status["compatibility"]["guidance"]
+        doctor = await run_doctor(config, offline=True)
+        checks = {check["name"]: check for check in doctor["checks"]}
+        assert checks["runtime"]["status"] == "fail"
+        assert "HTTP 426" in checks["runtime"]["cause"]
+        assert "Upgrade comex-worker" in checks["runtime"]["remediation"]
+        metrics = compute_metrics(config, registry, status["workers"])
+        assert metrics["compatibility"]["runtime_denied"] is True
+        assert "comex_worker_compatibility_denied 1" in render_prometheus(metrics)
+        await asyncio.sleep(0.5)
+        assert sum(1 for path in fake_conductor.request_paths if "/poll/batch/" in path) == polls
+    finally:
+        await _stop_runtime(runtime, task)
+
+
+async def test_update_426_retains_outbox_and_stops_claiming(
+    tmp_path: Path, fake_conductor: FakeConductor
+) -> None:
+    config, registry, _parts = _setup(tmp_path, fake_conductor)
+    fake_conductor.update_status = 426
+    runtime, task = await _start_runtime(config, registry)
+    try:
+        t = fake_conductor.enqueue(TASK_WORKER_HEALTHCHECK, {"request_id": "req-update-426"})
+        await wait_until(
+            lambda: (
+                registry.get_worker("dev-worker-1")["service_status"] == "DEGRADED"
+                and registry.pending_update_count("dev-worker-1") == 1
+            ),
+            timeout=6,
+            message="worker did not retain the denied update",
+        )
+        assert fake_conductor.results.get(t["taskId"]) is None
+        polls = sum(1 for path in fake_conductor.request_paths if "/poll/batch/" in path)
+        await asyncio.sleep(0.7)
+        assert sum(1 for path in fake_conductor.request_paths if "/poll/batch/" in path) == polls
+        pending = registry.pending_updates(worker_id="dev-worker-1")
+        assert len(pending) == 1
+        assert pending[0]["payload"]["status"] == "COMPLETED"
+        assert int(pending[0]["attempts"]) == 0
+    finally:
+        await _stop_runtime(runtime, task)
+
+
+async def test_heartbeat_upgrade_required_blocks_claiming_until_cleared(
+    tmp_path: Path, fake_conductor: FakeConductor
+) -> None:
+    config, registry, _parts = _setup(tmp_path, fake_conductor)
+    store = HeartbeatStateStore(config)
+    store.write(
+        {
+            "present": True,
+            "upgrade_required": True,
+            "min_worker_version": "0.9.0",
+            "contract_version": "1.0.0",
+            "contract_version_compatibility": "ok",
+            "claiming_allowed": False,
+        }
+    )
+    runtime, task = await _start_runtime(config, registry)
+    try:
+        await wait_until(
+            lambda: registry.get_worker("dev-worker-1")["service_status"] == "DEGRADED",
+            timeout=5,
+            message="worker did not degrade on heartbeat upgrade requirement",
+        )
+        pending = fake_conductor.enqueue(
+            TASK_WORKER_HEALTHCHECK, {"request_id": "req-upgrade-required"}
+        )
+        await asyncio.sleep(1.2)
+        assert fake_conductor.claimed == []
+        assert registry.get_worker("dev-worker-1")["error_code"] == "E_CONFIG"
+        store.write(
+            {
+                "present": True,
+                "upgrade_required": False,
+                "min_worker_version": "0.2.0",
+                "contract_version": "1.0.0",
+                "contract_version_compatibility": "ok",
+                "claiming_allowed": True,
+            }
+        )
+        result = await _wait_result(fake_conductor, pending["taskId"], timeout=8)
+        assert result["status"] == "COMPLETED"
+    finally:
+        await _stop_runtime(runtime, task)

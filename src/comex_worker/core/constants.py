@@ -2,13 +2,20 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 CANONICAL_SERVER_URL = "https://worker.hecvncomex.com/api"
 CANONICAL_MANAGEMENT_URL = "https://conductor.hecvncomex.com/workers"
 CANONICAL_REGISTRATION_URL = "https://worker.hecvncomex.com/registration"
 CANONICAL_HEARTBEAT_URL = "https://worker.hecvncomex.com/heartbeat/v1"
 CONTRACT_VERSION = "1.0.0"
+SUPPORTED_WORKER_VERSION_MIN = "0.2.0"
+SUPPORTED_WORKER_VERSION_MAX_EXCLUSIVE: str | None = None
+USER_AGENT = f"comex-worker/{VERSION} (HTTP/1.1)"
+COMPATIBILITY_GUIDANCE = (
+    "Upgrade comex-worker to a supported version and restart this instance; "
+    "see docs/operations/runbook.md (Upgrade and rollback)."
+)
 
 TASK_SQL_QUERY = "comex.sql.query"
 TASK_SQL_EXTRACT = "comex.sql.extract"

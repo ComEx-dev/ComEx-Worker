@@ -37,6 +37,11 @@ from comex_worker.core.config import (
     load_config,
     validate_worker_id,
 )
+from comex_worker.core.constants import (
+    CONTRACT_VERSION,
+    SUPPORTED_WORKER_VERSION_MAX_EXCLUSIVE,
+    SUPPORTED_WORKER_VERSION_MIN,
+)
 from comex_worker.core.errors import (
     ComexError,
     ConfigError,
@@ -69,6 +74,11 @@ from comex_worker.services.manager import (
     uninstall_service,
 )
 from comex_worker.supervisor.control import control_request, supervisor_health
+from comex_worker.supervisor.heartbeat import (
+    compatibility_summary,
+    read_heartbeat_state,
+    read_runtime_compatibility_state,
+)
 from comex_worker.supervisor.launcher import ensure_supervisor
 from comex_worker.supervisor.status import build_host_status
 from comex_worker.supervisor.supervisor import Supervisor
@@ -118,8 +128,23 @@ def _root(
 @app.command()
 def version(ctx: typer.Context) -> None:
     """Print runtime version."""
-    data = {"name": "comex-worker", "version": __version__, "python": platform.python_version()}
-    emit(ctx, data, lambda d: typer.echo(f"{d['name']} {d['version']} (Python {d['python']})"))
+    data = {
+        "name": "comex-worker",
+        "version": __version__,
+        "contract_version": CONTRACT_VERSION,
+        "supported_worker_versions": {
+            "minimum": SUPPORTED_WORKER_VERSION_MIN,
+            "maximum": SUPPORTED_WORKER_VERSION_MAX_EXCLUSIVE,
+        },
+        "python": platform.python_version(),
+    }
+    emit(
+        ctx,
+        data,
+        lambda d: typer.echo(
+            f"{d['name']} {d['version']} (contract {d['contract_version']}, Python {d['python']})"
+        ),
+    )
 
 
 @app.command()
@@ -590,21 +615,30 @@ def command_status(
     with error_boundary(ctx):
         config = load_app_config(ctx)
         credential = CredentialStore.default(config).metadata()
+        heartbeat = read_heartbeat_state(config)
+        compatibility = compatibility_summary(heartbeat, read_runtime_compatibility_state(config))
         data = {
             "instance": instance or "default",
             "config_path": str(config.source_path) if config.source_path else None,
             "host_id": config.host.id,
             "hostname": config.host.name,
             "environment": config.host.environment,
+            "version": __version__,
+            "contract_version": CONTRACT_VERSION,
             "workers": [worker.id for worker in config.workers],
             "worker_id": credential.get("worker_id"),
             "credential": credential,
+            "compatibility": compatibility,
         }
 
         def render(payload: dict[str, Any]) -> None:
             console = Console()
             console.print(f"Instance {payload['instance']} host={payload['host_id']}")
             console.print(f"Workers: {', '.join(payload['workers'])}")
+            console.print(f"Version: {payload['version']} (contract {payload['contract_version']})")
+            guidance = payload["compatibility"].get("guidance")
+            if guidance:
+                console.print(f"Upgrade required: {guidance}")
             cred = payload["credential"]
             if not cred["present"]:
                 console.print("Credential: not installed (run 'comex-worker register')")
@@ -694,11 +728,16 @@ def _render_host_status(status: dict[str, Any]) -> None:
             f"upgrade_required={heartbeat.get('upgrade_required')} "
             f"min_worker_version={heartbeat.get('min_worker_version') or '-'} "
             f"contract_version={heartbeat.get('contract_version') or '-'} "
+            f"contract_version_compatibility="
+            f"{heartbeat.get('contract_version_compatibility') or '-'} "
             f"auth_failed={heartbeat.get('auth_failed')} "
             f"error={heartbeat.get('last_error_code') or '-'}"
         )
     else:
         console.print("Heartbeat: not reported")
+    compatibility = status.get("compatibility")
+    if isinstance(compatibility, dict) and compatibility.get("guidance"):
+        console.print(f"Upgrade/rollback: {compatibility['guidance']}")
     _render_workers_table(status["workers"])
 
 

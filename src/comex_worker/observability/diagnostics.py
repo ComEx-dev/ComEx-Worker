@@ -25,12 +25,18 @@ from comex_worker.core.constants import (
     CANONICAL_MANAGEMENT_URL,
     CANONICAL_REGISTRATION_URL,
     CANONICAL_SERVER_URL,
+    COMPATIBILITY_GUIDANCE,
+    CONTRACT_VERSION,
+    SUPPORTED_WORKER_VERSION_MAX_EXCLUSIVE,
+    SUPPORTED_WORKER_VERSION_MIN,
+    VERSION,
 )
 from comex_worker.core.errors import (
     ComexError,
     ErrorCode,
 )
 from comex_worker.core.identity import os_name
+from comex_worker.core.versioning import version_in_range
 from comex_worker.credentials.store import CredentialStore
 from comex_worker.security.secrets import SecretResolver
 from comex_worker.security.templates import load_templates
@@ -40,7 +46,10 @@ from comex_worker.services.instances import (
     preflight_instance,
 )
 from comex_worker.storage.manager import StorageManager
-from comex_worker.supervisor.heartbeat import read_heartbeat_state
+from comex_worker.supervisor.heartbeat import (
+    read_heartbeat_state,
+    read_runtime_compatibility_state,
+)
 
 CheckStatus = Literal["pass", "fail", "skip", "warn"]
 
@@ -423,6 +432,19 @@ async def _network_checks(
                     "authentication",
                     "Authenticated count=0 poll accepted (no task claimed)",
                 )
+            elif auth.status_code == 426:
+                collector.fail(
+                    "conductor_auth",
+                    "authentication",
+                    f"{auth.detail}; category={auth.category}; latency_ms={auth_latency}",
+                    cause="Platform rejected the worker version (HTTP 426 WORKER_VERSION_UNSUPPORTED)",
+                    remediation=(
+                        "Upgrade comex-worker to a supported version, restart the instance, "
+                        "and rerun doctor; see docs/operations/runbook.md (Upgrade and rollback)."
+                    ),
+                    owner="platform",
+                    retryable=False,
+                )
             else:
                 collector.fail(
                     "conductor_auth",
@@ -660,7 +682,15 @@ def _permission_checks(config: AppConfig, collector: _Collector) -> None:
                 f"Configuration file mode={_mode(mode)} owner_uid={info.st_uid}",
             )
 
-    store = CredentialStore.default(config)
+    try:
+        store = CredentialStore.default(config)
+    except ComexError as exc:
+        collector.skip(
+            "credential_permissions",
+            "authentication",
+            f"Credential store unavailable in this environment ({exc.code.value})",
+        )
+        return
     if store.store_type == "systemd":
         collector.skip(
             "credential_permissions",
@@ -861,11 +891,42 @@ async def run_doctor(
             "identity",
             f"Current identity={identity}; expected={expected or 'any (not pinned in config)'}",
         )
-    collector.pass_(
-        "runtime",
-        "platform",
-        f"python={platform.python_version()}; os={os_name()}; host={socket.gethostname()}",
+    supported_max = (
+        f"<{SUPPORTED_WORKER_VERSION_MAX_EXCLUSIVE}"
+        if SUPPORTED_WORKER_VERSION_MAX_EXCLUSIVE
+        else "no-max"
     )
+    runtime_detail = (
+        f"comex-worker={VERSION}; contract_version={CONTRACT_VERSION}; "
+        f"supported_worker_versions>={SUPPORTED_WORKER_VERSION_MIN} ({supported_max}); "
+        f"python={platform.python_version()}; os={os_name()}; host={socket.gethostname()}"
+    )
+    runtime_compat = read_runtime_compatibility_state(config)
+    runtime_denied = isinstance(runtime_compat, dict) and bool(runtime_compat.get("present"))
+    if runtime_denied and runtime_compat is not None:
+        runtime_detail += (
+            f"; runtime_denial={runtime_compat.get('reason') or 'platform rejected worker version'}"
+            f" operation={runtime_compat.get('operation') or '-'}"
+        )
+    if runtime_denied or not version_in_range(
+        VERSION, SUPPORTED_WORKER_VERSION_MIN, SUPPORTED_WORKER_VERSION_MAX_EXCLUSIVE
+    ):
+        collector.fail(
+            "runtime",
+            "platform",
+            runtime_detail,
+            cause=(
+                "Platform denied the worker runtime compatibility (HTTP 426) or this build is "
+                "outside the pinned supported version window"
+            ),
+            remediation=(
+                COMPATIBILITY_GUIDANCE
+                if runtime_denied
+                else "Install a supported comex-worker release, restart the instance, and rerun doctor."
+            ),
+        )
+    else:
+        collector.pass_("runtime", "platform", runtime_detail)
     _instance_preflight_check(config, collector)
     _fixed_endpoints_check(config, collector)
     _permission_checks(config, collector)
@@ -885,6 +946,8 @@ async def run_doctor(
             f"min_worker_version={heartbeat.get('min_worker_version') or '-'} "
             f"contract_version={heartbeat.get('contract_version') or '-'} "
             f"contract_version_supported={heartbeat.get('contract_version_supported')} "
+            f"contract_version_compatibility={heartbeat.get('contract_version_compatibility') or '-'} "
+            f"claiming_allowed={heartbeat.get('claiming_allowed')} "
             f"clock_skew_seconds={heartbeat.get('clock_skew_seconds')}"
         )
         if heartbeat.get("auth_failed"):
@@ -901,7 +964,24 @@ async def run_doctor(
             )
         elif (
             heartbeat.get("upgrade_required")
-            or heartbeat.get("rotation_requested")
+            or heartbeat.get("claiming_allowed") is False
+            or heartbeat.get("contract_version_compatibility") == "refuse"
+        ):
+            collector.fail(
+                "heartbeat",
+                "platform",
+                heartbeat_detail,
+                cause=(
+                    "Worker Management reports the installed version is below the platform minimum "
+                    "or the platform contract is incompatible"
+                ),
+                remediation=(
+                    "Upgrade comex-worker to a supported version and restart this instance; "
+                    "see docs/operations/runbook.md (Upgrade and rollback)."
+                ),
+            )
+        elif (
+            heartbeat.get("rotation_requested")
             or abs(float(heartbeat.get("clock_skew_seconds") or 0)) > 60
         ):
             collector.warn("heartbeat", "platform", heartbeat_detail)

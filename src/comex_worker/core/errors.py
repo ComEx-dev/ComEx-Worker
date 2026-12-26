@@ -151,6 +151,10 @@ class ConfigError(ComexError):
     code = ErrorCode.CONFIG
 
 
+class WorkerVersionError(ConfigError):
+    """Platform rejected this worker build (HTTP 426 WORKER_VERSION_UNSUPPORTED)."""
+
+
 class AuthenticationError(ComexError):
     code = ErrorCode.AUTH
 

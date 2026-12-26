@@ -22,15 +22,27 @@ import structlog
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from comex_worker.core.config import AppConfig
-from comex_worker.core.constants import CANONICAL_HEARTBEAT_URL, CONTRACT_VERSION, VERSION
+from comex_worker.core.constants import (
+    CANONICAL_HEARTBEAT_URL,
+    COMPATIBILITY_GUIDANCE,
+    CONTRACT_VERSION,
+    SUPPORTED_WORKER_VERSION_MAX_EXCLUSIVE,
+    USER_AGENT,
+    VERSION,
+)
 from comex_worker.core.errors import ComexError, ConfigError, ErrorCode, StorageError
 from comex_worker.core.redaction import GLOBAL_REDACTOR
 from comex_worker.core.resilience import backoff_seconds
+from comex_worker.core.versioning import (
+    ContractCompatibility,
+    contract_compatibility,
+    version_in_range,
+)
+from comex_worker.credentials.rotate import CredentialProvider
 from comex_worker.security.tls import build_ssl_context
 
 logger = structlog.get_logger(__name__)
 
-SUPPORTED_CONTRACT_VERSION = CONTRACT_VERSION
 HEARTBEAT_CONNECT_TIMEOUT_SECONDS = 5.0
 HEARTBEAT_READ_TIMEOUT_SECONDS = 10.0
 HEARTBEAT_MAX_BACKOFF_SECONDS = 300.0
@@ -38,6 +50,7 @@ HEARTBEAT_DEFAULT_INTERVAL_SECONDS = 30.0
 HEARTBEAT_MAX_BODY_BYTES = 16 * 1024
 HEARTBEAT_MAX_STATE_BYTES = 64 * 1024
 HEARTBEAT_STATE_FILENAME = "heartbeat.json"
+RUNTIME_COMPATIBILITY_FILENAME = "compatibility.json"
 CLOCK_SKEW_WARN_SECONDS = 60.0
 _SEMVER_PATTERN = r"^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?$"
 _ERROR_CODE_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
@@ -113,7 +126,11 @@ class HeartbeatResponse(BaseModel):
 
     @property
     def contract_supported(self) -> bool:
-        return self.contract_version == SUPPORTED_CONTRACT_VERSION
+        return self.contract_compatibility != "refuse"
+
+    @property
+    def contract_compatibility(self) -> ContractCompatibility:
+        return contract_compatibility(self.contract_version, CONTRACT_VERSION)
 
 
 class HeartbeatCredential(Protocol):
@@ -321,6 +338,11 @@ class HeartbeatClient:
     ) -> None:
         self._config = config
         self._credential = credential
+        self._provider = (
+            credential
+            if isinstance(credential, CredentialProvider)
+            else CredentialProvider(credential)
+        )
         self._url = config.conductor.heartbeat_url.strip()
         allow_http = config.host.environment == "development"
         parts = urlsplit(self._url)
@@ -330,10 +352,10 @@ class HeartbeatClient:
             raise ConfigError("heartbeat URL must not contain credentials, query or fragment")
         if not allow_http and (parts.scheme != "https" or self._url != CANONICAL_HEARTBEAT_URL):
             raise ConfigError("heartbeat URL must equal the fixed worker heartbeat endpoint")
-        self._api_key = credential.api_key
-        if not self._api_key or len(self._api_key) > 256:
+        initial = self._provider.current()
+        if not initial.api_key or len(initial.api_key) > 256:
             raise ConfigError("heartbeat API key is invalid")
-        GLOBAL_REDACTOR.register_secret(self._api_key)
+        GLOBAL_REDACTOR.register_secret(initial.api_key)
         ssl_context: ssl.SSLContext | bool = True
         if parts.scheme == "https":
             ssl_context = build_ssl_context(
@@ -358,7 +380,7 @@ class HeartbeatClient:
             "trust_env": config.conductor.trust_env,
             "headers": {
                 "Accept": "application/json",
-                "User-Agent": f"comex-worker/{VERSION} (HTTP/1.1)",
+                "User-Agent": USER_AGENT,
             },
             "timeout": timeout,
         }
@@ -373,44 +395,62 @@ class HeartbeatClient:
     def __repr__(self) -> str:
         return f"HeartbeatClient(url={self._url!r})"
 
+    def current_credential(self) -> Any:
+        return self._provider.current()
+
     async def send(self, payload: HeartbeatPayload) -> HeartbeatResponse:
         body = json.dumps(payload.to_wire(), separators=(",", ":"), sort_keys=True).encode("utf-8")
         if len(body) > HEARTBEAT_MAX_BODY_BYTES:
             raise HeartbeatError(
                 "Heartbeat payload exceeds the 16 KiB limit", code="payload_too_large"
             )
-        headers = {
-            "apikey": self._api_key,
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        }
-        try:
-            response = await self._client.post(self._url, content=body, headers=headers)
-        except httpx.TimeoutException as exc:
-            raise HeartbeatError(
-                "Heartbeat request timed out", retryable=True, code="timeout"
-            ) from exc
-        except httpx.ProxyError as exc:
-            raise HeartbeatError(
-                "Heartbeat connection failed through the configured proxy",
-                retryable=True,
-                code="proxy_error",
-            ) from exc
-        except httpx.ConnectError as exc:
-            if _tls_failure(exc):
+
+        async def post(api_key: str) -> httpx.Response:
+            GLOBAL_REDACTOR.register_secret(api_key)
+            headers = {
+                "apikey": api_key,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            }
+            try:
+                return await self._client.post(self._url, content=body, headers=headers)
+            except httpx.TimeoutException as exc:
                 raise HeartbeatError(
-                    "Heartbeat TLS certificate verification failed",
-                    code="tls_error",
+                    "Heartbeat request timed out", retryable=True, code="timeout"
                 ) from exc
-            raise HeartbeatError(
-                "Unable to connect to the heartbeat endpoint",
-                retryable=True,
-                code="network_error",
-            ) from exc
-        except httpx.HTTPError as exc:
-            raise HeartbeatError(
-                "Heartbeat transport failed", retryable=True, code="network_error"
-            ) from exc
+            except httpx.ProxyError as exc:
+                raise HeartbeatError(
+                    "Heartbeat connection failed through the configured proxy",
+                    retryable=True,
+                    code="proxy_error",
+                ) from exc
+            except httpx.ConnectError as exc:
+                if _tls_failure(exc):
+                    raise HeartbeatError(
+                        "Heartbeat TLS certificate verification failed",
+                        code="tls_error",
+                    ) from exc
+                raise HeartbeatError(
+                    "Unable to connect to the heartbeat endpoint",
+                    retryable=True,
+                    code="network_error",
+                ) from exc
+            except httpx.HTTPError as exc:
+                raise HeartbeatError(
+                    "Heartbeat transport failed", retryable=True, code="network_error"
+                ) from exc
+
+        used_key = self._provider.current().api_key
+        response = await post(used_key)
+        if response.status_code in (401, 403):
+            previous = self._provider.previous_candidate()
+            if previous is not None:
+                retry = await post(previous.api_key)
+                if retry.status_code not in (401, 403):
+                    self._provider.revert_to_previous()
+                response = retry
+        if response.status_code not in (401, 403):
+            self._provider.confirm_success(used_key)
         status = response.status_code
         if status == 200:
             try:
@@ -427,7 +467,7 @@ class HeartbeatClient:
                     "Heartbeat response failed validation",
                     code="invalid_response",
                 ) from exc
-            if parsed.worker_id != str(self._credential.worker_id):
+            if parsed.worker_id != str(self._provider.current().worker_id):
                 raise HeartbeatError(
                     "Heartbeat response worker_id does not match the enrolled worker",
                     code="worker_id_mismatch",
@@ -492,6 +532,136 @@ def read_heartbeat_state(config: AppConfig) -> dict[str, Any] | None:
     return _read_heartbeat_state_path(heartbeat_state_path(config))
 
 
+def runtime_compatibility_path(config: AppConfig) -> Path:
+    return config.host.state_dir / RUNTIME_COMPATIBILITY_FILENAME
+
+
+def read_runtime_compatibility_state(config: AppConfig) -> dict[str, Any] | None:
+    return _read_heartbeat_state_path(runtime_compatibility_path(config))
+
+
+def write_runtime_compatibility_state(
+    config: AppConfig, *, reason: str, operation: str, error_code: str
+) -> None:
+    _write_state_path(
+        runtime_compatibility_path(config),
+        {
+            "present": True,
+            "worker_version": VERSION,
+            "contract_version": CONTRACT_VERSION,
+            "reason": reason,
+            "operation": operation,
+            "error_code": error_code,
+            "updated_at": _iso_time(time.time()),
+        },
+        label="Runtime compatibility state",
+    )
+
+
+def clear_runtime_compatibility_state(config: AppConfig) -> None:
+    path = runtime_compatibility_path(config)
+    try:
+        if path.is_file() or path.is_symlink():
+            path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def claiming_block_reason(state: dict[str, Any] | None) -> str | None:
+    if not isinstance(state, dict) or not state.get("present"):
+        return None
+    if state.get("claiming_allowed") is True:
+        return None
+    if state.get("upgrade_required"):
+        minimum = state.get("min_worker_version") or "the platform minimum"
+        return f"worker version {VERSION} is below the platform minimum {minimum}"
+    if state.get("contract_version_compatibility") == "refuse":
+        return (
+            f"platform contract {state.get('contract_version') or 'unknown'} is incompatible "
+            f"with pinned contract {CONTRACT_VERSION}"
+        )
+    if state.get("claiming_allowed") is False:
+        return "platform compatibility gate denied task claiming"
+    return None
+
+
+def compatibility_guidance(
+    state: dict[str, Any] | None,
+    runtime_state: dict[str, Any] | None = None,
+) -> str | None:
+    reason = claiming_block_reason(state)
+    if reason is not None:
+        return f"{reason}. {COMPATIBILITY_GUIDANCE}"
+    if isinstance(runtime_state, dict) and runtime_state.get("present"):
+        runtime_reason = runtime_state.get("reason") or "platform rejected this worker version"
+        return f"Runtime compatibility denial: {runtime_reason}. {COMPATIBILITY_GUIDANCE}"
+    return None
+
+
+def compatibility_summary(
+    state: dict[str, Any] | None,
+    runtime_state: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    active = state if isinstance(state, dict) and state.get("present") else None
+    runtime_denied = isinstance(runtime_state, dict) and bool(runtime_state.get("present"))
+    claiming_allowed = active.get("claiming_allowed") if active else None
+    if runtime_denied:
+        claiming_allowed = False
+    return {
+        "worker_version": VERSION,
+        "contract_version": CONTRACT_VERSION,
+        "heartbeat_present": active is not None,
+        "runtime_denied": runtime_denied,
+        "runtime_reason": runtime_state.get("reason") if runtime_denied and runtime_state else None,
+        "runtime_operation": (
+            runtime_state.get("operation") if runtime_denied and runtime_state else None
+        ),
+        "minimum_worker_version": active.get("min_worker_version") if active else None,
+        "upgrade_required": bool(active.get("upgrade_required")) if active else None,
+        "contract_version_compatibility": (
+            active.get("contract_version_compatibility") if active else None
+        ),
+        "claiming_allowed": claiming_allowed,
+        "guidance": compatibility_guidance(state, runtime_state),
+    }
+
+
+def _write_state_path(path: Path, state: dict[str, Any], *, label: str) -> None:
+    payload = (json.dumps(state, indent=2, sort_keys=True, default=str) + "\n").encode("utf-8")
+    if len(payload) > HEARTBEAT_MAX_STATE_BYTES:
+        raise StorageError(f"{label} exceeds the maximum size")
+    parent = path.parent
+    temporary: Path | None = None
+    try:
+        parent.mkdir(parents=True, exist_ok=True)
+        if parent.is_symlink() or path.is_symlink():
+            raise StorageError(f"{label} path is a symlink; refusing to write")
+        fd, temp_name = tempfile.mkstemp(prefix=f".{path.stem}-", suffix=".tmp", dir=str(parent))
+        temporary = Path(temp_name)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if os.name != "nt":
+            os.chmod(temporary, 0o600)
+        os.replace(temporary, path)
+        temporary = None
+        if os.name != "nt":
+            dir_fd = os.open(parent, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+    except StorageError:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+        raise
+    except OSError as exc:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+        raise StorageError(f"Unable to write {label.lower()}") from exc
+
+
 class HeartbeatStateStore:
     def __init__(self, config: AppConfig) -> None:
         self.path = heartbeat_state_path(config)
@@ -500,39 +670,7 @@ class HeartbeatStateStore:
         return _read_heartbeat_state_path(self.path)
 
     def write(self, state: dict[str, Any]) -> None:
-        payload = (json.dumps(state, indent=2, sort_keys=True, default=str) + "\n").encode("utf-8")
-        if len(payload) > HEARTBEAT_MAX_STATE_BYTES:
-            raise StorageError("Heartbeat state exceeds the maximum size")
-        parent = self.path.parent
-        temporary: Path | None = None
-        try:
-            parent.mkdir(parents=True, exist_ok=True)
-            if parent.is_symlink() or self.path.is_symlink():
-                raise StorageError("Heartbeat state path is a symlink; refusing to write")
-            fd, temp_name = tempfile.mkstemp(prefix=".heartbeat-", suffix=".tmp", dir=str(parent))
-            temporary = Path(temp_name)
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(payload)
-                handle.flush()
-                os.fsync(handle.fileno())
-            if os.name != "nt":
-                os.chmod(temporary, 0o600)
-            os.replace(temporary, self.path)
-            temporary = None
-            if os.name != "nt":
-                dir_fd = os.open(parent, os.O_RDONLY)
-                try:
-                    os.fsync(dir_fd)
-                finally:
-                    os.close(dir_fd)
-        except StorageError:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
-            raise
-        except OSError as exc:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
-            raise StorageError("Unable to write heartbeat state") from exc
+        _write_state_path(self.path, state, label="Heartbeat state")
 
 
 def _iso_time(epoch: float) -> str:
@@ -571,6 +709,15 @@ class HeartbeatLoop:
 
     def notify_state_change(self) -> None:
         self._wake_event.set()
+
+    def _current_credential(self) -> Any:
+        getter = getattr(self._client, "current_credential", None)
+        if callable(getter):
+            try:
+                return getter()
+            except Exception:
+                pass
+        return self._credential
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -634,6 +781,11 @@ class HeartbeatLoop:
                 clock_skew_seconds=round(skew, 3),
             )
         now = self._clock()
+        compatibility = response.contract_compatibility
+        upgrade_required = response.upgrade_required or not version_in_range(
+            VERSION, response.min_worker_version, SUPPORTED_WORKER_VERSION_MAX_EXCLUSIVE
+        )
+        claiming_allowed = not upgrade_required and compatibility != "refuse"
         self._state.update(
             {
                 "worker_id": response.worker_id,
@@ -651,7 +803,9 @@ class HeartbeatLoop:
                 "min_worker_version": response.min_worker_version,
                 "contract_version": response.contract_version,
                 "contract_version_supported": response.contract_supported,
-                "upgrade_required": response.upgrade_required,
+                "contract_version_compatibility": compatibility,
+                "upgrade_required": upgrade_required,
+                "claiming_allowed": claiming_allowed,
                 "server_time": response.server_time,
                 "clock_skew_seconds": round(skew, 3),
                 "last_attempt_at": _iso_time(attempt_at),
@@ -661,7 +815,9 @@ class HeartbeatLoop:
                 "last_error": None,
                 "last_error_status": None,
                 "auth_failed": False,
-                "credential_version": getattr(self._credential, "credential_version", None),
+                "credential_version": getattr(
+                    self._current_credential(), "credential_version", None
+                ),
             }
         )
         self._persist(now)
@@ -674,30 +830,45 @@ class HeartbeatLoop:
             heartbeat_interval_seconds=response.heartbeat_interval_seconds,
             offline_after_seconds=response.offline_after_seconds,
             rotation_requested=response.rotation_requested,
-            upgrade_required=response.upgrade_required,
+            upgrade_required=upgrade_required,
             min_worker_version=response.min_worker_version,
             contract_version=response.contract_version,
+            contract_version_compatibility=compatibility,
+            claiming_allowed=claiming_allowed,
             clock_skew_seconds=round(skew, 3),
         )
         if response.rotation_requested:
             logger.warning(
                 "heartbeat.rotation_requested",
                 worker_id=response.worker_id,
-                credential_version=getattr(self._credential, "credential_version", None),
+                credential_version=getattr(self._current_credential(), "credential_version", None),
             )
-        if response.upgrade_required:
+        if upgrade_required:
             logger.warning(
                 "heartbeat.upgrade_required",
                 worker_id=response.worker_id,
                 worker_version=VERSION,
                 min_worker_version=response.min_worker_version,
+                server_upgrade_required=response.upgrade_required,
+                remediation=COMPATIBILITY_GUIDANCE,
             )
-        if not response.contract_supported:
+        if compatibility != "ok":
             logger.warning(
                 "heartbeat.contract_version_mismatch",
                 worker_id=response.worker_id,
                 contract_version=response.contract_version,
-                supported_contract_version=SUPPORTED_CONTRACT_VERSION,
+                supported_contract_version=CONTRACT_VERSION,
+                compatibility=compatibility,
+            )
+        if not claiming_allowed:
+            logger.error(
+                "heartbeat.compatibility_denied",
+                worker_id=response.worker_id,
+                worker_version=VERSION,
+                min_worker_version=response.min_worker_version,
+                contract_version=response.contract_version,
+                compatibility=compatibility,
+                upgrade_required=upgrade_required,
             )
         return self._interval
 
@@ -753,7 +924,9 @@ class HeartbeatLoop:
                 "last_error": error.message,
                 "last_error_status": error.status_code,
                 "auth_failed": self._auth_failed,
-                "credential_version": getattr(self._credential, "credential_version", None),
+                "credential_version": getattr(
+                    self._current_credential(), "credential_version", None
+                ),
             }
         )
         if payload is not None:
@@ -772,7 +945,7 @@ class HeartbeatLoop:
         self._persist(now)
         logger.warning(
             event,
-            worker_id=str(getattr(self._credential, "worker_id", "")),
+            worker_id=str(getattr(self._current_credential(), "worker_id", "")),
             error_code=error.wire_code,
             status_code=error.status_code,
             retryable=error.retryable,

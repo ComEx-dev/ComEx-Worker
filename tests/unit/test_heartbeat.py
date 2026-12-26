@@ -16,9 +16,11 @@ from comex_worker.core.errors import ConfigError
 from comex_worker.core.identity import read_host_identity
 from comex_worker.credentials.store import CredentialRecord, CredentialStore, fingerprint_for
 from comex_worker.observability.diagnostics import run_doctor
+from comex_worker.observability.metrics import compute_metrics, render_prometheus
 from comex_worker.supervisor.heartbeat import (
     HeartbeatLoop,
     HeartbeatPayload,
+    HeartbeatResponse,
     InstanceSnapshot,
     build_instance_snapshot,
     detect_platform,
@@ -127,6 +129,28 @@ async def test_heartbeat_omits_optional_metadata_and_rejects_invalid_counts(
             active_tasks=5,
             capacity=4,
         )
+    with pytest.raises(ValidationError):
+        HeartbeatPayload(
+            platform="linux",
+            state="running",
+            active_tasks=0,
+            capacity=1,
+        )
+    complete_response = {
+        "worker_id": "11111111-1111-4111-8111-111111111111",
+        "server_time": utc_now_iso(),
+        "heartbeat_interval_seconds": 30,
+        "offline_after_seconds": 90,
+        "rotation_requested": False,
+        "min_worker_version": "0.2.0",
+        "contract_version": "1.0.0",
+        "upgrade_required": False,
+    }
+    for field in ("min_worker_version", "contract_version"):
+        incomplete = dict(complete_response)
+        incomplete.pop(field)
+        with pytest.raises(ValidationError):
+            HeartbeatResponse.model_validate(incomplete)
 
 
 def test_aggregate_snapshot_uses_one_heartbeat_for_local_workers(dev_project: Any) -> None:
@@ -287,6 +311,7 @@ async def test_heartbeat_surfaces_hints_in_logs_status_and_doctor(dev_project: A
     assert "heartbeat.rotation_requested" in events
     assert "heartbeat.upgrade_required" in events
     assert "heartbeat.contract_version_mismatch" in events
+    assert "heartbeat.compatibility_denied" in events
     assert "heartbeat.clock_skew" in events
     assert server.api_key not in json.dumps(logs, default=str)
     state = read_heartbeat_state(config)
@@ -296,6 +321,8 @@ async def test_heartbeat_surfaces_hints_in_logs_status_and_doctor(dev_project: A
     assert state["min_worker_version"] == "0.9.0"
     assert state["contract_version"] == "2.0.0"
     assert state["contract_version_supported"] is False
+    assert state["contract_version_compatibility"] == "refuse"
+    assert state["claiming_allowed"] is False
     assert abs(float(state["clock_skew_seconds"])) > 60
     status = build_host_status(
         config,
@@ -307,16 +334,87 @@ async def test_heartbeat_surfaces_hints_in_logs_status_and_doctor(dev_project: A
     assert status["heartbeat"]["upgrade_required"] is True
     assert status["heartbeat"]["min_worker_version"] == "0.9.0"
     assert status["heartbeat"]["contract_version"] == "2.0.0"
+    assert status["contract_version"] == "1.0.0"
+    assert status["version"] == VERSION
+    assert status["compatibility"]["upgrade_required"] is True
+    assert status["compatibility"]["claiming_allowed"] is False
+    assert "Upgrade" in status["compatibility"]["guidance"]
     doctor = await run_doctor(config, offline=True)
     checks = {check["name"]: check for check in doctor["checks"]}
-    assert checks["heartbeat"]["status"] == "warn"
+    assert checks["heartbeat"]["status"] == "fail"
     assert "rotation_requested=True" in checks["heartbeat"]["detail"]
     assert "upgrade_required=True" in checks["heartbeat"]["detail"]
     assert "min_worker_version=0.9.0" in checks["heartbeat"]["detail"]
     assert "contract_version=2.0.0" in checks["heartbeat"]["detail"]
+    assert "Upgrade comex-worker" in checks["heartbeat"]["remediation"]
+    assert "comex-worker=" in checks["runtime"]["detail"]
+    assert "contract_version=1.0.0" in checks["runtime"]["detail"]
+    assert doctor["healthy"] is False
     assert doctor["heartbeat"]["rotation_requested"] is True
+    metrics = compute_metrics(config, dev_project.registry, [])
+    assert metrics["compatibility"]["claiming_allowed"] is False
+    assert "comex_worker_compatibility_denied 1" in render_prometheus(metrics)
     assert server.api_key not in json.dumps(doctor, default=str)
     assert server.api_key not in json.dumps(status, default=str)
+
+
+async def test_heartbeat_below_minimum_blocks_claiming_even_without_server_flag(
+    dev_project: Any,
+) -> None:
+    config = dev_project.config
+    with FakeHeartbeatServer(min_worker_version="0.3.0") as server:
+        loop = HeartbeatLoop(
+            config,
+            _bind(config, server),
+            _snapshot,
+            platform_fn=lambda: "linux",
+        )
+        with capture_logs() as logs:
+            await loop.run_once()
+        await loop.aclose()
+    state = read_heartbeat_state(config)
+    assert state is not None
+    assert state["upgrade_required"] is True
+    assert state["min_worker_version"] == "0.3.0"
+    assert state["claiming_allowed"] is False
+    events = {str(entry.get("event")): entry for entry in logs}
+    assert "heartbeat.upgrade_required" in events
+    assert events["heartbeat.upgrade_required"]["server_upgrade_required"] is False
+    assert "heartbeat.compatibility_denied" in events
+    doctor = await run_doctor(config, offline=True)
+    checks = {check["name"]: check for check in doctor["checks"]}
+    assert checks["heartbeat"]["status"] == "fail"
+    assert checks["runtime"]["status"] == "pass"
+    assert "no-max" in checks["runtime"]["detail"]
+
+
+async def test_heartbeat_same_major_contract_drift_warns_but_allows_claiming(
+    dev_project: Any,
+) -> None:
+    config = dev_project.config
+    with FakeHeartbeatServer(contract_version="1.1.0") as server:
+        loop = HeartbeatLoop(
+            config,
+            _bind(config, server),
+            _snapshot,
+            platform_fn=lambda: "linux",
+        )
+        with capture_logs() as logs:
+            await loop.run_once()
+        await loop.aclose()
+    state = read_heartbeat_state(config)
+    assert state is not None
+    assert state["contract_version_compatibility"] == "warn"
+    assert state["contract_version_supported"] is True
+    assert state["upgrade_required"] is False
+    assert state["claiming_allowed"] is True
+    events = {str(entry.get("event")): entry for entry in logs}
+    assert "heartbeat.contract_version_mismatch" in events
+    assert events["heartbeat.contract_version_mismatch"]["compatibility"] == "warn"
+    assert "heartbeat.compatibility_denied" not in events
+    doctor = await run_doctor(config, offline=True)
+    checks = {check["name"]: check for check in doctor["checks"]}
+    assert checks["heartbeat"]["status"] == "pass"
 
 
 async def test_heartbeat_response_mismatch_and_invalid_payloads_are_recorded(

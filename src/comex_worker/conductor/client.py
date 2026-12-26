@@ -21,7 +21,12 @@ from comex_worker.conductor.models import (
     ensure_task_logs_limit,
 )
 from comex_worker.core.config import ConductorConfig
-from comex_worker.core.constants import MAX_POLL_COUNT, MAX_POLL_TIMEOUT_MS
+from comex_worker.core.constants import (
+    MAX_POLL_COUNT,
+    MAX_POLL_TIMEOUT_MS,
+    USER_AGENT,
+    VERSION,
+)
 from comex_worker.core.errors import (
     AuthenticationError,
     AuthorizationError,
@@ -33,13 +38,13 @@ from comex_worker.core.errors import (
     RequestValidationError,
     ResourceLimitError,
     TlsError,
+    WorkerVersionError,
 )
 from comex_worker.core.resilience import CircuitBreaker, backoff_seconds
+from comex_worker.credentials.rotate import CredentialProvider
 from comex_worker.credentials.store import CredentialRecord, CredentialStore
 from comex_worker.security.secrets import SecretResolver
 from comex_worker.security.tls import build_ssl_context
-
-USER_AGENT = "comex-worker/0.1.0 (HTTP/1.1)"
 
 
 def _exception_chain(exc: BaseException) -> list[BaseException]:
@@ -297,21 +302,18 @@ class ConductorClient:
         self._sleeper: Callable[[float], Awaitable[Any]] = sleeper or asyncio.sleep
         self._auth_mode = config.auth_mode
         self._credential: CredentialRecord | None = None
-        self._api_key: str | None = None
+        self._provider: CredentialProvider | None = None
         basic_auth: httpx.BasicAuth | None = None
         if config.auth_mode == "api_key":
             store = credential_store or CredentialStore.from_ref(config.credential_ref)
-            credential = store.read()
-            if credential is None:
-                raise ConfigError(
-                    "Worker credential is not installed; run 'comex-worker register' first"
-                )
-            if worker_id is not None and credential.worker_id != worker_id.lower():
-                raise ConfigError("Credential worker_id does not match registration.worker_id")
-            if self._base_url.startswith("https://") and credential.server_url != self._base_url:
-                raise ConfigError("Credential server_url does not match conductor.base_url")
+            expected_server = self._base_url if self._base_url.startswith("https://") else None
+            self._provider = CredentialProvider.from_store(
+                store,
+                expected_worker_id=worker_id,
+                expected_server_url=expected_server,
+            )
+            credential = self._provider.current()
             self._credential = credential
-            self._api_key = credential.api_key
             self._worker_id = credential.worker_id
         else:
             if config.username is None or config.password_ref is None:
@@ -337,8 +339,6 @@ class ConductorClient:
             pool=config.connect_timeout_seconds,
         )
         headers: dict[str, str] = {"Accept": "application/json", "User-Agent": USER_AGENT}
-        if self._api_key is not None:
-            headers["apikey"] = self._api_key
         client_kwargs: dict[str, object] = {
             "http2": False,
             "follow_redirects": False,
@@ -391,50 +391,74 @@ class ConductorClient:
         timeout: httpx.Timeout | None = None,
         allow_redirects: bool = False,
     ) -> httpx.Response:
-        try:
-            response = await self._client.request(
-                method,
-                url,
-                params=params,
-                json=json_body,
-                timeout=timeout,
-                follow_redirects=allow_redirects,
-                headers={"X-Request-Id": uuid.uuid4().hex},
-            )
-        except httpx.ProxyError as exc:
-            if _proxy_auth_failure(exc):
-                raise ProxyError(
-                    "Conductor proxy authentication failed (HTTP 407); check proxy credentials"
-                ) from exc
-            raise ProxyError("Conductor connection failed through the configured proxy") from exc
-        except httpx.TimeoutException as exc:
-            if isinstance(exc, httpx.ConnectTimeout) and _proxy_in_use(self._config, url):
-                raise ProxyError(
-                    "Conductor connection timed out through the configured proxy"
-                ) from exc
-            raise NetworkError("Conductor request timed out", retryable=True) from exc
-        except httpx.ConnectError as exc:
-            if _tls_failure(exc):
-                if _legacy_zscaler_root(exc):
-                    raise TlsError(
-                        "TLS certificate verification failed for Conductor: legacy Zscaler "
-                        "root CA (Basic Constraints not critical); install the renewed approved root"
+        async def send(api_key: str | None) -> httpx.Response:
+            headers = {"X-Request-Id": uuid.uuid4().hex}
+            if api_key is not None:
+                headers["apikey"] = api_key
+            try:
+                return await self._client.request(
+                    method,
+                    url,
+                    params=params,
+                    json=json_body,
+                    timeout=timeout,
+                    follow_redirects=allow_redirects,
+                    headers=headers,
+                )
+            except httpx.ProxyError as exc:
+                if _proxy_auth_failure(exc):
+                    raise ProxyError(
+                        "Conductor proxy authentication failed (HTTP 407); check proxy credentials"
                     ) from exc
-                raise TlsError(
-                    "TLS certificate verification failed for Conductor; check the approved CA bundle"
-                ) from exc
-            if _dns_failure(exc):
-                raise NetworkError(
-                    "Unable to resolve Conductor hostname; check corporate DNS/proxy resolution",
-                    retryable=True,
-                ) from exc
-            if _proxy_in_use(self._config, url):
                 raise ProxyError(
                     "Conductor connection failed through the configured proxy"
                 ) from exc
-            raise NetworkError("Unable to connect to Conductor", retryable=True) from exc
-        except httpx.HTTPError as exc:
-            raise NetworkError("Conductor transport failed", retryable=True) from exc
+            except httpx.TimeoutException as exc:
+                if isinstance(exc, httpx.ConnectTimeout) and _proxy_in_use(self._config, url):
+                    raise ProxyError(
+                        "Conductor connection timed out through the configured proxy"
+                    ) from exc
+                raise NetworkError("Conductor request timed out", retryable=True) from exc
+            except httpx.ConnectError as exc:
+                if _tls_failure(exc):
+                    if _legacy_zscaler_root(exc):
+                        raise TlsError(
+                            "TLS certificate verification failed for Conductor: legacy Zscaler "
+                            "root CA (Basic Constraints not critical); install the renewed approved root"
+                        ) from exc
+                    raise TlsError(
+                        "TLS certificate verification failed for Conductor; check the approved CA bundle"
+                    ) from exc
+                if _dns_failure(exc):
+                    raise NetworkError(
+                        "Unable to resolve Conductor hostname; check corporate DNS/proxy resolution",
+                        retryable=True,
+                    ) from exc
+                if _proxy_in_use(self._config, url):
+                    raise ProxyError(
+                        "Conductor connection failed through the configured proxy"
+                    ) from exc
+                raise NetworkError("Unable to connect to Conductor", retryable=True) from exc
+            except httpx.HTTPError as exc:
+                raise NetworkError("Conductor transport failed", retryable=True) from exc
+
+        used_key: str | None = None
+        if self._provider is not None:
+            used_key = getattr(self._provider.current(), "api_key", None)
+        response = await send(used_key)
+        if self._provider is not None and response.status_code in (401, 403):
+            previous = self._provider.previous_candidate()
+            if previous is not None:
+                retry = await send(previous.api_key)
+                if retry.status_code not in (401, 403):
+                    self._provider.revert_to_previous()
+                response = retry
+        if (
+            self._provider is not None
+            and used_key is not None
+            and response.status_code not in (401, 403)
+        ):
+            self._provider.confirm_success(used_key)
         return response
 
     async def poll(
@@ -498,7 +522,10 @@ class ConductorClient:
                 f"Conductor poll requires re-enrollment or reconciliation (HTTP {status}{suffix})"
             )
         if status == 426:
-            raise ConfigError(f"Conductor requires a supported worker version (HTTP 426{suffix})")
+            raise WorkerVersionError(
+                f"Platform rejected worker version {VERSION} (HTTP 426{suffix}); "
+                "upgrade comex-worker before polling"
+            )
         if status in (404, 405):
             raise ConfigError(
                 f"Conductor polling route was rejected (HTTP {status}); check gateway route and task type"
@@ -608,8 +635,9 @@ class ConductorClient:
                     f"Conductor task update route was rejected (HTTP {status}{suffix})"
                 )
             if status == 426:
-                raise ConfigError(
-                    f"Conductor requires a supported worker version (HTTP 426{suffix})"
+                raise WorkerVersionError(
+                    f"Platform rejected worker version {VERSION} (HTTP 426{suffix}); "
+                    "upgrade comex-worker before reporting results"
                 )
             if 300 <= status < 400:
                 raise ConfigError(
@@ -658,7 +686,7 @@ class ConductorClient:
         except ComexError as exc:
             cause: BaseException = exc.__cause__ or exc
             category, detail = _classify_transport_error(cause, self._config, url)
-            if isinstance(exc, TlsError):
+            if isinstance(exc, TlsError) and "legacy_zscaler_root" not in category:
                 category = "legacy_zscaler_root" if _legacy_zscaler_root(cause) else "tls_trust"
             if isinstance(exc, ProxyError) and _proxy_auth_failure(cause):
                 category = "proxy_auth"
@@ -719,7 +747,7 @@ class ConductorClient:
                 http_version=response.http_version,
                 status_code=status,
                 detail=(
-                    "Worker version is not supported by the platform "
+                    f"Worker version {VERSION} is not supported by the platform "
                     "(HTTP 426 WORKER_VERSION_UNSUPPORTED); upgrade comex-worker and restart"
                 ),
                 category="http_426",

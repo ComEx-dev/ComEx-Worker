@@ -259,7 +259,7 @@ client instance. [P]
 | DNS/connect timeout/network error | `E_NETWORK` (7), retryable | Backoff, circuit breaker, DEGRADED | [V] |
 | 401 invalid/revoked key (APISIX-native or WM) | `E_AUTH` (6) | Stop polling; surface re-enroll/rotation; do not hammer | [V] contract |
 | 403 forbidden/mismatch/unassigned/not-active/not-owned (`WORKER_NOT_ACTIVE`, `WORKER_ID_MISMATCH`, `TASK_TYPE_NOT_ALLOWED`, `DOMAIN_NOT_ALLOWED`, `TASK_NOT_OWNED`) | `E_AUTHORIZATION` (3) | Stop or alert per contract (`WORKER_NOT_ACTIVE`/revoked -> stop); doctor identity check | [V] contract / [P] |
-| 426 `WORKER_VERSION_UNSUPPORTED` | `E_CONFIG` (2), nonretryable | Stop claiming tasks; surface upgrade warning (heartbeat still 200 with `upgrade_required`) | [V] contract / [P] |
+| 426 `WORKER_VERSION_UNSUPPORTED` | `E_CONFIG` (2), nonretryable | Stop claiming tasks; surface upgrade warning (heartbeat still 200 with `upgrade_required`) | [V] contract / implementation / tests |
 | 409 `STALE_ATTEMPT`/`TASK_NOT_ACTIVE`/`TASK_ALREADY_TERMINAL`/`UPSTREAM_CONFLICT` | `E_CONFLICT` (5) | Stop the task; let Conductor retry; v2 duplicate terminal uses v1 outbox or reconcile | [V] contract / [P] |
 | 429 rate limited | `E_NETWORK` retryable | Honor Retry-After (default 60 s if absent), bounded backoff | [V] contract / [P] |
 | 502/503/504 gateway/Conductor/WM down; `ASSIGNMENT_PERSIST_FAILED` | `E_NETWORK` retryable | Backoff; heartbeat failures tolerated; outbox preserves results; v2 response ambiguous -> no blind retry | [V] contract / [P] |

@@ -17,6 +17,8 @@ from comex_worker.core.constants import (
     CANONICAL_HEARTBEAT_URL,
     CANONICAL_REGISTRATION_URL,
     CANONICAL_SERVER_URL,
+    CONTRACT_VERSION,
+    VERSION,
 )
 from comex_worker.core.errors import (
     ConfigError,
@@ -26,6 +28,7 @@ from comex_worker.core.errors import (
 )
 from comex_worker.credentials.store import CredentialRecord, CredentialStore, fingerprint_for
 from comex_worker.registration.client import RegistrationClient
+from comex_worker.registration.enroll import build_enrollment_request
 from comex_worker.registration.models import EnrollmentRequest, EnrollmentSession
 from tests.helpers import write_project
 
@@ -192,6 +195,16 @@ def happy_handlers(fake: FakeWorkerRegistration, states: list[str] | None = None
         "status": handle_status,
         "exchange": lambda headers, body: (200, exchange_payload(), {}),
     }
+
+
+def test_enrollment_request_reports_package_version_and_pinned_contract(
+    tmp_path: Path,
+) -> None:
+    config_path, _credential_path = project_config(tmp_path)
+    config = load_config(config_path)
+    request = build_enrollment_request(config)
+    assert request.worker_version == VERSION == "0.2.0"
+    assert CONTRACT_VERSION == "1.0.0"
 
 
 def test_enrollment_contract_flow_and_secret_headers(

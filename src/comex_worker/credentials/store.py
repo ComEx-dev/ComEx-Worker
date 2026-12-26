@@ -163,6 +163,15 @@ class CredentialRecord(BaseModel):
             "installed_at": self.installed_at,
             "rotated_at": self.rotated_at,
             "rotation_pending": self.previous is not None,
+            "previous_credential_version": (
+                self.previous.credential_version if self.previous is not None else None
+            ),
+            "previous_fingerprint": (
+                self.previous.fingerprint if self.previous is not None else None
+            ),
+            "previous_valid_until": (
+                self.previous.valid_until if self.previous is not None else None
+            ),
             "store_type": store_type,
             "store_path": str(store_path),
         }
@@ -182,6 +191,9 @@ def empty_metadata(*, store_type: str, store_path: Path) -> dict[str, object]:
         "installed_at": None,
         "rotated_at": None,
         "rotation_pending": False,
+        "previous_credential_version": None,
+        "previous_fingerprint": None,
+        "previous_valid_until": None,
         "store_type": store_type,
         "store_path": str(store_path),
     }
@@ -268,6 +280,10 @@ class CredentialStore:
     @property
     def protected(self) -> bool:
         return self._dpapi
+
+    @property
+    def read_only(self) -> bool:
+        return self._read_only
 
     def read(self) -> CredentialRecord | None:
         if not self.path.exists():

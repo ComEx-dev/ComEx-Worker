@@ -23,6 +23,7 @@ from comex_worker.core.errors import (
 from comex_worker.credentials.store import (
     CredentialRecord,
     CredentialStore,
+    PreviousCredential,
     fingerprint_for,
 )
 from comex_worker.registration.client import RegistrationClient
@@ -81,7 +82,12 @@ def build_enrollment_request(config: AppConfig) -> EnrollmentRequest:
         ) from exc
 
 
-def build_credential_record(exchange: ExchangeResponse) -> CredentialRecord:
+def build_credential_record(
+    exchange: ExchangeResponse,
+    *,
+    previous: PreviousCredential | None = None,
+    rotated_at: str | None = None,
+) -> CredentialRecord:
     installed_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
     return CredentialRecord(
         worker_id=exchange.worker_id,
@@ -94,6 +100,8 @@ def build_credential_record(exchange: ExchangeResponse) -> CredentialRecord:
         fingerprint=fingerprint_for(exchange.api_key),
         contract_version=exchange.contract_version,
         installed_at=installed_at,
+        rotated_at=rotated_at,
+        previous=previous,
     )
 
 

@@ -6,10 +6,14 @@ from datetime import UTC, datetime
 from typing import Any
 
 from comex_worker.core.config import AppConfig
-from comex_worker.core.constants import READY_STATES, VERSION, WorkerState
+from comex_worker.core.constants import CONTRACT_VERSION, READY_STATES, VERSION, WorkerState
 from comex_worker.core.identity import HostIdentity, read_host_identity
 from comex_worker.registry.store import Registry
-from comex_worker.supervisor.heartbeat import read_heartbeat_state
+from comex_worker.supervisor.heartbeat import (
+    compatibility_summary,
+    read_heartbeat_state,
+    read_runtime_compatibility_state,
+)
 
 
 def iso_time(epoch: float | None) -> str | None:
@@ -152,12 +156,14 @@ def build_host_status(
         and all(bool(worker["ready"]) for worker in expected_running)
     )
     started = host_row.get("started_at") if host_row else None
+    heartbeat = read_heartbeat_state(config)
     host_status = {
         "host_id": host_id,
         "hostname": (identity.hostname if identity else None) or socket.gethostname(),
         "os": (identity.os_name if identity else None) or None,
         "environment": config.host.environment,
         "version": VERSION,
+        "contract_version": CONTRACT_VERSION,
         "state_dir": str(config.host.state_dir),
         "supervisor": {
             "running": supervisor_running,
@@ -189,7 +195,8 @@ def build_host_status(
         "workers": workers,
         "pending_updates": registry.pending_update_count(),
         "healthy": healthy,
-        "heartbeat": read_heartbeat_state(config),
+        "heartbeat": heartbeat,
+        "compatibility": compatibility_summary(heartbeat, read_runtime_compatibility_state(config)),
         "generated_at": iso_time(current),
     }
     return host_status

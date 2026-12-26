@@ -18,6 +18,7 @@ from comex_worker.core.constants import (
     CANONICAL_SERVER_URL,
 )
 from comex_worker.credentials.store import CredentialRecord, CredentialStore, fingerprint_for
+from comex_worker.registration.client import RegistrationClient
 from comex_worker.supervisor.lock import InstanceLock
 from tests.helpers import env_for_cli, write_project
 
@@ -27,6 +28,8 @@ ENROLLMENT_ID = "11111111-1111-4111-8111-111111111111"
 WORKER_ID = "22222222-2222-4222-8222-222222222222"
 DEVICE_SECRET = "es_" + "C" * 43
 API_KEY = "cw_" + "D" * 43
+NEW_KEY = "cw_" + "E" * 43
+ROTATION_SECRET = "es_" + "R" * 43
 USER_CODE = "ABCD-EFGH"
 VERIFICATION_URI = f"https://conductor.hecvncomex.com/workers/register?code={USER_CODE}"
 
@@ -430,4 +433,130 @@ def test_cli_unregister_5xx_keeps_local_credential(
     payload = json.loads(result.stdout)
     assert payload["error"]["code"] == "E_NETWORK"
     assert credential_path.exists()
+    assert API_KEY not in result.output
+
+
+def test_cli_register_rotate_adopts_new_credential_and_status_shows_overlap(
+    tmp_path: Path,
+    fake_registration: FakeRegistrationServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path, credential_path = _project(tmp_path, fake_registration)
+    _install_credential(config_path, credential_path)
+    verify_calls: list[tuple[str, str]] = []
+
+    def fake_verify(
+        self: RegistrationClient,
+        worker_id: str,
+        api_key: str,
+        *,
+        task_type: str | None = None,
+    ) -> None:
+        verify_calls.append((worker_id, api_key))
+
+    monkeypatch.setattr(RegistrationClient, "verify_api_key", fake_verify)
+    fake_registration.handlers = {
+        "rotate": lambda headers, body: (
+            202,
+            {
+                "enrollment_id": ENROLLMENT_ID,
+                "device_secret": ROTATION_SECRET,
+                "kind": "rotation",
+                "expires_in": 60,
+                "interval": 0,
+                "credential_version_expected": 2,
+            },
+            {},
+        ),
+        "status": lambda headers, body: (
+            200,
+            {"state": "ready", "expires_in": 60, "interval": 0},
+            {},
+        ),
+        "exchange": lambda headers, body: (
+            200,
+            _exchange_payload(api_key=NEW_KEY, credential_version=2),
+            {},
+        ),
+    }
+    result = _invoke(config_path, "register", "--rotate", "--headless")
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)["data"]
+    assert data["rotated"] is True
+    assert data["credential_version"] == 2
+    assert data["previous_credential_version"] == 1
+    assert data["fingerprint"] == fingerprint_for(NEW_KEY)
+    assert data["previous_fingerprint"] == fingerprint_for(API_KEY)
+    assert verify_calls == [(WORKER_ID, NEW_KEY)]
+    combined = result.stdout + result.stderr
+    assert API_KEY not in combined
+    assert NEW_KEY not in combined
+    assert ROTATION_SECRET not in combined
+    rotate_calls = fake_registration.operations("rotate")
+    assert len(rotate_calls) == 1
+    assert rotate_calls[0]["headers"]["apikey"] == API_KEY
+    assert rotate_calls[0]["headers"]["content-type"] == "application/json"
+    exchange_calls = fake_registration.operations("exchange")
+    assert len(exchange_calls) == 1
+    assert exchange_calls[0]["headers"]["x-enrollment-secret"] == ROTATION_SECRET
+    stored = CredentialStore(credential_path).read()
+    assert stored is not None
+    assert stored.api_key == NEW_KEY
+    assert stored.credential_version == 2
+    assert stored.previous is not None
+    assert stored.previous.api_key == API_KEY
+    status_result = _invoke(config_path, "status")
+    status_data = _payload(status_result)
+    assert status_data["data"]["credential"]["rotation_pending"] is True
+    assert status_data["data"]["credential"]["previous_credential_version"] == 1
+    assert status_data["data"]["credential"]["fingerprint"] == fingerprint_for(NEW_KEY)
+    assert NEW_KEY not in status_result.output
+    assert API_KEY not in status_result.output
+    human_status = runner.invoke(app, ["--config", str(config_path), "status"], env=env_for_cli())
+    assert human_status.exit_code == 0, human_status.output
+    assert "Rotation pending" in human_status.output
+    assert fingerprint_for(NEW_KEY) in human_status.output
+    assert NEW_KEY not in human_status.output
+    assert API_KEY not in human_status.output
+
+
+def test_cli_register_rotate_conflict_keeps_old_credential(
+    tmp_path: Path, fake_registration: FakeRegistrationServer
+) -> None:
+    config_path, credential_path = _project(tmp_path, fake_registration)
+    _install_credential(config_path, credential_path)
+    original = credential_path.read_bytes()
+    fake_registration.handlers["rotate"] = lambda headers, body: (
+        409,
+        {"error": {"code": "NO_ACTIVE_ROTATION_REQUEST", "message": "none"}},
+        {},
+    )
+    result = _invoke(config_path, "register", "--rotate")
+    assert result.exit_code == 5
+    payload = json.loads(result.stdout)
+    assert "No open admin rotation request" in payload["error"]["message"]
+    assert credential_path.read_bytes() == original
+    assert API_KEY not in result.output
+    assert len(fake_registration.operations("rotate")) == 1
+    assert fake_registration.operations("exchange") == []
+
+
+def test_cli_register_rotate_lost_response_keeps_old_credential(
+    tmp_path: Path, fake_registration: FakeRegistrationServer
+) -> None:
+    config_path, credential_path = _project(tmp_path, fake_registration)
+    _install_credential(config_path, credential_path)
+    original = credential_path.read_bytes()
+    fake_registration.handlers["rotate"] = lambda headers, body: (
+        503,
+        {"error": {"code": "SERVICE_UNAVAILABLE", "message": "down"}},
+        {},
+    )
+    result = _invoke(config_path, "register", "--rotate")
+    assert result.exit_code == 7
+    payload = json.loads(result.stdout)
+    assert "outcome is unknown" in payload["error"]["message"]
+    assert WORKER_ID in payload["error"]["message"]
+    assert credential_path.read_bytes() == original
+    assert len(fake_registration.operations("rotate")) == 1
     assert API_KEY not in result.output

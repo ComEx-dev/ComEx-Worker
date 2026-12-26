@@ -190,6 +190,18 @@ async def test_poll_http_status_classification(
     assert "secret" not in str(info.value)
 
 
+async def test_probe_authenticated_426_reports_version_guidance() -> None:
+    client = _client(
+        lambda request: httpx.Response(426, json={"error": {"code": "WORKER_VERSION_UNSUPPORTED"}})
+    )
+    result = await client.probe_authenticated("comex.sql.healthcheck")
+    await client.aclose()
+    assert result.ok is False
+    assert result.status_code == 426
+    assert "0.2.0" in result.detail
+    assert "upgrade comex-worker" in result.detail
+
+
 async def test_poll_transport_failures_are_safe() -> None:
     def timeout(request: httpx.Request) -> httpx.Response:
         raise httpx.ReadTimeout("timed out", request=request)
