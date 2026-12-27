@@ -9,17 +9,18 @@ import pytest
 from typer.testing import CliRunner
 
 from comex_worker.cli.app import app
-from tests.helpers import write_project
+from tests.helpers import env_for_config, write_project
 
 runner = CliRunner()
 
 
 def _invoke(config_path: Path | None, *args: str, json_output: bool = True) -> Any:
-    command = ["--config", str(config_path)] if config_path is not None else []
+    command: list[str] = []
     if json_output:
         command.append("--json")
     command.extend(args)
-    return runner.invoke(app, command)
+    env = env_for_config(config_path) if config_path is not None else None
+    return runner.invoke(app, command, env=env)
 
 
 def _json_output(result: Any) -> dict[str, Any]:

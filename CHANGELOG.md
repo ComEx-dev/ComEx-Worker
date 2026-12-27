@@ -3,7 +3,28 @@
 All notable changes to ComEx-Worker are recorded here. The format follows Keep
 a Changelog and the project uses semantic versioning.
 
-## [Unreleased]
+## [0.3.0] - 2026-12-28
+
+### Upgrade notes
+
+- The CLI no longer accepts a config path: the global config-path option,
+  `COMEX_WORKER_CONFIG`, and the `init` directory argument are removed. The
+  CLI always reads `~/.comex/config.yaml`. Existing `comex-worker.yaml` files
+  at old paths are not read or migrated; copy them to `~/.comex/config.yaml`
+  before upgrading.
+- Scaffolded configs now point `conductor.base_url` at the canonical worker
+  gateway `https://worker.hecvncomex.com/api` (local development URLs are no
+  longer generated; edit the config if you need a local gateway).
+
+### Changed
+
+- `comex-worker init` now writes `~/.comex/config.yaml` plus
+  `~/.comex/queries/`, `state/`, `artifacts/`, `logs/` and `.env.example`
+  with no arguments; `--force` still overwrites the scaffold.
+- Supervisor/worker child processes, services, Docker, deploy scripts and
+  tests use the fixed config path.
+
+## [0.2.0] - 2026-12-26
 
 ### Upgrade notes
 

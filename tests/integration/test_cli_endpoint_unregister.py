@@ -14,7 +14,7 @@ from typer.testing import CliRunner
 from comex_worker.cli.app import app
 from comex_worker.core.config import load_config
 from comex_worker.registration.client import RegistrationClient
-from tests.helpers import env_for_cli, write_credential, write_project
+from tests.helpers import env_for_config, write_credential, write_project
 
 runner = CliRunner()
 
@@ -145,8 +145,8 @@ def _project(tmp_path: Path, gateway: FakeGateway) -> tuple[Path, Path]:
 def _invoke(config_path: Path, *args: str) -> Any:
     return runner.invoke(
         app,
-        ["--config", str(config_path), "--json", "unregister", *args],
-        env=env_for_cli(),
+        ["--json", "unregister", *args],
+        env=env_for_config(config_path),
     )
 
 
@@ -302,9 +302,7 @@ def _error_case(
 
 
 ERROR_CASES = [
-    _error_case(
-        "w5-429-rate-limited", 429, "RATE_LIMITED", "E_NETWORK", 7, True, retry_after="1"
-    ),
+    _error_case("w5-429-rate-limited", 429, "RATE_LIMITED", "E_NETWORK", 7, True, retry_after="1"),
     _error_case(
         "w5-503-service-unavailable",
         503,

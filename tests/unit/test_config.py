@@ -31,8 +31,8 @@ def test_dev_config_resolves_relative_paths_and_env(tmp_path: Path) -> None:
     raw["conductor"]["base_url"] = "${TEST_CONDUCTOR_URL}"
     path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
     config = load_config(path, env={"TEST_CONDUCTOR_URL": "http://127.0.0.1:9999/api"})
-    assert config.host.state_dir == (tmp_path / "relative-state").resolve()
-    assert config.host.queries_dir == (tmp_path / "relative-queries").resolve()
+    assert config.host.state_dir == (tmp_path / ".comex" / "relative-state").resolve()
+    assert config.host.queries_dir == (tmp_path / ".comex" / "relative-queries").resolve()
     assert config.conductor.base_url == "http://127.0.0.1:9999/api"
 
 

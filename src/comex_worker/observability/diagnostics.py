@@ -661,7 +661,7 @@ def _permission_checks(config: AppConfig, collector: _Collector) -> None:
             "config_permissions",
             "identity",
             "Configuration file is missing",
-            remediation="Point --config at the installed per-instance YAML file.",
+            remediation="Place the config at ~/.comex/config.yaml for this user.",
         )
     else:
         info = config_path.stat()

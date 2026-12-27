@@ -85,9 +85,6 @@ def test_windows_instance_paths_are_isolated(
     config_path, _config = _windows_project(tmp_path, "sales-a")
     pointer = scm.write_service_config_pointer(config_path, "sales-a")
     assert json.loads(pointer.read_text(encoding="utf-8"))["instance_id"] == "sales-a"
-    monkeypatch.setenv("COMEX_WORKER_CONFIG", str(config_path))
-    assert scm.resolve_service_config_path("ComExWorker-sales-a") == config_path.resolve()
-    monkeypatch.delenv("COMEX_WORKER_CONFIG")
     assert scm.resolve_service_config_path("ComExWorker-sales-a") == config_path.resolve()
     with pytest.raises(Exception, match="pointer"):
         scm.resolve_service_config_path("ComExWorker-sales-b")

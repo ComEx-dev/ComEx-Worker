@@ -20,15 +20,15 @@ from comex_worker.core.constants import (
 )
 from comex_worker.supervisor.control import control_request
 from tests.fakes import FakeConductor
-from tests.helpers import env_for_cli, free_port, write_project
+from tests.helpers import env_for_config, free_port, write_project
 
 
 def _run_cli(
     config_path: Path, *args: str, timeout: float = 30.0
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "-m", "comex_worker", "--config", str(config_path), "--json", *args],
-        env=env_for_cli(),
+        [sys.executable, "-m", "comex_worker", "--json", *args],
+        env=env_for_config(config_path),
         capture_output=True,
         text=True,
         timeout=timeout,
@@ -39,8 +39,8 @@ def _run_cli_text(
     config_path: Path, *args: str, timeout: float = 30.0
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "-m", "comex_worker", "--config", str(config_path), *args],
-        env=env_for_cli(),
+        [sys.executable, "-m", "comex_worker", *args],
+        env=env_for_config(config_path),
         capture_output=True,
         text=True,
         timeout=timeout,
@@ -130,12 +130,10 @@ def test_supervisor_multiworker_lifecycle_scale_recovery_and_shutdown(tmp_path: 
                     sys.executable,
                     "-m",
                     "comex_worker",
-                    "--config",
-                    str(config_path),
                     "supervisor",
                     "run",
                 ],
-                env=env_for_cli(),
+                env=env_for_config(config_path),
                 stdin=subprocess.DEVNULL,
                 stdout=log_handle,
                 stderr=subprocess.STDOUT,

@@ -155,11 +155,11 @@ jobs:
             --volume comex-ci-state:/var/lib/comex-worker \
             --volume comex-ci-cred:/var/lib/comex-worker/credentials:ro \
             --volume comex-ci-logs:/var/log/comex-worker \
-            --volume "$tmp/config.yaml:/etc/comex-worker/comex-worker.yaml:ro" \
+            --volume "$tmp/config.yaml:/var/lib/comex-worker/.comex/config.yaml:ro" \
             --volume "$tmp/queries:/etc/comex-worker/queries:ro" \
             --volume /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro \
             --entrypoint sh comex-worker:ci -c '
-          comex-worker --config /etc/comex-worker/comex-worker.yaml host status --check >/tmp/status.txt 2>&1
+          comex-worker host status --check >/tmp/status.txt 2>&1
           code=$?
           test "$code" -eq 5
           grep -F "healthy=False" /tmp/status.txt

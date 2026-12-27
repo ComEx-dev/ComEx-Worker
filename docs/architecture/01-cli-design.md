@@ -30,7 +30,7 @@ host and does not call Cloudflare-protected management APIs. [P]
 
 ## 4. Responsibilities
 
-- Parse configuration path (`--config`, env `COMEX_WORKER_CONFIG`) and render
+- Read the fixed configuration `~/.comex/config.yaml` and render
   output as text or JSON (`--json`). [V] `src/comex_worker/cli/app.py`
 - Map errors to stable `E_*` codes and exit codes; never print secrets. [V]
   `core/errors.py`, `cli/common.py`.
@@ -97,15 +97,16 @@ target [P].
 
 ### 8.1 Current command surface (verified)
 
-Global options: `--config/-c PATH` (default `comex-worker.yaml`, env
-`COMEX_WORKER_CONFIG`), `--json` (before the command). [V] `cli/app.py`.
+Global options: `--json` (before the command). Configuration is always read
+from `~/.comex/config.yaml`; there is no path option or environment override.
+[V] `cli/app.py`.
 
 Usable commands:
 
 | Command | Purpose | Status |
 |---|---|---|
 | `version` | CLI/version/platform output | [V] |
-| `init [DIR] [--force]` | Development scaffold | [V] |
+| `init [--force]` | Development scaffold at `~/.comex/config.yaml` | [V] |
 | `config validate [--check-files]` | Validate YAML, policies, templates | [V] |
 | `config show` | Effective config, secret references only | [V] |
 | `doctor [--offline] [--skip-sql]` | Local/network/SQL diagnostics | [V] |
@@ -292,7 +293,7 @@ without credential changes. [P]
 
 | Variable / option | Purpose | Status |
 |---|---|---|
-| `--config` / `COMEX_WORKER_CONFIG` | YAML config path | [V] |
+| fixed `~/.comex/config.yaml` | YAML config path | [V] |
 | `--json` | JSON envelope | [V] |
 | `COMEX_WORKER_STATE_DIR` | Example state dir | [V] example config only |
 | `CONDUCTOR_SERVER_URL` (worker env, fixed; config `conductor.base_url`) | `https://worker.hecvncomex.com/api` | [V] v3 fixed endpoint / [P] |

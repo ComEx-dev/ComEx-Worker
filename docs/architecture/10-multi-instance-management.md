@@ -89,7 +89,7 @@ flowchart LR
 
 | Capability | Current `[V]` | Target `[P]` |
 |---|---|---|
-| Start/stop/drain one instance | `supervisor run` via service; `worker start/stop/restart/drain` targets supervisor | `service`/`instance` commands accept `--config` or `--instance` |
+| Start/stop/drain one instance | `supervisor run` via service; `worker start/stop/restart/drain` targets supervisor | `service`/`instance` commands use fixed `~/.comex/config.yaml` or `--instance` |
 | Enroll | `worker register <id>` only appends to local `servers.<name>.workers` | `comex-worker register` (top-level) per config/instance; rename/deprecate `worker register` |
 | Deregister | none | `comex-worker unregister` per instance |
 | Rotate | manual password change | `comex-worker register --rotate` per instance |
@@ -97,7 +97,7 @@ flowchart LR
 | Service | `service install|uninstall|status` fixed names | per-instance install/uninstall/status |
 | Upgrade/rollback | wheel/venv or image change manually | `instance upgrade|rollback` per instance with doctor gate |
 
-**Service/unit names (proposed).** Linux `comex-worker@<instance>.service` (template) with config `/etc/comex-worker/<instance>.yaml`; Windows service `ComExWorker-<instance>` with per-instance config pointer and `COMEX_WORKER_CONFIG`; Docker service `comex-worker-<instance>` (one container each) `[P]`. The existing installers must not create a second unit/service with the same name; today `service install` always writes `comex-worker.service` / installs `ComExWorker`, so a second `service install` overwrites/collides `[V]` `services/linux/systemd.py` `UNIT_NAME`, `services/windows/scm.py` `SERVICE_NAME` `[O]`.
+**Service/unit names (proposed).** Linux `comex-worker@<instance>.service` (template) with config at the service user's `~/.comex/config.yaml`; Windows service `ComExWorker-<instance>` with per-instance config pointer; Docker service `comex-worker-<instance>` (one container each) `[P]`. The existing installers must not create a second unit/service with the same name; today `service install` always writes `comex-worker.service` / installs `ComExWorker`, so a second `service install` overwrites/collides `[V]` `services/linux/systemd.py` `UNIT_NAME`, `services/windows/scm.py` `SERVICE_NAME` `[O]`.
 
 **Registration per instance.** Target enrollment flow is per enrolled worker identity (one per supervisor instance): `comex-worker register` uses the config's instance and returns `worker_id`, `api_key`, `server_url`, `credential_version` (contract: ComEx-Conductor enrollment contract). Each instance must use a distinct API key and worker ID; keys are never copied between instances. Local `workers[]` entries inside the instance do **not** enroll separately and share the instance's credential. Runtime polls from any entry carry the instance's key and the server-issued `worker_id`; the adapter derives the canonical worker from the authenticated consumer and maps `workerid` to that instance `[P]` ComEx-Conductor architecture §§10-13, runtime contract.
 
@@ -115,15 +115,15 @@ flowchart LR
 
 | Platform | Config path (proposed) | State dir | Logs | Service name |
 |---|---|---|---|---|
-| Linux host | `/etc/comex-worker/<instance>.yaml` | `/var/lib/comex-worker/<instance>` | journald `comex-worker-<instance>` plus optional `/var/log/comex-worker/<instance>.log` | `comex-worker@<instance>.service` |
+| Linux host | `/var/lib/comex-worker/<instance>/.comex/config.yaml` | `/var/lib/comex-worker/<instance>` | journald `comex-worker-<instance>` plus optional `/var/log/comex-worker/<instance>.log` | `comex-worker@<instance>.service` |
 | Windows host | `C:\ProgramData\ComEx\Worker\instances\<instance>\comex-worker.yaml` | `...\instances\<instance>\state` | `...\instances\<instance>\logs\comex-worker.log` and Event Log | `ComExWorker-<instance>` |
-| Docker | each container mounts `/etc/comex-worker/comex-worker.yaml` read-only | named volume per container `/var/lib/comex-worker` | Docker stdout/logs plus optional volume `/var/log/comex-worker` | compose service `comex-worker-<instance>` |
+| Docker | each container mounts `/var/lib/comex-worker/.comex/config.yaml` read-only | named volume per container `/var/lib/comex-worker` | Docker stdout/logs plus optional volume `/var/log/comex-worker` | compose service `comex-worker-<instance>` |
 
 **Constraints (must hold per identity unit on a host):** one supervisor instance/service/container per enrolled worker identity; unique `instance_id`; unique `state_dir`; unique loopback `control_port` for host processes (default 8765, choose e.g. 8765+offset; containers may each use 8765 internally); unique service/unit/container name; distinct log files; one worker ID/API key per instance (shared by that instance's `workers[]` entries); separate credential store path; only one supervisor per state dir (OS lock). `host.id` must be the same explicit value for all instances and must match each persisted `host.json`; a mismatch fails closed (`refusing to fork identity`) `[V]` `core/identity.py`, `supervisor/lock.py`.
 
 **Capacity:** each instance enforces `len(workers) <= supervisor.max_workers`, `sum(concurrency) <= supervisor.max_concurrent_tasks`, and `sum(pool maxima per worker/resource) <= supervisor.max_sql_connections` at load, scale and startup `[V]` `core/config.py`, `supervisor/status.py`. There is no cross-instance semaphore; the operator must allocate host CPU/memory/disk/SQL connections so the sum across instances fits the host and DBA limits `[V]` `docs/architecture/architecture.md` Known architectural limits `[O]` for an enforced host total.
 
-**Environment:** instance service environment carries its own `--config` path and, on Windows, `COMEX_WORKER_CONFIG` or pointer; target API key comes from per-instance credential store (file/systemd credential/DPAPI/Docker secret mount); proxy/CA env (`HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`) may be shared at host level; never put keys in shared host environment `[P]` (W-03, W-14).
+**Environment:** configuration is fixed at each user's `~/.comex/config.yaml`; Windows service config pointer is internal service metadata. Target API key comes from per-instance credential store (file/systemd credential/DPAPI/Docker secret mount); proxy/CA env (`HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`) may be shared at host level; never put keys in shared host environment `[P]` (W-03, W-14).
 
 **Example per-instance config shape (target; full example in config examples):**
 ```yaml
@@ -167,10 +167,10 @@ workers:
 ## 13. Logging, monitoring and audit requirements
 
 - Per-instance log destination and per-instance service identifier; log records include `worker_id` and (target) `host_id`, `instance_id` context `[V]` `runtime/worker.py` binds `host_id`, `worker_id`; `[P]` add `instance_id` `[O]`.
-- Metrics are served per instance on its loopback control port `/metrics`; CLI `comex-worker --config <instance> metrics` reads one instance. No aggregated host metrics exist `[V]` `supervisor/control.py`, `cli/app.py` `[P]` inventory aggregation.
+- Metrics are served per instance on its loopback control port `/metrics`; CLI `comex-worker metrics` reads one instance. No aggregated host metrics exist `[V]` `supervisor/control.py`, `cli/app.py` `[P]` inventory aggregation.
 - Target WM heartbeat is per instance; liveness and capacity are visible in WM registry; local supervisor health remains instance-local `[P]` heartbeat contract.
 - Inventory/audit events (install, upgrade, rollback, unregister) should be recorded in the local registry or operator log without secrets; no current audit command `[P]`.
-- Operator inspection: `comex-worker --config <path> host status`, `worker list`, `service status`, `logs`; target `instance list/status` `[V]` runbook §8 `[P]`.
+- Operator inspection: `comex-worker host status`, `worker list`, `service status`, `logs`; target `instance list/status` `[V]` runbook §8 `[P]`.
 
 ## 14. Performance and resource constraints
 
@@ -179,7 +179,7 @@ workers:
 - Linux: one `MemoryMax` per instance (from `memory_max_mb`) in the unit; Docker: `mem_limit`/`cpus` per container `[V]` `deploy/docker/*.yml` `[P]` per-instance systemd.
 - Host total capacity is operator-allocated, not enforced centrally; recommend a documented budget: sum of instance concurrency <= host CPU-derived target, sum of pool maxima <= DBA-approved connections, sum of artifact limits/staging <= shared disk free minus reserve `[P]` `[O]`.
 - Each instance has its own Python processes, SQLite registry and control listener; overhead scales per instance; prefer one instance with multiple worker entries when one enrolled identity and shared config are acceptable (the entries share that instance's credential) `[A]` and when policy allows; a second independent identity requires a second instance/service/container.
-- Startup/detach: `ensure_supervisor` spawns a detached process for the given config; on multi-instance hosts always pass the intended `--config` (target `--instance`) `[V]` `supervisor/launcher.py`.
+- Startup/detach: `ensure_supervisor` spawns a detached process for the fixed `~/.comex/config.yaml`; multi-instance host selection uses `--instance` `[V]` `supervisor/launcher.py`.
 
 ## 15. Security considerations
 

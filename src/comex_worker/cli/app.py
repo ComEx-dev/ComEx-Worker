@@ -41,6 +41,7 @@ from comex_worker.core.constants import (
     CONTRACT_VERSION,
     SUPPORTED_WORKER_VERSION_MAX_EXCLUSIVE,
     SUPPORTED_WORKER_VERSION_MIN,
+    default_config_path,
 )
 from comex_worker.core.errors import (
     ComexError,
@@ -115,16 +116,9 @@ app.add_typer(server_app, name="server")
 @app.callback()
 def _root(
     ctx: typer.Context,
-    config: Path = typer.Option(
-        Path("comex-worker.yaml"),
-        "--config",
-        "-c",
-        envvar="COMEX_WORKER_CONFIG",
-        help="Path to comex-worker YAML configuration.",
-    ),
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON."),
 ) -> None:
-    ctx.obj = CliState(config_path=config.expanduser(), json_output=json_output)
+    ctx.obj = CliState(config_path=default_config_path(), json_output=json_output)
 
 
 # ---- Version / init -------------------------------------------------------
@@ -153,12 +147,11 @@ def version(ctx: typer.Context) -> None:
 @app.command()
 def init(
     ctx: typer.Context,
-    directory: Path = typer.Argument(Path("."), help="Directory to scaffold."),
     force: bool = typer.Option(False, "--force", help="Overwrite existing scaffold files."),
 ) -> None:
-    """Create a development configuration, template and directories."""
+    """Create a development configuration in ~/.comex."""
     with error_boundary(ctx):
-        result = init_project(directory, force=force)
+        result = init_project(force=force)
 
         def render(data: dict[str, Any]) -> None:
             Console().print(f"Initialized ComEx-Worker development scaffold in {data['root']}")
@@ -848,7 +841,7 @@ def host_inspect(ctx: typer.Context) -> None:
 # ---- Workers --------------------------------------------------------------
 def _ensure_supervisor_for_control(ctx: typer.Context, config: Any) -> None:
     if not supervisor_health(config, timeout=0.5):
-        ensure_supervisor(config, config.source_path or state_from(ctx).config_path)
+        ensure_supervisor(config, default_config_path())
 
 
 def _worker_action(

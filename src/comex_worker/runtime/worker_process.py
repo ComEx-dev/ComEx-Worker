@@ -8,6 +8,7 @@ from pathlib import Path
 import structlog
 
 from comex_worker.core.config import load_config
+from comex_worker.core.constants import default_config_path
 from comex_worker.core.errors import ComexError, ConfigError
 from comex_worker.core.identity import load_or_create_host_identity, read_host_identity
 from comex_worker.observability.logging import configure_logging
@@ -18,7 +19,7 @@ from comex_worker.security.secrets import SecretResolver
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="comex-worker-process")
-    parser.add_argument("--config", required=True)
+    parser.add_argument("config_path", nargs="?", default=None)
     parser.add_argument("--worker-id", required=True)
     parser.add_argument("--host-id", default=None)
     parser.add_argument("--concurrency", type=int, default=None)
@@ -30,7 +31,7 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
-        config = load_config(args.config)
+        config = load_config(args.config_path or default_config_path())
     except ComexError as exc:
         print(f"{exc.code.value}: {exc.message}", file=sys.stderr)
         return exc.exit_code

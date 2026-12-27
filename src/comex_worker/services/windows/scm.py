@@ -127,9 +127,6 @@ def write_service_config_pointer(config_path: Path, instance_id: str = "default"
 
 
 def resolve_service_config_path(service_name: str | None = None) -> Path:
-    env_path = os.environ.get("COMEX_WORKER_CONFIG")
-    if env_path:
-        return Path(env_path)
     instance = instance_from_service_name(service_name) if service_name else "default"
     pointer = config_pointer_path(instance)
     try:
@@ -137,7 +134,7 @@ def resolve_service_config_path(service_name: str | None = None) -> Path:
         path = raw["config_path"]
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise WorkerRuntimeError(
-            "Windows service configuration pointer is missing; reinstall the service with --config"
+            "Windows service configuration pointer is missing; reinstall the service"
         ) from exc
     if not isinstance(path, str) or not path:
         raise WorkerRuntimeError("Windows service configuration pointer is invalid")
@@ -228,6 +225,7 @@ def _scan_sibling_configs(
     candidates: list[Path] = []
     if root.is_dir():
         candidates.extend(sorted(root.glob(f"*/{CONFIG_FILENAME}")))
+        candidates.extend(sorted(root.glob("*/.comex/config.yaml")))
     parent = current.parent
     if parent.is_dir():
         candidates.extend(sorted(parent.glob("*.yaml")))

@@ -7,7 +7,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if (-not $ConfigPath) { $ConfigPath = "C:\ProgramData\ComEx\Worker\instances\$Instance\comex-worker.yaml" }
+if (-not $ConfigPath) { $ConfigPath = Join-Path $HOME '.comex\config.yaml' }
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -17,9 +17,9 @@ $cli = Join-Path $InstallRoot 'venv\Scripts\comex-worker.exe'
 if (-not (Test-Path $cli)) { throw "comex-worker CLI not found at $cli. Run install-deps.ps1 first." }
 if (-not (Test-Path $ConfigPath)) { throw "Configuration not found at $ConfigPath." }
 
-& $cli --config $ConfigPath config validate
+& $cli config validate
 if ($LASTEXITCODE -ne 0) { throw 'Configuration validation failed.' }
-& $cli --config $ConfigPath service preflight
+& $cli service preflight
 if ($LASTEXITCODE -ne 0) { throw 'Service preflight failed.' }
 
 $raw = Get-Content -Raw -Path $ConfigPath
@@ -38,7 +38,7 @@ try {
     } else {
         Write-Warning 'host.service_account is empty; the service will be installed as LocalSystem. Use a dedicated account for production.'
     }
-    & $cli --config $ConfigPath service install
+    & $cli service install
     if ($LASTEXITCODE -ne 0) { throw 'Service installation failed.' }
 } finally {
     if ($null -eq $oldPassword) {

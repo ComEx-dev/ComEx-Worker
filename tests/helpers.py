@@ -61,7 +61,8 @@ def write_project(
     raw["workers"][0]["max_poll_interval_ms"] = 500
     if mutate is not None:
         mutate(raw)
-    config_path = root / "comex-worker.yaml"
+    config_path = root / ".comex" / "config.yaml"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
     config_path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
     queries_dir = Path(raw["host"]["queries_dir"])
     queries_dir.mkdir(parents=True, exist_ok=True)
@@ -116,9 +117,18 @@ def wait_worker_status(config: Any, statuses: set[str], worker_id: str = "dev-wo
 
 def env_for_cli() -> dict[str, str]:
     env = dict(os.environ)
-    env["COMEX_WORKER_PASSWORD"] = PASSWORD
+    env.setdefault("COMEX_WORKER_PASSWORD", PASSWORD)
     for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE"):
         env.pop(key, None)
+    return env
+
+
+def env_for_config(config_path: Path) -> dict[str, str]:
+    env = env_for_cli()
+    if config_path.parent.name == ".comex" and config_path.name == "config.yaml":
+        home = config_path.parent.parent
+        env["HOME"] = str(home)
+        env["USERPROFILE"] = str(home)
     return env
 
 

@@ -9,7 +9,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if (-not $ConfigPath) { $ConfigPath = "C:\ProgramData\ComEx\Worker\instances\$Instance\comex-worker.yaml" }
+if (-not $ConfigPath) { $ConfigPath = Join-Path $HOME '.comex\config.yaml' }
 if (-not $CliPath) { $CliPath = Join-Path $InstallRoot 'venv\Scripts\comex-worker.exe' }
 if (-not (Test-Path $CliPath)) { throw "comex-worker CLI not found at $CliPath." }
 if (-not (Test-Path $ConfigPath)) { throw "Configuration not found at $ConfigPath." }
@@ -46,10 +46,10 @@ if ($Credential) {
 }
 
 if ($OutputFile) {
-    & $CliPath --config $ConfigPath --json doctor *> $OutputFile
+    & $CliPath --json doctor *> $OutputFile
     $code = $LASTEXITCODE
     Get-Content -Raw $OutputFile
     exit $code
 }
-& $CliPath --config $ConfigPath doctor
+& $CliPath doctor
 exit $LASTEXITCODE

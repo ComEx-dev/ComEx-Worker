@@ -351,7 +351,6 @@ class Supervisor:
             sys.executable,
             "-m",
             "comex_worker.runtime.worker_process",
-            "--config",
             str(self.config_path),
             "--worker-id",
             worker.id,

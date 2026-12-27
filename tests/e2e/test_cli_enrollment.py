@@ -21,7 +21,7 @@ from comex_worker.core.errors import AuthenticationError
 from comex_worker.credentials.store import CredentialRecord, CredentialStore, fingerprint_for
 from comex_worker.registration.client import RegistrationClient
 from comex_worker.supervisor.lock import InstanceLock
-from tests.helpers import env_for_cli, write_project
+from tests.helpers import env_for_config, write_project
 
 runner = CliRunner()
 
@@ -38,8 +38,8 @@ VERIFICATION_URI = f"https://conductor.hecvncomex.com/workers/register?code={USE
 def _invoke(config_path: Path, *args: str) -> Any:
     return runner.invoke(
         app,
-        ["--config", str(config_path), "--json", *args],
-        env=env_for_cli(),
+        ["--json", *args],
+        env=env_for_config(config_path),
     )
 
 
@@ -553,7 +553,7 @@ def test_cli_register_rotate_adopts_new_credential_and_status_shows_overlap(
     assert status_data["data"]["credential"]["fingerprint"] == fingerprint_for(NEW_KEY)
     assert NEW_KEY not in status_result.output
     assert API_KEY not in status_result.output
-    human_status = runner.invoke(app, ["--config", str(config_path), "status"], env=env_for_cli())
+    human_status = runner.invoke(app, ["status"], env=env_for_config(config_path))
     assert human_status.exit_code == 0, human_status.output
     assert "Rotation pending" in human_status.output
     assert fingerprint_for(NEW_KEY) in human_status.output

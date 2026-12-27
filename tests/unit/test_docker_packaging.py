@@ -25,7 +25,7 @@ def _load_compose(path: Path, instance: str = "sales-a") -> dict[str, Any]:
         "${COMEX_WORKER_IMAGE:?set COMEX_WORKER_IMAGE to a digest-pinned GHCR image}": (
             "ghcr.io/comex-dev/comex-worker@sha256:" + "a" * 64
         ),
-        "${COMEX_WORKER_CONFIG_PATH:?set COMEX_WORKER_CONFIG_PATH}": "/etc/comex-worker/comex-worker.yaml",
+        "${COMEX_WORKER_CONFIG_PATH:?set COMEX_WORKER_CONFIG_PATH}": "/host/config.yaml",
         "${COMEX_WORKER_QUERIES_PATH:-../../config/queries}": "../../config/queries",
         "${COMEX_WORKER_CA_BUNDLE_PATH:?set COMEX_WORKER_CA_BUNDLE_PATH}": "/etc/ssl/certs/ca-certificates.crt",
         "${COMEX_SQL_PASSWORD_PATH:?set COMEX_SQL_PASSWORD_PATH to the SQL secret file}": "/run/secrets/sql-password",
@@ -92,7 +92,7 @@ def test_compose_runs_unprivileged_read_only_and_secretless(
     ):
         assert forbidden not in env
     volumes = service["volumes"]
-    assert any(v.endswith(":/etc/comex-worker/comex-worker.yaml:ro") for v in volumes)
+    assert any(v.endswith(":/var/lib/comex-worker/.comex/config.yaml:ro") for v in volumes)
     assert any(v.endswith(":/etc/comex-worker/queries:ro") for v in volumes)
     assert any(v.endswith(":/etc/ssl/certs/ca-certificates.crt:ro") for v in volumes)
     assert any(v.startswith("comex-worker-state:/var/lib/comex-worker") for v in volumes)

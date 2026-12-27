@@ -1,8 +1,14 @@
 from __future__ import annotations
 
 from enum import StrEnum
+from pathlib import Path
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
+
+
+def default_config_path() -> Path:
+    return Path.home() / ".comex" / "config.yaml"
+
 
 CANONICAL_SERVER_URL = "https://worker.hecvncomex.com/api"
 CANONICAL_MANAGEMENT_URL = "https://conductor.hecvncomex.com/workers"

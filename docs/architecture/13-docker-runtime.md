@@ -65,11 +65,11 @@ flowchart LR
 
 | File | Role |
 |---|---|
-| `Dockerfile` | Digest-pinned multi-stage build: uv builder (`uv sync --frozen --no-dev --no-editable`) and runtime image with Microsoft ODBC Driver 18, unixODBC, tini; curl/gnupg removed after driver install; creates `comex` 10001, dirs `/etc/comex-worker`, `/etc/comex-worker/queries`, `/var/lib/comex-worker`, `/var/lib/comex-worker/credentials`, `/var/log/comex-worker`, config mountpoint; CA/credential env; `HEALTHCHECK`; `ENTRYPOINT`/`CMD` `[V]` |
+| `Dockerfile` | Digest-pinned multi-stage build: uv builder (`uv sync --frozen --no-dev --no-editable`) and runtime image with Microsoft ODBC Driver 18, unixODBC, tini; curl/gnupg removed after driver install; creates `comex` 10001, dirs `/etc/comex-worker`, `/etc/comex-worker/queries`, `/var/lib/comex-worker`, `/var/lib/comex-worker/.comex`, `/var/lib/comex-worker/credentials`, `/var/log/comex-worker`, config mountpoint; CA/credential env; `HEALTHCHECK`; `ENTRYPOINT`/`CMD` `[V]` |
 | `.dockerignore` | Bounded build context: excludes VCS, tests, docs, deploy/config/scripts, caches and secrets `[V]` |
 | `deploy/docker/docker-compose.single-worker.yml` | One supervisor/container/identity; required instance/image/config/CA/secret paths, file SQL secret, credential/state/log volumes, read-only rootfs, tmpfs, limits, log rotation, healthcheck `[V]` |
 | `deploy/docker/docker-compose.multi-worker.yml` | Same shape for one identity with multiple `workers:` entries; one container shares its credential/state `[V]` |
-| `config/examples/production.yaml`, `production-multi-worker.yaml` | Configs mounted at `/etc/comex-worker/comex-worker.yaml` `[V]` |
+| `config/examples/production.yaml`, `production-multi-worker.yaml` | Configs mounted at `/var/lib/comex-worker/.comex/config.yaml` `[V]` |
 | `src/comex_worker/services/linux/systemd.py` | Not used in Docker; `service status` reports `systemctl` unavailable `[V]` |
 | `src/comex_worker/observability/logging.py` | JSON stdout to Docker log driver; optional rotating file on log volume; file mode 0600 `[V]` |
 | `src/comex_worker/supervisor/control.py` | Loopback control; healthcheck uses `host status --check`; `/metrics` `[V]` |
@@ -85,9 +85,9 @@ flowchart LR
 
 ## 8. Interfaces and integration contracts
 
-**Image contract:** working dir `/var/lib/comex-worker`; user `10001:10001`; config path `/etc/comex-worker/comex-worker.yaml`; queries `/etc/comex-worker/queries`; combined CA bundle `/etc/ssl/certs/ca-certificates.crt`; default credential path `/var/lib/comex-worker/credentials/credential.json` via `COMEX_WORKER_CREDENTIAL_PATH`; state `/var/lib/comex-worker`; logs `/var/log/comex-worker`; no `EXPOSE`/published port; `ENV` includes `PYTHONDONTWRITEBYTECODE=1`, `PYTHONUNBUFFERED=1`, `PATH=/opt/venv/bin:...`, `SSL_CERT_FILE`/`AWS_CA_BUNDLE`; writable only via tmpfs/volumes; `VOLUME` declarations are not used so mounts are explicit `[V]` `Dockerfile`.
-**Entrypoint contract:** `tini -g --` (PID 1, signal forwarding/reaping) then `comex-worker --config /etc/comex-worker/comex-worker.yaml supervisor run`; SIGTERM triggers supervisor drain (default `shutdown_timeout_seconds` 30 s plus 5 s grace) before Compose `stop_grace_period: 45s` / Docker kill `[V]` `Dockerfile`, `docker-compose.*.yml`, `supervisor/supervisor.py`.
-**Healthcheck contract:** `comex-worker --config /etc/comex-worker/comex-worker.yaml host status --check`; interval 30 s, timeout 10 s, start period 20 s, retries 3 (both Dockerfile and Compose); exits 0 only when host is healthy, 5 otherwise; requires readable config/state and reachable loopback control; verified under read-only rootfs in local/CI smoke (`healthy=False` exit 5) `[V]` `Dockerfile`, `cli/app.py` `host_status`, `supervisor/status.py` `build_host_status`.
+**Image contract:** working dir `/var/lib/comex-worker`; user `10001:10001`; config path `/var/lib/comex-worker/.comex/config.yaml` (`HOME=/var/lib/comex-worker`); queries `/etc/comex-worker/queries`; combined CA bundle `/etc/ssl/certs/ca-certificates.crt`; default credential path `/var/lib/comex-worker/credentials/credential.json` via `COMEX_WORKER_CREDENTIAL_PATH`; state `/var/lib/comex-worker`; logs `/var/log/comex-worker`; no `EXPOSE`/published port; `ENV` includes `PYTHONDONTWRITEBYTECODE=1`, `PYTHONUNBUFFERED=1`, `PATH=/opt/venv/bin:...`, `HOME`, `SSL_CERT_FILE`/`AWS_CA_BUNDLE`; writable only via tmpfs/volumes; `VOLUME` declarations are not used so mounts are explicit `[V]` `Dockerfile`.
+**Entrypoint contract:** `tini -g --` (PID 1, signal forwarding/reaping) then `comex-worker supervisor run`; SIGTERM triggers supervisor drain (default `shutdown_timeout_seconds` 30 s plus 5 s grace) before Compose `stop_grace_period: 45s` / Docker kill `[V]` `Dockerfile`, `docker-compose.*.yml`, `supervisor/supervisor.py`.
+**Healthcheck contract:** `comex-worker host status --check`; interval 30 s, timeout 10 s, start period 20 s, retries 3 (both Dockerfile and Compose); exits 0 only when host is healthy, 5 otherwise; requires readable config/state and reachable loopback control; verified under read-only rootfs in local/CI smoke (`healthy=False` exit 5) `[V]` `Dockerfile`, `cli/app.py` `host_status`, `supervisor/status.py` `build_host_status`.
 **Network contract:** no published ports; control binds `127.0.0.1` inside the container; healthcheck runs inside container; only outbound TCP 443 to worker gateway/S3 and TCP 1433 to SQL are required; no inbound corporate port `[V]` compose, `supervisor/control.py`, `docs/operations/corporate-dependencies.md`; target worker routes require HTTPS/1.1 through Zscaler `[V]` W-14.
 **Volume/mount contract (examples):** config, queries and CA bundle read-only; CA bind-mounted over `/etc/ssl/certs/ca-certificates.crt`; project-scoped named volumes `comex-worker-state` -> `/var/lib/comex-worker`, `comex-worker-credentials` -> `/var/lib/comex-worker/credentials`, `comex-worker-logs` -> `/var/log/comex-worker`; `tmpfs /tmp:size=256m,mode=1777,noexec,nosuid,nodev` (single) or 512m (multi); SQL secret file via Compose secret at `/run/secrets/comex-sql-password` (0400, UID/GID 10001) `[V]` `deploy/docker/*.yml`.
 **Environment (examples):** required `COMEX_INSTANCE`, `COMEX_WORKER_IMAGE` (digest-pinned), `COMEX_WORKER_CONFIG_PATH`, `COMEX_WORKER_CA_BUNDLE_PATH`, `COMEX_SQL_PASSWORD_PATH` (`:?` fails compose if unset); fixed `COMEX_SQL_PASSWORD_REF=file:/run/secrets/comex-sql-password`, `COMEX_WORKER_SERVICE_ACCOUNT/GROUP=comex`, `SSL_CERT_FILE`/`AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt`; optional `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` default `127.0.0.1,localhost` `[V]` `deploy/docker/*.yml`. No `COMEX_WORKER_PASSWORD`, `COMEX_SQL_PASSWORD` or `REQUESTS_CA_BUNDLE` in target examples. Runtime code reads `conductor.ca_bundle` or `SSL_CERT_FILE`; `AWS_CA_BUNDLE` covers boto3/S3 `[V]` `security/tls.py`.
@@ -98,7 +98,7 @@ flowchart LR
 ## 9. Data models and state transitions
 
 **Container lifecycle:** created -> running (supervisor starts workers) -> healthy/unhealthy (Docker health status) -> stopping (SIGTERM) -> stopped/removed; `restart: unless-stopped` restarts an exited container except deliberate stop; Docker health status does not automatically restart unhealthy containers `[V]`/`[A]`.
-**State files inside container:** `/var/lib/comex-worker/host.json`, `registry.sqlite3` (+ WAL), `supervisor.lock`, `control.token`, `tmp/artifacts/`; config `/etc/comex-worker/comex-worker.yaml`; logs `/var/log/comex-worker/*.log`; artifacts under configured destination root (default `/var/lib/comex-worker/artifacts`) `[V]` `core/identity.py`, `registry/store.py`, `storage/manager.py`, `config/examples/production.yaml`.
+**State files inside container:** `/var/lib/comex-worker/host.json`, `registry.sqlite3` (+ WAL), `supervisor.lock`, `control.token`, `tmp/artifacts/`; config `/var/lib/comex-worker/.comex/config.yaml`; logs `/var/log/comex-worker/*.log`; artifacts under configured destination root (default `/var/lib/comex-worker/artifacts`) `[V]` `core/identity.py`, `registry/store.py`, `storage/manager.py`, `config/examples/production.yaml`.
 **Persistence rule:** named state and log volumes must survive container recreate/upgrade; deleting them loses idempotency/outbox/host identity and may cause re-execution; artifact destinations outside volumes must be mounted separately `[V]` `docs/adr/0003-local-registry-idempotency-outbox.md` `[P]` backup guidance.
 **Credentials:** one API key + one server-issued worker ID per container/supervisor instance (shared by its local `workers[]` entries) live in the writable credential volume (`/var/lib/comex-worker/credentials/credential.json`, `0600`, UID/GID 10001) for hot-reload rotation, or in a read-only mounted secret via `file:` ref (static-only, recreate to rotate); not in Compose environment or image layers `[V]` W-03/ADR-0010.
 
@@ -106,7 +106,7 @@ flowchart LR
 
 | Variable / mount | Example / default | Notes |
 |---|---|---|
-| `COMEX_WORKER_CONFIG_PATH` (host, Compose interpolation, required) | per-instance config path | Source config mounted ro at `/etc/comex-worker/comex-worker.yaml` `[V]` |
+| `COMEX_WORKER_CONFIG_PATH` (host, Compose interpolation, required) | per-instance source config | Source config mounted ro at `/var/lib/comex-worker/.comex/config.yaml` `[V]` |
 | `COMEX_WORKER_QUERIES_PATH` | `../../config/queries` | Mounted ro at `/etc/comex-worker/queries` `[V]` |
 | `COMEX_WORKER_CA_BUNDLE_PATH` (required) | approved combined CA bundle | Mounted ro over `/etc/ssl/certs/ca-certificates.crt`; config `conductor.ca_bundle` and `SSL_CERT_FILE`/`AWS_CA_BUNDLE` use that path `[V]` |
 | `COMEX_WORKER_IMAGE` (required) | digest-pinned GHCR image | No mutable default; pin digest for production `[V]` |
@@ -118,7 +118,7 @@ flowchart LR
 | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | empty / `127.0.0.1,localhost` | Proxy settings; NO_PROXY must not bypass required Zscaler path `[V]` `[P]` |
 | `SSL_CERT_FILE`, `AWS_CA_BUNDLE` | `/etc/ssl/certs/ca-certificates.crt` | HTTPX TLS resolver and boto3/S3 trust path; `REQUESTS_CA_BUNDLE` removed `[V]` |
 | `COMEX_WORKER_STATE_DIR`, `COMEX_WORKER_QUERIES_DIR`, `COMEX_WORKER_ARTIFACTS_DIR`, `COMEX_WORKER_LOG_FILE` | config defaults | Paths inside config examples; must be writable/mounted `[V]` |
-| image `HEALTHCHECK` config path | `/etc/comex-worker/comex-worker.yaml` | Must match mounted config path; healthcheck has no alternate path `[V]` `Dockerfile` |
+| image `HEALTHCHECK` config path | `/var/lib/comex-worker/.comex/config.yaml` | Must match mounted config path; healthcheck has no alternate path `[V]` `Dockerfile` |
 
 **Host compile-time args:** `PYTHON_IMAGE`, `UV_IMAGE` default digest-pinned refs `[V]` `Dockerfile`.
 
@@ -157,7 +157,7 @@ flowchart LR
 - Health: Docker `HEALTHCHECK` uses `host status --check` (exit 5 unhealthy); `docker inspect`/Compose shows health; no Prometheus scrape by default; control metrics are loopback inside container `[V]` `Dockerfile`, `supervisor/control.py` `[O]` host-side scrape requires exec/sidecar/network.
 - Target WM heartbeat (30 s/offline 90 s, one per container/supervisor instance reporting aggregate active/capacity across its `workers[]` entries) adds server-side liveness separate from container health; worker local heartbeat remains per supervisor `[P]` heartbeat contract / identity unit; no Prometheus/cAdvisor exists in current infrastructure (Beszel only) `[V]` brief §26.
 - Audit: registry executions/idempotency/outbox on state volume; logs to Docker; no central worker audit sink; target collect via approved log driver or WM heartbeat/audit `[P]`.
-- Support: operator can run `docker compose logs`, `docker inspect --format '{{json .State.Health}}'`, `docker exec <c> comex-worker --config ... doctor --json`, `host status`; no support bundle `[P]`.
+- Support: operator can run `docker compose logs`, `docker inspect --format '{{json .State.Health}}'`, `docker exec <c> comex-worker doctor --json`, `host status`; no support bundle `[P]`.
 
 ## 14. Performance and resource constraints
 

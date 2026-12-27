@@ -6,7 +6,7 @@ param(
     [string]$ServiceName = ''
 )
 
-if (-not $ConfigPath) { $ConfigPath = "C:\ProgramData\ComEx\Worker\instances\$Instance\comex-worker.yaml" }
+if (-not $ConfigPath) { $ConfigPath = Join-Path $HOME '.comex\config.yaml' }
 if (-not $ServiceName) { $ServiceName = "ComExWorker-$Instance" }
 $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
 if (-not $svc) {
@@ -16,5 +16,5 @@ if (-not $svc) {
 $svc | Format-List Name, DisplayName, Status, StartType
 $cli = Join-Path $InstallRoot 'venv\Scripts\comex-worker.exe'
 if ((Test-Path $cli) -and (Test-Path $ConfigPath)) {
-    & $cli --config $ConfigPath --json service status
+    & $cli --json service status
 }

@@ -87,21 +87,22 @@ Create a local development scaffold, then validate its configuration:
 
 ```bash
 comex-worker --help
-comex-worker init ./local-dev
-comex-worker --config ./local-dev/comex-worker.yaml config validate
+comex-worker init
+comex-worker config validate
 ```
 
 Minimal runnable example (validates a task request without executing it):
 
 ```bash
-comex-worker --config ./local-dev/comex-worker.yaml task validate \
+comex-worker task validate \
   --task-type comex.sql.extract \
   --input '{"request_id":"req-1","idempotency_key":"idem-1","resource_id":"demo-sales","template_id":"demo_sales_extract","destination_id":"local-artifacts","output_format":"parquet","compression":"zstd"}'
 ```
 
-`init` generates a development configuration with a synthetic SQL resource and a
-local query template. Set `COMEX_WORKER_PASSWORD` to the Conductor gateway password
-and point `conductor.base_url` at an approved gateway to run real polling.
+`init` writes a development configuration to `~/.comex/config.yaml` with a
+synthetic SQL resource and a local query template. The generated
+`conductor.base_url` is `https://worker.hecvncomex.com/api`. Set
+`COMEX_WORKER_PASSWORD` to the Conductor gateway password to run real polling.
 
 Useful development commands:
 
@@ -136,8 +137,8 @@ Validate before rollout:
 
 ```bash
 export COMEX_WORKER_QUERIES_DIR=/etc/comex-worker/queries
-comex-worker --config /etc/comex-worker/comex-worker.yaml config validate --check-files
-comex-worker --config /etc/comex-worker/comex-worker.yaml doctor
+comex-worker config validate --check-files
+comex-worker doctor
 ```
 
 `doctor` distinguishes:
@@ -214,7 +215,7 @@ sudo systemctl restart comex-worker
 sudo journalctl -u comex-worker -o cat
 ```
 
-Or render and install the unit with `comex-worker --config ... service install --dry-run` first.
+Or render and install the unit with `comex-worker service install --dry-run` first.
 `uninstall.sh` preserves config/state unless `PURGE=1`.
 
 ### Docker

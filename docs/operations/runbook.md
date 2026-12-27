@@ -62,8 +62,8 @@ Validate without network:
 
 ```bash
 export COMEX_WORKER_QUERIES_DIR=/etc/comex-worker/queries
-comex-worker --config /etc/comex-worker/comex-worker.yaml config validate --check-files
-comex-worker --config /etc/comex-worker/comex-worker.yaml config show  # refs, never values
+comex-worker config validate --check-files
+comex-worker config show  # refs, never values
 ```
 
 ## 3. Conductor task registration and workflow setup
@@ -209,14 +209,14 @@ start and successful `doctor`.
 
 ```bash
 sudo INSTANCE_ID=sales-a ./deploy/linux/install.sh
-sudo editor /etc/comex-worker/sales-a.yaml      # host.instance_id, state_dir, control_port
+sudo editor /var/lib/comex-worker/sales-a/.comex/config.yaml  # host.instance_id, state_dir, control_port
 sudo editor /etc/comex-worker/sales-a.env       # proxy/CA values and SQL secret only
 sudo -u comex-worker-sales-a /opt/comex-worker/venv/bin/comex-worker \
-  --config /etc/comex-worker/sales-a.yaml register
+  register
 sudo systemctl restart comex-worker@sales-a.service
 sudo systemctl status comex-worker@sales-a.service
 sudo -u comex-worker-sales-a /opt/comex-worker/venv/bin/comex-worker \
-  --config /etc/comex-worker/sales-a.yaml doctor
+  doctor
 sudo journalctl -u comex-worker@sales-a.service -o cat
 ```
 
@@ -227,7 +227,7 @@ environment file template, then calls `service install`. Standard paths are:
 | Item | Path |
 |---|---|
 | unit | `/etc/systemd/system/comex-worker@<instance>.service` |
-| config | `/etc/comex-worker/<instance>.yaml` (0640 root:<group>) |
+| config | `/var/lib/comex-worker/<instance>/.comex/config.yaml` (0640 root:<group>) |
 | env | `/etc/comex-worker/<instance>.env` (0600 root:<group>) |
 | state | `/var/lib/comex-worker/<instance>` (0700 `<account>:<group>`) |
 | credential | `/var/lib/comex-worker/<instance>/credentials/credential.json` (dir 0700, file 0600) |
@@ -247,12 +247,12 @@ stopping or uninstalling one does not overwrite or stop a peer. To inspect a
 plan before installing:
 
 ```bash
-comex-worker --config /etc/comex-worker/sales-a.yaml service install --dry-run
-comex-worker --config /etc/comex-worker/sales-a.yaml service start --dry-run
-comex-worker --config /etc/comex-worker/sales-a.yaml service stop --dry-run
-comex-worker --config /etc/comex-worker/sales-a.yaml service restart --dry-run
-comex-worker --config /etc/comex-worker/sales-a.yaml service status
-comex-worker --config /etc/comex-worker/sales-a.yaml service uninstall --dry-run
+comex-worker service install --dry-run
+comex-worker service start --dry-run
+comex-worker service stop --dry-run
+comex-worker service restart --dry-run
+comex-worker service status
+comex-worker service uninstall --dry-run
 ```
 
 The rendered unit runs as the instance's non-admin account and includes
@@ -271,7 +271,7 @@ restarts at most `StartLimitBurst` times per interval; the supervisor still
 backs off worker-process restarts. Enablement makes instances recover after
 reboot; `systemctl stop` drains workers before exit. Health `/health` and
 `/metrics` remain on the instance's loopback `control_port` (for example
-`curl -fsS http://127.0.0.1:8765/health` and `comex-worker --config ... metrics`).
+`curl -fsS http://127.0.0.1:8765/health` and `comex-worker metrics`).
 
 The worker API key is never placed in the unit, environment file, command line
 or journald. Enroll into the per-instance store (`credential:default` resolves
@@ -337,7 +337,7 @@ One container is one supervisor instance and one enrolled worker identity/API
 key. The image runs as UID/GID `10001:10001` on a read-only root filesystem,
 drops all capabilities, enables `no-new-privileges`, uses `tini` for signal
 forwarding, publishes no ports and makes only outbound connections. Docker
-`HEALTHCHECK` runs `comex-worker --config /etc/comex-worker/comex-worker.yaml
+`HEALTHCHECK` runs `comex-worker
 host status --check` and exits 5 when unhealthy; Compose uses
 `restart: unless-stopped`, which restarts exited containers only. Docker does
 not restart unhealthy containers; external monitoring or the operator must
@@ -357,7 +357,7 @@ non-secret paths/names in an env file, never secret values.
 
 ### Files and writable mounts
 
-- `/etc/comex-worker/comex-worker.yaml` - config, read-only;
+- `/var/lib/comex-worker/.comex/config.yaml` - config, read-only;
 - `/etc/comex-worker/queries` - query templates, read-only;
 - `/etc/ssl/certs/ca-certificates.crt` - combined approved CA bundle (OS roots
   plus corporate/Zscaler root), read-only, mounted over the image file;
@@ -435,9 +435,9 @@ Logs are structured JSON with in-process redaction. Inside the container:
 ```bash
 docker compose -f deploy/docker/docker-compose.single-worker.yml logs
 docker inspect --format '{{json .State.Health}}' comex-worker-sales-a
-docker exec comex-worker-sales-a comex-worker --config /etc/comex-worker/comex-worker.yaml doctor --json
-docker exec comex-worker-sales-a comex-worker --config /etc/comex-worker/comex-worker.yaml host status
-docker exec comex-worker-sales-a comex-worker --config /etc/comex-worker/comex-worker.yaml metrics
+docker exec comex-worker-sales-a comex-worker doctor --json
+docker exec comex-worker-sales-a comex-worker host status
+docker exec comex-worker-sales-a comex-worker metrics
 ```
 
 Metrics stay on the loopback control endpoint inside the container (no
@@ -529,23 +529,23 @@ databases, SQL parameters/rows or artifact data.
 ## 8. Daily operations
 
 ```bash
-comex-worker --config /etc/comex-worker/comex-worker.yaml host status
-comex-worker --config /etc/comex-worker/comex-worker.yaml host inspect
-comex-worker --config /etc/comex-worker/comex-worker.yaml worker list
-comex-worker --config /etc/comex-worker/comex-worker.yaml worker inspect win-sql-01
-comex-worker --config /etc/comex-worker/comex-worker.yaml logs --lines 200
-comex-worker --config /etc/comex-worker/comex-worker.yaml metrics
-comex-worker --config /etc/comex-worker/comex-worker.yaml sql probe --resource-id sales-reporting
+comex-worker host status
+comex-worker host inspect
+comex-worker worker list
+comex-worker worker inspect win-sql-01
+comex-worker logs --lines 200
+comex-worker metrics
+comex-worker sql probe --resource-id sales-reporting
 ```
 
 Worker lifecycle via supervisor:
 
 ```bash
-comex-worker --config ... worker start [name]
-comex-worker --config ... worker stop [name]
-comex-worker --config ... worker restart [name]
-comex-worker --config ... worker drain [name]
-comex-worker --config ... worker scale win-sql-01 2
+comex-worker worker start [name]
+comex-worker worker stop [name]
+comex-worker worker restart [name]
+comex-worker worker drain [name]
+comex-worker worker scale win-sql-01 2
 ```
 
 `worker start`/`restart` start a detached supervisor if none is running (only

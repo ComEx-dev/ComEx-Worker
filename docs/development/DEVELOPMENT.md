@@ -79,13 +79,13 @@ scenarios locally.
 ## Manual local demo
 
 ```bash
-uv run comex-worker init .tmp/demo
+uv run comex-worker init
 export COMEX_WORKER_PASSWORD='dev-secret'
-# Start a local Conductor-compatible gateway (tests/fakes.py) and point config
-# conductor.base_url at it, then:
-uv run comex-worker --config .tmp/demo/comex-worker.yaml supervisor run
+# Start a local Conductor-compatible gateway (tests/fakes.py) and point
+# ~/.comex/config.yaml conductor.base_url at it, then:
+uv run comex-worker supervisor run
 ```
 
-In another terminal use `comex-worker --config ... host status`,
+In another terminal use `comex-worker host status`,
 `worker list`, `logs`, `metrics`. Do not use the synthetic connector outside
 development.

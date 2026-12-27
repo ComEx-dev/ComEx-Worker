@@ -8,17 +8,16 @@ from pathlib import Path
 from typing import Any
 
 from comex_worker.core.config import AppConfig
+from comex_worker.core.constants import default_config_path
 from comex_worker.core.errors import ConfigError, WorkerRuntimeError
 from comex_worker.supervisor.control import supervisor_health
 
 
-def supervisor_command(config_path: Path) -> list[str]:
+def supervisor_command() -> list[str]:
     return [
         sys.executable,
         "-m",
         "comex_worker",
-        "--config",
-        str(config_path.resolve()),
         "supervisor",
         "run",
     ]
@@ -37,9 +36,7 @@ def ensure_supervisor(
         raise WorkerRuntimeError(
             "Supervisor control is disabled in configuration; management commands cannot reach the supervisor"
         )
-    if config_path is None:
-        raise ConfigError("Configuration path is required to start the supervisor")
-    resolved = Path(config_path).expanduser().resolve()
+    resolved = (config_path or default_config_path()).expanduser().resolve()
     if not resolved.is_file():
         raise ConfigError(f"Configuration file is missing: {resolved}")
     env = dict(os.environ)
@@ -61,7 +58,7 @@ def ensure_supervisor(
         kwargs["creationflags"] = creationflags
     else:
         kwargs["start_new_session"] = True
-    process = subprocess.Popen(supervisor_command(resolved), **kwargs)
+    process = subprocess.Popen(supervisor_command(), **kwargs)
     deadline = time.monotonic() + max(1.0, timeout_seconds)
     while time.monotonic() < deadline:
         code = process.poll()

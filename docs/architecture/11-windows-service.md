@@ -25,7 +25,7 @@
 |---|---|---|
 | Service runtime | Host `Supervisor.run()` under SCM; respond to stop with drain | `services/windows/service.py` `ComexWorkerService` |
 | Registration | Create service, start type, display/description, recovery actions | `services/windows/scm.py` `install_service` |
-| Config resolution | `COMEX_WORKER_CONFIG` or pointer file under ProgramData | `services/windows/scm.py` `resolve_service_config_path` |
+| Config resolution | Fixed config for CLI; pointer file under ProgramData for the service host | `services/windows/scm.py` `resolve_service_config_path` |
 | Account | Dedicated account from `host.service_account`; password only via SCM install | `scm.py`, `deploy/windows/install-service.ps1` |
 | Secrets | Resolve refs; DPAPI decrypt | `security/secrets.py` `_resolve_dpapi` |
 | Logging | JSON stdout/file + Windows Event Log (WARNING+) + servicemanager messages | `observability/logging.py`, `service.py` |
@@ -37,7 +37,7 @@
 flowchart LR
   Admin[Elevated operator PowerShell] -->|icacls, credit prompt, service install| SCM[Windows SCM]
   SCM --> PS[pythonservice.exe] --> CLS[ComexWorkerService SvcDoRun]
-  CLS --> CFG[resolve config: COMEX_WORKER_CONFIG or service-config.json]
+  CLS --> CFG[resolve config: service-config.json]
   CFG --> YAML[comex-worker.yaml]
   CLS --> LOG[configure_logging: file + Event Log]
   CLS --> ID[load_or_create_host_identity]
@@ -75,7 +75,7 @@ flowchart LR
 ## 8. Interfaces and integration contracts
 
 **SCM registration:** per-instance service name `ComExWorker-<instance>`, display name `ComEx Worker Supervisor (<instance>)`, description `ComEx secure outbound worker supervisor`, executable `<python_prefix>\Scripts\pythonservice.exe`, Python class `comex_worker.services.windows.service.ComexWorkerService` (pywin32 stores `PythonClass` per SCM service key and passes the service name as `args[0]`), start type automatic (`SERVICE_AUTO_START`), account = `host.service_account` (dedicated non-admin account required by preflight; LocalSystem/SYSTEM/Administrators rejected), password = `COMEX_WINDOWS_SERVICE_PASSWORD` in the install process environment `[V]` `scm.py`. Recovery actions: restart after 5 s, 15 s, 60 s, then no action; reset period 86400 s (`SERVICE_CONFIG_FAILURE_ACTIONS`) `[V]` `scm.py` `_configure_recovery`.
-**Config pointer:** `%PROGRAMDATA%\ComEx\Worker\instances\<instance>\service-config.json` written atomically by `service install` with `{ "instance_id": "<instance>", "config_path": "<absolute path>" }`; `COMEX_WORKER_CONFIG` environment variable overrides the pointer; missing/invalid/mismatched pointer fails service start with `WorkerRuntimeError` `[V]` `scm.py` `resolve_service_config_path`, `write_service_config_pointer`.
+**Config pointer:** `%PROGRAMDATA%\ComEx\Worker\instances\<instance>\service-config.json` written atomically by `service install` with `{ "instance_id": "<instance>", "config_path": "<absolute path>" }`; the CLI reads the fixed `~/.comex/config.yaml`; missing/invalid/mismatched pointer fails service start with `WorkerRuntimeError` `[V]` `scm.py` `resolve_service_config_path`, `write_service_config_pointer`.
 **CLI/service status:** `sc.exe query <name>` and `sc.exe qc <name>` parsed for state/start type/account; JSON result fields `platform`, `instance_id`, `service_name`, `config_pointer`, `installed`, `state`, `start_type`, `service_account`, `detail` `[V]` `scm.py` `service_status`; `service install --dry-run` prints a plan without changing SCM `[V]`.
 **ACLs:** config/state/credential/log/queries/trust paths receive inheritance-removed ACLs (Administrators/SYSTEM full, service account read/execute on queries/trust/pointer, modify where runtime/enrollment needs it) via `icacls`; install verifies ACLs and `doctor` fails closed on missing managed paths, inherited entries on managed directories and over-broad/unexpected entries `[V]` `scm.py` `apply_acls`, `verify_acls`.
 **Control plane:** no network inbound listener; only loopback control `127.0.0.1:<supervisor.control_port>` with `X-Comex-Token` from `state_dir/control.token` (0600), same as other platforms `[V]` `supervisor/control.py`.
@@ -116,7 +116,7 @@ flowchart LR
 | `logging.event_log` | `true` in Windows example | Enables Event Log handler on Windows `[V]` |
 | `logging.file` | `C:/ProgramData/ComEx/Worker/logs/comex-worker.log` | Rotating file; WARNING+ also Event Log `[V]` |
 | `supervisor.memory_max_mb` | 4096 in example | Enforced only in systemd `MemoryMax`; not enforced on Windows `[V]` `[O]` |
-| `COMEX_WORKER_CONFIG` | optional | Overrides service config pointer `[V]` |
+| `USERPROFILE` | user profile root | Fixed CLI config path is `%USERPROFILE%\.comex\config.yaml` `[V]` |
 | `COMEX_WINDOWS_SERVICE_PASSWORD` | transient | Service-account password for `service install`; read by `scm.py`, set/cleared by `install-service.ps1`; never store in files `[V]` |
 | `COMEX_WORKER_PASSWORD`, `COMEX_SQL_PASSWORD` | current Basic/SQL secrets | Env refs; target API key credential store replaces worker password `[V]`/`[P]` |
 | `HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE` | optional/shared | Proxy/CA settings; never secrets in YAML `[V]` `runbook.md` §7 `[P]` service env |
@@ -183,7 +183,7 @@ flowchart LR
 ## 16. Testing and acceptance criteria
 
 **Existing evidence:** pywin32 service class/scm code exists; per-instance install/start/stop/restart/status/uninstall/upgrade/rollback plans and fake SCM command handling, ACL apply/verify, sibling preflight, DPAPI path/roundtrip checks, Windows doctor checks and Event Log redaction are covered by `tests/unit/test_windows_service.py`; acceptance matrix says Windows service/SCM is implemented, real OS services pending; Windows CI job is configured but a real Windows run is pending `[V]` `tests/unit/test_windows_service.py`, `tests/unit/test_supervisor_service.py`, `docs/architecture/acceptance-matrix.md` rows 8, 16; `README.md` status note.
-**Required Windows validation (not yet recorded):** install on a fresh Windows host with dedicated AD account; start under SCM; `COMEX_WORKER_CONFIG` and pointer resolution; Event Log source/records; DPAPI protect/decrypt under the service identity; ACL review (`icacls`); SCM recovery after kill/crash and config failure; graceful stop/drain within timeout; reboot test (automatic start, network not ready, doctor after reboot); two service instances/names; upgrade and rollback; uninstall keeps/removes expected files `[O]`.
+**Required Windows validation (not yet recorded):** install on a fresh Windows host with dedicated AD account; start under SCM; pointer resolution and fixed CLI config path; Event Log source/records; DPAPI protect/decrypt under the service identity; ACL review (`icacls`); SCM recovery after kill/crash and config failure; graceful stop/drain within timeout; reboot test (automatic start, network not ready, doctor after reboot); two service instances/names; upgrade and rollback; uninstall keeps/removes expected files `[O]`.
 **Target acceptance criteria:** (1) service runs as non-admin account with no interactive logon; (2) crash and config failure trigger recovery or fail visibly (correct exit code/state); (3) after reboot the service is RUNNING and `doctor` passes under the service account; (4) Event Log contains WARNING+ without secrets/rows; (5) DPAPI/file secrets readable only by service/admin; (6) two instance services coexist; (7) upgrade rollback restores previous working version and state; (8) stop drains active task and does not kill it before grace `[P]`.
 
 ## 17. Architecture decisions and alternatives

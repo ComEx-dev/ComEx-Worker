@@ -27,9 +27,10 @@ if [[ "${#SERVICE_USER}" -gt 32 ]]; then
 fi
 INSTALL_DIR="${INSTALL_DIR:-/opt/comex-worker}"
 CONFIG_DIR="${CONFIG_DIR:-/etc/comex-worker}"
-CONFIG_FILE="${CONFIG_FILE:-${CONFIG_DIR}/${INSTANCE_ID}.yaml}"
 ENV_FILE="${ENV_FILE:-${CONFIG_DIR}/${INSTANCE_ID}.env}"
 STATE_DIR="${STATE_DIR:-/var/lib/comex-worker/${INSTANCE_ID}}"
+HOME_CONFIG_DIR="${STATE_DIR}/.comex"
+CONFIG_FILE="${CONFIG_FILE:-${HOME_CONFIG_DIR}/config.yaml}"
 LOG_DIR="${LOG_DIR:-/var/log/comex-worker}"
 LOG_FILE="${LOG_FILE:-${LOG_DIR}/${INSTANCE_ID}/comex-worker.log}"
 ARTIFACTS_DIR="${ARTIFACTS_DIR:-${STATE_DIR}/artifacts}"
@@ -55,6 +56,7 @@ fi
 
 install -d -m 0755 -o root -g root "${CONFIG_DIR}" "${QUERIES_DIR}" "${CONFIG_DIR}/trust"
 install -d -m 0700 -o "${SERVICE_USER}" -g "${SERVICE_GROUP}" "${STATE_DIR}" "${STATE_DIR}/credentials" "${ARTIFACTS_DIR}"
+install -d -m 0755 -o "${SERVICE_USER}" -g "${SERVICE_GROUP}" "${HOME_CONFIG_DIR}"
 install -d -m 0750 -o "${SERVICE_USER}" -g "${SERVICE_GROUP}" "${LOG_DIR}/${INSTANCE_ID}"
 install -d -m 0755 "${INSTALL_DIR}"
 
@@ -119,22 +121,18 @@ if config.host.instance_id != sys.argv[2]:
         f"config host.instance_id={config.host.instance_id!r} does not match INSTANCE_ID={sys.argv[2]!r}"
     )
 PY
-"${INSTALL_DIR}/venv/bin/comex-worker" \
-  --config "${CONFIG_FILE}" \
-  config validate
+HOME="${STATE_DIR}" "${INSTALL_DIR}/venv/bin/comex-worker" config validate
 
 if [[ ! -f "${CONFIG_DIR}/trust/approved-ca-bundle.pem" && ! -f /etc/ssl/certs/ca-certificates.crt ]]; then
   echo "WARNING: no approved corporate CA bundle was found; configure conductor.ca_bundle or SSL_CERT_FILE." >&2
 fi
 
 if [[ "${SKIP_START}" == "1" ]]; then
-  "${INSTALL_DIR}/venv/bin/comex-worker" \
-    --config "${CONFIG_FILE}" \
+  HOME="${STATE_DIR}" "${INSTALL_DIR}/venv/bin/comex-worker" \
     service install --no-start \
     --env-file "${ENV_FILE}"
 else
-  "${INSTALL_DIR}/venv/bin/comex-worker" \
-    --config "${CONFIG_FILE}" \
+  HOME="${STATE_DIR}" "${INSTALL_DIR}/venv/bin/comex-worker" \
     service install \
     --env-file "${ENV_FILE}"
 fi

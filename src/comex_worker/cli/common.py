@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from rich.console import Console
 
 from comex_worker.core.config import AppConfig, load_config
+from comex_worker.core.constants import default_config_path
 from comex_worker.core.errors import ComexError, RequestValidationError, WorkerRuntimeError
 from comex_worker.registry.store import Registry
 from comex_worker.security.templates import TemplateRegistry, load_templates
@@ -31,7 +32,7 @@ def state_from(ctx: typer.Context) -> CliState:
     state = root.obj
     if isinstance(state, CliState):
         return state
-    return CliState(config_path=Path("comex-worker.yaml"), json_output=False)
+    return CliState(config_path=default_config_path(), json_output=False)
 
 
 def load_app_config(ctx: typer.Context) -> AppConfig:

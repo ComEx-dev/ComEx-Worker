@@ -11,7 +11,7 @@ task request**; the worker does not run an LLM.
 3. Build a request with `request_id`, `correlation_id`, `idempotency_key`,
    `resource_id`, template/version, typed `parameters`, destination and limits.
 4. Validate locally:
-   `comex-worker --config comex-worker.yaml task validate \
+   `comex-worker task validate \
      --task-type comex.sql.extract --file request.json`
 5. Submit through the approved upstream control path with service identity.
    `requester` is an untrusted audit label, not an authorization decision.

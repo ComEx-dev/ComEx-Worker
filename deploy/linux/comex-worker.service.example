@@ -1,4 +1,4 @@
-# Illustrative concrete per-instance unit. `comex-worker --config <instance>.yaml service install`
+# Illustrative concrete per-instance unit. `comex-worker service install`
 # renders the authoritative unit with the instance's account, paths and resource limits.
 [Unit]
 Description=ComEx Worker Supervisor (default)
@@ -18,7 +18,7 @@ StateDirectory=comex-worker/default
 StateDirectoryMode=0700
 LogsDirectory=comex-worker/default
 LogsDirectoryMode=0750
-ExecStart=/opt/comex-worker/venv/bin/comex-worker --config /etc/comex-worker/default.yaml supervisor run
+ExecStart=/opt/comex-worker/venv/bin/comex-worker supervisor run
 Restart=on-failure
 RestartSec=5
 RestartPreventExitStatus=2

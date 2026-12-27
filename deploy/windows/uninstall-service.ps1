@@ -6,7 +6,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if (-not $ConfigPath) { $ConfigPath = "C:\ProgramData\ComEx\Worker\instances\$Instance\comex-worker.yaml" }
+if (-not $ConfigPath) { $ConfigPath = Join-Path $HOME '.comex\config.yaml' }
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -14,5 +14,5 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 }
 $cli = Join-Path $InstallRoot 'venv\Scripts\comex-worker.exe'
 if (-not (Test-Path $cli)) { throw "comex-worker CLI not found at $cli." }
-& $cli --config $ConfigPath service uninstall
+& $cli service uninstall
 if ($LASTEXITCODE -ne 0) { throw 'Service removal failed.' }

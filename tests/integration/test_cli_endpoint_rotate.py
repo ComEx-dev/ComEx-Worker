@@ -22,7 +22,7 @@ from comex_worker.core.constants import (
 )
 from comex_worker.credentials.store import CredentialStore, fingerprint_for
 from comex_worker.registration.client import RegistrationClient
-from tests.helpers import env_for_cli, write_credential, write_project
+from tests.helpers import env_for_config, write_credential, write_project
 
 runner = CliRunner()
 
@@ -214,8 +214,8 @@ def _project(tmp_path: Path, gateway: FakeGateway) -> tuple[Path, Path]:
 def _invoke(config_path: Path) -> Any:
     return runner.invoke(
         app,
-        ["--config", str(config_path), "--json", "register", "--rotate", "--timeout", "10"],
-        env=env_for_cli(),
+        ["--json", "register", "--rotate", "--timeout", "10"],
+        env=env_for_config(config_path),
     )
 
 

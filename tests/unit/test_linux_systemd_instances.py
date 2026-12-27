@@ -92,7 +92,6 @@ def test_systemd_unit_rendering_per_instance_hardened(dev_project: Any, tmp_path
     assert "StateDirectoryMode=0700" in unit
     assert "LogsDirectory=comex-worker/sales-a" in unit
     assert "SyslogIdentifier=comex-worker-sales-a" in unit
-    assert f"--config {tmp_path / 'sales-a.yaml'}" in unit
     assert "supervisor run" in unit
     assert "Restart=on-failure" in unit
     assert "RestartSec=5" in unit

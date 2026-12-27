@@ -27,7 +27,7 @@ services:
       HTTPS_PROXY: ${HTTPS_PROXY:-}
       NO_PROXY: ${NO_PROXY:-127.0.0.1,localhost}
     volumes:
-      - ${COMEX_WORKER_CONFIG_PATH:?set COMEX_WORKER_CONFIG_PATH}:/etc/comex-worker/comex-worker.yaml:ro
+      - ${COMEX_WORKER_CONFIG_PATH:?set COMEX_WORKER_CONFIG_PATH}:/var/lib/comex-worker/.comex/config.yaml:ro
       - ${COMEX_WORKER_QUERIES_PATH:-../../config/queries}:/etc/comex-worker/queries:ro
       - ${COMEX_WORKER_CA_BUNDLE_PATH:?set COMEX_WORKER_CA_BUNDLE_PATH}:/etc/ssl/certs/ca-certificates.crt:ro
       - comex-worker-state:/var/lib/comex-worker
@@ -53,7 +53,7 @@ services:
         max-size: "10m"
         max-file: "5"
     healthcheck:
-      test: ["CMD", "comex-worker", "--config", "/etc/comex-worker/comex-worker.yaml", "host", "status", "--check"]
+      test: ["CMD", "comex-worker", "host", "status", "--check"]
       interval: 30s
       timeout: 10s
       retries: 3

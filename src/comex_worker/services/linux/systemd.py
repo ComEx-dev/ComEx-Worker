@@ -134,8 +134,6 @@ def render_unit(
     command = " ".join(
         [
             exec_line,
-            "--config",
-            _unit_value(config_path.resolve()),
             "supervisor",
             "run",
         ]

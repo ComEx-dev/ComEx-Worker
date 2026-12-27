@@ -43,7 +43,6 @@ def test_systemd_unit_rendering_has_hardening_and_no_secrets(dev_project: Any) -
     assert "User=comex-worker" in unit
     assert "Group=comex-worker" in unit
     assert "EnvironmentFile=-/etc/comex-worker/comex-worker.env" in unit
-    assert f"--config {dev_project.config_path.resolve()}" in unit
     assert "supervisor run" in unit
     assert "Restart=on-failure" in unit
     assert "TimeoutStopSec=" in unit

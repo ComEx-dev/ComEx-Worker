@@ -22,6 +22,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PATH="/opt/venv/bin:${PATH}" \
+    HOME=/var/lib/comex-worker \
     SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
     AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt \
     COMEX_WORKER_CREDENTIAL_PATH=/var/lib/comex-worker/credentials/credential.json
@@ -51,7 +52,8 @@ RUN groupadd --gid 10001 comex \
       /etc/comex-worker /etc/comex-worker/queries \
       /var/lib/comex-worker /var/log/comex-worker \
     && install -d -o comex -g comex -m 0700 /var/lib/comex-worker/credentials \
-    && install -o comex -g comex -m 0640 /dev/null /etc/comex-worker/comex-worker.yaml
+    && install -d -o comex -g comex -m 0750 /var/lib/comex-worker/.comex \
+    && install -o comex -g comex -m 0640 /dev/null /var/lib/comex-worker/.comex/config.yaml
 
 COPY --from=builder /opt/venv /opt/venv
 
@@ -60,7 +62,7 @@ WORKDIR /var/lib/comex-worker
 STOPSIGNAL SIGTERM
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \
-  CMD ["comex-worker", "--config", "/etc/comex-worker/comex-worker.yaml", "host", "status", "--check"]
+  CMD ["comex-worker", "host", "status", "--check"]
 
 ENTRYPOINT ["tini", "-g", "--"]
-CMD ["comex-worker", "--config", "/etc/comex-worker/comex-worker.yaml", "supervisor", "run"]
+CMD ["comex-worker", "supervisor", "run"]

@@ -8,13 +8,13 @@ import yaml
 from typer.testing import CliRunner
 
 from comex_worker.cli.app import app
-from tests.helpers import write_project
+from tests.helpers import env_for_config, write_project
 
 runner = CliRunner()
 
 
 def _invoke(config_path: Path, *args: str) -> Any:
-    return runner.invoke(app, ["--config", str(config_path), "--json", *args])
+    return runner.invoke(app, ["--json", *args], env=env_for_config(config_path))
 
 
 def _payload(result: Any) -> dict[str, Any]:

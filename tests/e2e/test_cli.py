@@ -9,17 +9,27 @@ import pytest
 from typer.testing import CliRunner
 
 from comex_worker.cli.app import app
-from tests.helpers import write_project
+from tests.helpers import env_for_cli, write_project
 
 runner = CliRunner()
 
 
-def _invoke(config_path: Path | None, *args: str, json_output: bool = True) -> Any:
-    command = ["--config", str(config_path)] if config_path is not None else []
+def _invoke(
+    config_path: Path | None,
+    *args: str,
+    json_output: bool = True,
+    home: Path | None = None,
+) -> Any:
+    command: list[str] = []
     if json_output:
         command.append("--json")
     command.extend(args)
-    return runner.invoke(app, command)
+    env = env_for_cli()
+    resolved_home = home or (config_path.parent.parent if config_path is not None else None)
+    if resolved_home is not None:
+        env["HOME"] = str(resolved_home)
+        env["USERPROFILE"] = str(resolved_home)
+    return runner.invoke(app, command, env=env)
 
 
 def _json_output(result: Any) -> dict[str, Any]:
@@ -38,7 +48,7 @@ def test_version_json_and_human() -> None:
     payload = _json_output(result)
     assert payload["ok"] is True
     assert payload["data"]["name"] == "comex-worker"
-    assert payload["data"]["version"] == "0.2.0"
+    assert payload["data"]["version"] == "0.3.0"
     assert payload["data"]["contract_version"] == "1.0.0"
     assert payload["data"]["supported_worker_versions"] == {
         "minimum": "0.2.0",
@@ -46,27 +56,28 @@ def test_version_json_and_human() -> None:
     }
     human = _invoke(None, "version", json_output=False)
     assert human.exit_code == 0
-    assert "comex-worker 0.2.0 (contract 1.0.0" in human.output
+    assert "comex-worker 0.3.0 (contract 1.0.0" in human.output
 
 
 def test_init_scaffold_and_config_validate(tmp_path: Path) -> None:
-    project_dir = tmp_path / "new-project"
-    result = _invoke(None, "init", str(project_dir))
+    result = _invoke(None, "init", home=tmp_path)
     assert result.exit_code == 0, result.output
     payload = _json_output(result)
     config_path = Path(payload["data"]["config"])
     assert config_path.is_file()
-    assert (project_dir / "queries" / "demo_sales_extract.yaml").is_file()
-    assert (project_dir / "state" / "host.json").is_file()
+    assert config_path == tmp_path / ".comex" / "config.yaml"
+    assert "base_url: https://worker.hecvncomex.com/api" in config_path.read_text(encoding="utf-8")
+    assert (tmp_path / ".comex" / "queries" / "demo_sales_extract.yaml").is_file()
+    assert (tmp_path / ".comex" / "state" / "host.json").is_file()
     validate = _invoke(config_path, "config", "validate")
     assert validate.exit_code == 0, validate.output
     validated = _json_output(validate)
     assert validated["data"]["valid"] is True
     # Refusing to overwrite without --force is a stable conflict exit code.
-    again = _invoke(None, "init", str(project_dir))
+    again = _invoke(None, "init", home=tmp_path)
     assert again.exit_code == 5
     assert _json_output(again)["error"]["code"] == "E_CONFLICT"
-    forced = _invoke(None, "init", str(project_dir), "--force")
+    forced = _invoke(None, "init", "--force", home=tmp_path)
     assert forced.exit_code == 0
 
 

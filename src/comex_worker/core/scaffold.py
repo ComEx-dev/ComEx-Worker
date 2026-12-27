@@ -5,6 +5,7 @@ from typing import Any
 
 import yaml
 
+from comex_worker.core.constants import CANONICAL_SERVER_URL, default_config_path
 from comex_worker.core.errors import ConflictError
 from comex_worker.core.identity import load_or_create_host_identity
 
@@ -49,7 +50,7 @@ def dev_config(root: Path, *, environment: str = "development") -> dict[str, Any
             "execution_retention_days": 30,
         },
         "conductor": {
-            "base_url": "http://127.0.0.1:8080/api",
+            "base_url": CANONICAL_SERVER_URL,
             "auth_mode": "basic",
             "username": "dev-worker-1",
             "password_ref": "env:COMEX_WORKER_PASSWORD",
@@ -167,9 +168,9 @@ def dev_template() -> dict[str, Any]:
     }
 
 
-def init_project(root: Path, *, force: bool = False) -> dict[str, Any]:
-    root = root.expanduser().resolve()
-    config_path = root / "comex-worker.yaml"
+def init_project(*, force: bool = False) -> dict[str, Any]:
+    config_path = default_config_path()
+    root = config_path.parent
     query_path = root / "queries" / "demo_sales_extract.yaml"
     env_path = root / ".env.example"
     if not force:
@@ -218,8 +219,7 @@ def init_project(root: Path, *, force: bool = False) -> dict[str, Any]:
         "environment": config["host"]["environment"],
         "next_steps": [
             "Set COMEX_WORKER_PASSWORD to the worker gateway credential (never commit it).",
-            "Point conductor.base_url at the approved Conductor worker gateway and restart.",
-            "Run: comex-worker --config comex-worker.yaml config validate",
-            "Run: comex-worker --config comex-worker.yaml doctor --offline",
+            "Run: comex-worker config validate",
+            "Run: comex-worker doctor --offline",
         ],
     }
