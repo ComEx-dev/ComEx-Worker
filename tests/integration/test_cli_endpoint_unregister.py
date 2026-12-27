@@ -302,9 +302,7 @@ def _error_case(
 
 
 ERROR_CASES = [
-    _error_case(
-        "w5-429-rate-limited", 429, "RATE_LIMITED", "E_NETWORK", 7, True, retry_after="1"
-    ),
+    _error_case("w5-429-rate-limited", 429, "RATE_LIMITED", "E_NETWORK", 7, True, retry_after="1"),
     _error_case(
         "w5-503-service-unavailable",
         503,

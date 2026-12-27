@@ -13,6 +13,7 @@ Platform-side evidence is in
 | Poll/update runtime flow | `tests/integration/test_runtime.py` (fake gateway) | [V] |
 | Supervisor multi-worker lifecycle | `tests/e2e/test_supervisor_e2e.py`; `tests/integration/test_supervisor_guards.py` | [V] |
 | CLI/config/task | `tests/e2e/test_cli.py`, `test_cli_registration.py` | [V] local (server register/switch/worker register local list) |
+| CLI enrollment contract | `uv run pytest -q tests/integration/test_cli_endpoint_register.py` | [V] loopback gateway: enrollment request, status, exchange, and `count=0` credential verification before local install; documented errors, retry limits, and rejection of a nonempty probe response |
 | Control plane | `tests/integration/test_control_plane.py` | [V] |
 | Doctor network/TLS/proxy/SQL | `tests/integration/test_doctor.py`, `tests/security/test_tls_proxy.py` | [V] local mocks/self-signed |
 | Conductor metadata/workflows | `scripts/validate_conductor_metadata.py`; `conductor/task-definitions`, `conductor/workflows` | [V] CI drift check |

@@ -58,6 +58,9 @@ a Changelog and the project uses semantic versioning.
 
 ### Changed
 
+- Strengthened `register` endpoint integration tests for bounded enrollment
+  retries, native gateway authentication failures, and verification before
+  installing credentials. A `count=0` response containing a task is rejected.
 - Worker transport now authenticates runtime poll/update with the per-instance
   APISIX `apikey` header and server-issued worker identity; Basic auth remains
   only behind explicit `conductor.auth_mode: basic` migration mode. Added
