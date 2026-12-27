@@ -197,9 +197,7 @@ AUTH_ERROR_CASES = [
     _auth_error_case("400-poll-count-exceeded", 400, "POLL_COUNT_EXCEEDED", "http_4xx", False),
     _auth_error_case("400-poll-timeout-exceeded", 400, "POLL_TIMEOUT_EXCEEDED", "http_4xx", False),
     _auth_error_case("401-apisix-native", 401, "UNAUTHENTICATED", "http_401", False),
-    _auth_error_case(
-        "403-task-type-not-allowed", 403, "TASK_TYPE_NOT_ALLOWED", "http_403", False
-    ),
+    _auth_error_case("403-task-type-not-allowed", 403, "TASK_TYPE_NOT_ALLOWED", "http_403", False),
     _auth_error_case("404-task-type-not-found", 404, "TASK_TYPE_NOT_FOUND", "http_4xx", False),
     _auth_error_case(
         "426-worker-version-unsupported", 426, "WORKER_VERSION_UNSUPPORTED", "http_426", False
