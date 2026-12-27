@@ -55,7 +55,7 @@ Current edge is Traefik -> Nginx worker-edge (Basic, exact poll/update routes); 
 | Module | Path | Behaviour |
 |---|---|---|
 | TLS context | `src/comex_worker/security/tls.py` | `create_default_context` with TLS>=1.2, `check_hostname=True`, `CERT_REQUIRED`; loads `conductor.ca_bundle` or `SSL_CERT_FILE`; optional client cert/key pair; errors `TlsError` |
-| Config | `src/comex_worker/core/config.py` | `verify: Literal[True]`, `http2: Literal[False]`, `ca_bundle`, `proxy` (no userinfo), `trust_env`, timeouts, retries, circuit breaker, domain, expected realm |
+| Config | `src/comex_worker/core/config.py` | `verify: Literal[True]`, `http2: Literal[False]`, `ca_bundle`, `proxy` (no userinfo), `trust_env`, timeouts, retries, circuit breaker, domain, `auth_mode`; `expected_auth_realm` removed |
 | Transport | `src/comex_worker/conductor/client.py` | HTTPX async client `http2=False`, `follow_redirects=False`, `verify=<ssl context>`, `trust_env`, optional `proxy`; maps `httpx.ProxyError`->`E_PROXY`, TLS errors->`E_TLS`, connect/timeout->`E_NETWORK`; 401/403/404/405/429/5xx handling; `preflight_unauthenticated`, `probe_authenticated` |
 | Diagnostics | `src/comex_worker/observability/diagnostics.py` | `proxy`, `proxy_bypass`, `dns_conductor`, `tcp_conductor`, `tls_conductor`, `conductor_auth`, `fixed_endpoints`, `sql_network:*`, `sql_connectivity:*`, `sql_tls:*`, classified failure categories, owner/remediation/evidence fields, redacted `network` facts + timings; `comex-worker support-bundle` |
 | Windows CA script | `deploy/windows/configure-corporate-ca.ps1` | Verifies thumbprint, imports to `LocalMachine\Root`, copies PEM bundle |
@@ -98,7 +98,7 @@ Current edge is Traefik -> Nginx worker-edge (Basic, exact poll/update routes); 
 | `CONDUCTOR_SERVER_URL` / `WORKER_MANAGEMENT_URL` / `WORKER_REGISTRATION_URL` / `WORKER_HEARTBEAT_URL` (worker env, fixed) | `https://worker.hecvncomex.com/api` / `https://conductor.hecvncomex.com/workers` / `https://worker.hecvncomex.com/registration` / `https://worker.hecvncomex.com/heartbeat/v1` | Fixed worker configuration; worker config validates canonical values; current code uses `CONDUCTOR_SERVER_URL` (always did), target adds API key transport `[P]` |
 | `conductor.username` | `win-sql-01` current | Basic-auth user and poll `workerid`; target removed/derived from credential `[V]`/`[P]` |
 | `conductor.password_ref` | `env:COMEX_WORKER_PASSWORD` current | Secret ref; target API key credential ref `[V]`/`[P]` |
-| `conductor.expected_auth_realm` | `ComEx worker` | Current Basic preflight realm only; target APISIX key-auth 401 has no Basic realm; doctor replaces realm assertion with 401-no-realm + count=0 API-key probe `[V]`/`[P]` |
+| `conductor.expected_auth_realm` | removed | Legacy Basic-auth setting; removed from `ConductorConfig` in the API-key transport change and rejected by `extra="forbid"`; drop it from older configs. Doctor uses 401-no-realm + count=0 API-key probe `[V]`/`[P]` |
 | `conductor.ca_bundle` | `/etc/comex-worker/trust/approved-ca-bundle.pem` (Linux), `C:/ProgramData/ComEx/Worker/trust/approved-ca-bundle.pem` (Windows) | PEM file; additive to OS store `[V]` |
 | `SSL_CERT_FILE` | optional | Fallback when `ca_bundle` unset; HTTPX uses it via resolver `[V]` |
 | `REQUESTS_CA_BUNDLE` | optional in compose | Not read by runtime TLS resolver; legacy/SDK env; do not rely on it `[V]` `security/tls.py` |
@@ -191,7 +191,7 @@ Current edge is Traefik -> Nginx worker-edge (Basic, exact poll/update routes); 
 
 ## 18. Open questions and technical blockers
 
-1. **Target preflight semantics:** resolved and implemented locally: APISIX key-auth 401 has no Basic realm; doctor expects unauthenticated HTTP/1.1 401 without realm assertion, rejects a Basic challenge in API-key mode, and uses authenticated count=0 poll as the API-key probe; `expected_auth_realm` is current/Basic only. Live gateway validation open `[V]` contract / `[V]` doctor code + local fakes / `[O]` live.
+1. **Target preflight semantics:** resolved and implemented locally: APISIX key-auth 401 has no Basic realm; doctor expects unauthenticated HTTP/1.1 401 without realm assertion, rejects a Basic challenge in API-key mode, and uses authenticated count=0 poll as the API-key probe; `expected_auth_realm` is legacy/removed and no longer accepted in config. Live gateway validation open `[V]` contract / `[V]` doctor code + local fakes / `[O]` live.
 2. **Proxy auth type:** does Zscaler require explicit proxy Basic, NTLM/Kerberos, PAC or transparent inspection? HTTPX does not support NTLM/Kerberos; confirm actual corporate path and update docs/env for basic-only or network-level auth `[O]`.
 3. **Python 3.13 strict X.509:** `requires-python >=3.12` and classifier 3.13; legacy root fails strict verification. Pin runtime 3.12 and/or require renewed root; test 3.13 `[V]`/`[O]`.
 4. **Docker/S3 trust:** decide how ODBC and boto3 obtain corporate CA in containers; `AWS_CA_BUNDLE`/system store not wired; S3 proxy path unvalidated `[O]` W-13.

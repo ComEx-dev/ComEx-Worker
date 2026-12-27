@@ -5,6 +5,14 @@ a Changelog and the project uses semantic versioning.
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- Configs from pre-API-key worker versions must remove
+  `conductor.expected_auth_realm` (removed field; `ConductorConfig` forbids
+  unknown keys) and set `sql_policies.*.inline_max_bytes` to 32768 or at most
+  61440 (pre-migration scaffolds emitted 1 MiB). See
+  `docs/operations/worker-onboarding.md`, section 3.
+
 ### Added
 
 - Linux per-instance systemd packaging per ADR-0010: `comex-worker@<instance>.service`
