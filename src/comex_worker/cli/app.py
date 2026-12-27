@@ -16,6 +16,7 @@ import typer
 import yaml
 from rich.console import Console
 from rich.table import Table
+from rich.text import Text
 
 from comex_worker import __version__
 from comex_worker.benchmarks import ALL_PROFILES, PROFILES, run_benchmark
@@ -61,6 +62,14 @@ from comex_worker.observability.diagnostics import build_support_bundle, run_doc
 from comex_worker.observability.logging import configure_logging
 from comex_worker.observability.metrics import compute_metrics, render_prometheus
 from comex_worker.registration.enroll import enroll_worker
+from comex_worker.registration.inventory import (
+    MAX_CURSOR_LENGTH,
+    MAX_HOST_LENGTH,
+    MAX_PAGE_SIZE,
+    PAGE_SIZE,
+    WorkerPage,
+    list_registered_workers,
+)
 from comex_worker.registration.rotate import rotate_worker
 from comex_worker.registration.unregister import unregister_worker
 from comex_worker.security.secrets import SecretResolver
@@ -660,15 +669,68 @@ def command_status(
         emit(ctx, data, render)
 
 
+def _render_registered_workers(page: WorkerPage) -> None:
+    console = Console()
+    if page.items:
+        table = Table(title="Worker Management registry")
+        for column in ("Worker ID", "Name", "Hostname", "Status", "Liveness"):
+            table.add_column(column, no_wrap=column == "Worker ID")
+        for worker in page.items:
+            table.add_row(
+                str(worker.worker_id),
+                Text(worker.name),
+                Text(worker.hostname),
+                worker.status,
+                worker.liveness,
+            )
+        console.print(table)
+    else:
+        console.print("No Worker Management workers on this page.")
+    if page.next_cursor is not None:
+        typer.echo(f"Next cursor (pass to --cursor): {page.next_cursor}")
+
+
 @app.command("list")
 def command_list(
     ctx: typer.Context,
     instance: str | None = typer.Option(
         None, "--instance", help="Instance id label for the local entry."
     ),
+    registered: bool = typer.Option(
+        False, "--registered", help="Query Worker Management using COMEX_WORKER_ACCESS_TOKEN."
+    ),
+    host: str | None = typer.Option(
+        None, "--host", help="Exact registered hostname (requires --registered)."
+    ),
+    limit: int | None = typer.Option(
+        None,
+        "--limit",
+        min=1,
+        max=MAX_PAGE_SIZE,
+        help=f"Workers per page (requires --registered; default {PAGE_SIZE}).",
+    ),
+    cursor: str | None = typer.Option(
+        None, "--cursor", help="Next page cursor (requires --registered)."
+    ),
 ) -> None:
-    """List the configured local instance and its credential metadata (never the API key)."""
+    """List the configured local instance or query the Worker Management registry."""
     with error_boundary(ctx):
+        if registered:
+            if instance is not None:
+                raise RequestValidationError("--instance cannot be used with --registered")
+            if host is not None and not 1 <= len(host) <= MAX_HOST_LENGTH:
+                raise RequestValidationError(f"--host must be 1 to {MAX_HOST_LENGTH} characters")
+            if cursor is not None and not 1 <= len(cursor) <= MAX_CURSOR_LENGTH:
+                raise RequestValidationError(
+                    f"--cursor must be 1 to {MAX_CURSOR_LENGTH} characters"
+                )
+            page = list_registered_workers(
+                load_app_config(ctx), host=host, cursor=cursor, limit=limit or PAGE_SIZE
+            )
+            emit(ctx, page.model_dump(mode="json"), lambda _: _render_registered_workers(page))
+            return
+        if host is not None or limit is not None or cursor is not None:
+            raise RequestValidationError("--host, --limit and --cursor require --registered")
         config = load_app_config(ctx)
         credential = CredentialStore.default(config).metadata()
         entry = {

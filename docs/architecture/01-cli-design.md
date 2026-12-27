@@ -133,7 +133,7 @@ Global options: `--config/-c PATH` (default `comex-worker.yaml`, env
 | `comex-worker stop [--instance ID]` | Graceful drain then stop supervisor/service | Wraps `worker drain`/`stop` + service stop | [P] |
 | `comex-worker restart [--instance ID]` | Stop/drain then start | Wraps `worker restart` | [P] |
 | `comex-worker status [--instance ID]` | Host/service/worker + enrollment/credential + WM heartbeat + Conductor connectivity summary | Extends `host status` + `worker list` | [P] |
-| `comex-worker list` | List configured local instances and, when reachable, WM-registered identity/status | Extends `worker list` | [P] |
+| `comex-worker list [--registered]` | List the configured local instance by default; `--registered` reads one page of Worker Management identities using human operator auth | [Registry listing guide](../../README.md#list-registered-worker-management-workers) | Implemented |
 | `comex-worker doctor [--instance ID]` | Existing checks plus registration endpoint, heartbeat, API-key auth, credential store | Extends current `doctor` | [P] |
 
 Existing nested commands remain for compatibility and dense host operation:
@@ -286,7 +286,7 @@ without credential changes. [P]
 | `--json` | JSON envelope | [V] |
 | `COMEX_WORKER_STATE_DIR` | Example state dir | [V] example config only |
 | `CONDUCTOR_SERVER_URL` (worker env, fixed; config `conductor.base_url`) | `https://worker.hecvncomex.com/api` | [V] v3 fixed endpoint / [P] |
-| `WORKER_MANAGEMENT_URL` (worker env, fixed; config `registration.management_url`; human verification origin, not called by worker) | `https://conductor.hecvncomex.com/workers` | [V] v3 fixed endpoint / [P] |
+| `WORKER_MANAGEMENT_URL` (worker env, fixed; config `registration.management_url`; human verification and operator registry listing, not used by the worker runtime) | `https://conductor.hecvncomex.com/workers` | [V] v3 fixed endpoint / [P] |
 | `WORKER_REGISTRATION_URL` (worker env, fixed; config `registration.base_url`) | `https://worker.hecvncomex.com/registration` | [V] v3 fixed endpoint / [P] |
 | `WORKER_HEARTBEAT_URL` (worker env, fixed; config `conductor.heartbeat_url`) | `https://worker.hecvncomex.com/heartbeat/v1` | [V] v3 fixed endpoint / [P] |
 | `WM_WORKER_BASE_URL` (Worker Management server env, NOT worker env; generates exchange `server_url`/`heartbeat_url`/`registration_url`; must agree with fixed worker endpoints) | `https://worker.hecvncomex.com` | [V] C-16 / [P] |

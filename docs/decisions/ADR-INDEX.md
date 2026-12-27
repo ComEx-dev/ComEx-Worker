@@ -50,7 +50,7 @@ there; worker docs link them where relevant. [P expected files] / [V] brief §85
 | ADR-0008 | Single-writer reconciler with advisory lock, atomic rename, activation verification | Activation verification leaves the new credential `pending` and enrollment `ready`; only exchange makes the credential/worker `active` (rotation marks old `superseded` with overlap). APISIX consumer whitelists include pending/active/superseded rendered names. |
 | ADR-0009 | Conductor remains workflow authority; network-private integration; adapter enforces task ownership | W-06 ownership/claim-next/no ack. |
 | ADR-0010 | Repository boundaries create ComEx-Conductor; `comex-worker-cli` superseded | Freeze legacy worker CLI approval; W-01 compatibility. |
-| ADR-0011 | Cloudflare Access JWT + RBAC in WM; preserve native admin Access+Basic via APISIX | Worker never calls management/Access; CLI displays verification URL only. |
+| ADR-0011 | Cloudflare Access JWT + RBAC in WM; preserve native admin Access+Basic via APISIX | Worker runtime never calls management/Access; the operator CLI uses Access for the explicit read-only registry listing. |
 | ADR-0012 | Dagster automation separate APISIX consumer API key on internal ops network; public conductor-api deferred | Worker does not use automation consumer/ops host. |
 | ADR-0013 | TLS terminates at Traefik; APISIX internal HTTP; no published ports | Worker HTTPS/TLS verification still at Traefik edge; HTTP/1.1. |
 | ADR-0014 | Separate management database/role on existing PostgreSQL; backups/retention | Platform DB only; worker local SQLite unchanged. |
