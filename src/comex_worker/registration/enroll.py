@@ -224,6 +224,7 @@ def enroll_worker(
                 pass
         active_client.wait_for_ready(session, deadline=deadline)
         exchange = active_client.exchange_once(session)
+        active_client.verify_api_key(exchange.worker_id, exchange.api_key)
         record = build_credential_record(exchange)
         try:
             credential_store.write(record)

@@ -290,17 +290,24 @@ class RegistrationClient:
         interval = max(0.0, session.interval_seconds)
         delay = interval
         poll_failures = 0
+        last_transient: NetworkError | None = None
+
+        def deadline_error() -> NetworkError | ConflictError:
+            if last_transient is not None:
+                return last_transient
+            return self._expired_error(session, deadline)
+
         while True:
             now = self._monotonic()
             if now >= min(session.expires_at, deadline):
-                raise self._expired_error(session, deadline)
+                raise deadline_error()
             if delay > 0:
                 remaining = min(session.expires_at, deadline) - now
                 if remaining <= 0:
-                    raise self._expired_error(session, deadline)
+                    raise deadline_error()
                 self.sleep(min(delay, remaining))
                 if self._monotonic() >= min(session.expires_at, deadline):
-                    raise self._expired_error(session, deadline)
+                    raise deadline_error()
             session.attempts += 1
             try:
                 response = self._post(
@@ -308,8 +315,9 @@ class RegistrationClient:
                     body={"enrollment_id": session.enrollment_id},
                     headers={"X-Enrollment-Secret": session.device_secret},
                 )
-            except NetworkError:
+            except NetworkError as exc:
                 poll_failures += 1
+                last_transient = exc
                 delay = self._backoff(poll_failures, interval, self._registration.poll_max_seconds)
                 continue
             if response.status_code == 200:
@@ -319,6 +327,7 @@ class RegistrationClient:
                     raise NetworkError(
                         "Registration server returned an invalid enrollment status"
                     ) from exc
+                last_transient = None
                 session.state = status.state
                 if status.interval is not None:
                     session.interval_seconds = float(status.interval)
@@ -349,6 +358,7 @@ class RegistrationClient:
             if status_code == 409 and error_code == "ENROLLMENT_NOT_READY":
                 retry_after = self._retry_after(response, 5.0) or 5.0
                 delay = max(interval, retry_after)
+                last_transient = None
                 continue
             if status_code == 429:
                 if error_code == "ENROLLMENT_LOCKED":
@@ -359,6 +369,10 @@ class RegistrationClient:
                         retryable=False,
                     )
                 poll_failures += 1
+                text = f"Enrollment status failed (HTTP 429, {error_code or 'RATE_LIMITED'})"
+                if _message:
+                    text += f": {_message}"
+                last_transient = NetworkError(text, retryable=True, request_id=_request_id)
                 retry_after_value: float | None = self._retry_after(response, None)
                 delay = self._backoff(
                     poll_failures,
@@ -369,6 +383,13 @@ class RegistrationClient:
                 continue
             if status_code == 503 or status_code >= 500:
                 poll_failures += 1
+                text = f"Enrollment status failed (HTTP {status_code}"
+                if error_code:
+                    text += f", {error_code}"
+                text += ")"
+                if _message:
+                    text += f": {_message}"
+                last_transient = NetworkError(text, retryable=True, request_id=_request_id)
                 retry_after_value = self._retry_after(response, None)
                 delay = self._backoff(
                     poll_failures,
@@ -674,11 +695,7 @@ class RegistrationClient:
                 "The new API key was denied during verification (HTTP 403); "
                 "the current credential record was kept."
             )
-        raise NetworkError(
-            f"New API key verification failed (HTTP {response.status_code}); "
-            "the current credential record was kept.",
-            retryable=False,
-        )
+        self._raise_http_error(response, operation="New API key verification")
 
     def unregister(
         self,

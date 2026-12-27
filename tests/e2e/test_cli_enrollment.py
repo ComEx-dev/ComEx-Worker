@@ -17,6 +17,7 @@ from comex_worker.core.constants import (
     CANONICAL_REGISTRATION_URL,
     CANONICAL_SERVER_URL,
 )
+from comex_worker.core.errors import AuthenticationError
 from comex_worker.credentials.store import CredentialRecord, CredentialStore, fingerprint_for
 from comex_worker.registration.client import RegistrationClient
 from comex_worker.supervisor.lock import InstanceLock
@@ -189,6 +190,18 @@ def test_cli_register_headless_installs_credential_and_shows_metadata(
     _install_happy(fake_registration)
     browser_calls: list[str] = []
     monkeypatch.setattr("webbrowser.open", lambda url: browser_calls.append(url) or True)
+    verify_calls: list[tuple[str, str]] = []
+
+    def fake_verify(
+        self: RegistrationClient,
+        worker_id: str,
+        api_key: str,
+        *,
+        task_type: str | None = None,
+    ) -> None:
+        verify_calls.append((worker_id, api_key))
+
+    monkeypatch.setattr(RegistrationClient, "verify_api_key", fake_verify)
 
     result = _invoke(config_path, "register", "--headless")
     assert result.exit_code == 0, result.output
@@ -198,6 +211,7 @@ def test_cli_register_headless_installs_credential_and_shows_metadata(
     assert data["fingerprint"] == fingerprint_for(API_KEY)
     assert data["config_updated"] is True
     assert browser_calls == []
+    assert verify_calls == [(WORKER_ID, API_KEY)]
     combined = result.stdout + result.stderr
     assert USER_CODE in result.stderr
     assert VERIFICATION_URI in result.stderr
@@ -229,6 +243,33 @@ def test_cli_register_headless_installs_credential_and_shows_metadata(
     for call in fake_registration.operations("status") + fake_registration.operations("exchange"):
         assert call["headers"]["x-enrollment-secret"] == DEVICE_SECRET
         assert call["body"] == {"enrollment_id": ENROLLMENT_ID}
+
+
+def test_cli_register_probe_failure_installs_no_credential(
+    tmp_path: Path,
+    fake_registration: FakeRegistrationServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path, credential_path = _project(tmp_path, fake_registration)
+    _install_happy(fake_registration)
+
+    def failing_verify(
+        self: RegistrationClient,
+        worker_id: str,
+        api_key: str,
+        *,
+        task_type: str | None = None,
+    ) -> None:
+        raise AuthenticationError("New API key was rejected during verification (HTTP 401)")
+
+    monkeypatch.setattr(RegistrationClient, "verify_api_key", failing_verify)
+    result = _invoke(config_path, "register", "--headless")
+    assert result.exit_code == 6
+    payload = json.loads(result.stdout)
+    assert payload["error"]["code"] == "E_AUTH"
+    assert not credential_path.exists()
+    assert load_config(config_path).registration.worker_id is None
+    assert API_KEY not in result.output
 
 
 def test_cli_register_rejected_leaves_no_credential(
