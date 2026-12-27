@@ -3,6 +3,14 @@
 All notable changes to ComEx-Worker are recorded here. The format follows Keep
 a Changelog and the project uses semantic versioning.
 
+## [Unreleased]
+
+### Fixed
+
+- Applied pinned Ruff formatting to the doctor and unregister endpoint tests.
+- Make the doctor integration test for an unreachable gateway independent of
+  operating-system connection refusal timing.
+
 ## [0.4.0] - 2026-12-28
 
 ### Changed
@@ -163,11 +171,6 @@ a Changelog and the project uses semantic versioning.
   SQL policy `inline_max_bytes` now defaults to 32768 (maximum 61440,
   migrating from 1 MiB) and oversized results fail with `E_RESOURCE_LIMIT`
   directing operators to `comex.sql.extract` or artifact destinations.
-
-### Fixed
-
-- Restored the Linux and Windows CI formatter checks by applying pinned Ruff
-  formatting to the doctor and unregister endpoint tests.
 
 ## [0.1.0] - 2026-12-25
 

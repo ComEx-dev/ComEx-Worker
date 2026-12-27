@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import asyncio
+import errno
 import json
 import threading
 import uuid
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -12,13 +15,7 @@ import pytest
 from typer.testing import CliRunner
 
 from comex_worker.cli.app import app
-from tests.helpers import (
-    env_for_config,
-    free_port,
-    slot_credential_path,
-    write_credential,
-    write_project,
-)
+from tests.helpers import env_for_config, slot_credential_path, write_credential, write_project
 
 runner = CliRunner()
 
@@ -340,8 +337,25 @@ def test_doctor_preflight_failure_fails_tls_check(
     _assert_auth_request(gateway.requests[1])
 
 
-def test_doctor_preflight_unreachable_fails_tls_check(tmp_path: Path) -> None:
-    port = free_port()
+def test_doctor_preflight_unreachable_fails_tls_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway_host, gateway_port = "127.0.0.1", 8080
+    create_connection = asyncio.BaseEventLoop.create_connection
+
+    async def refuse_gateway_connection(
+        loop: asyncio.BaseEventLoop,
+        protocol_factory: Callable[[], asyncio.BaseProtocol],
+        host: str | None = None,
+        port: int | None = None,
+        **kwargs: Any,
+    ) -> tuple[asyncio.Transport, asyncio.BaseProtocol]:
+        if (host, port) == (gateway_host, gateway_port):
+            raise ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused")
+        return await create_connection(loop, protocol_factory, host, port, **kwargs)
+
+    # Refuse the dial shared by the raw TCP check and HTTP probes, before the OS can time out.
+    monkeypatch.setattr(asyncio.BaseEventLoop, "create_connection", refuse_gateway_connection)
     base_credential_path = (tmp_path / "credentials" / "credential.json").resolve()
     credential_path = slot_credential_path(base_credential_path)
 
@@ -351,11 +365,11 @@ def test_doctor_preflight_unreachable_fails_tls_check(tmp_path: Path) -> None:
         conductor.pop("username")
         conductor.pop("password_ref")
         conductor["credential_ref"] = f"file:{base_credential_path}"
-        conductor["connect_timeout_seconds"] = 0.5
+        conductor["trust_env"] = False
         raw["registration"] = {"worker_id": WORKER_ID}
 
     config_path = write_project(
-        tmp_path, conductor_url=f"http://127.0.0.1:{port}/api", mutate=mutate
+        tmp_path, conductor_url=f"http://{gateway_host}:{gateway_port}/api", mutate=mutate
     )
     write_credential(credential_path, worker_id=WORKER_ID, api_key=API_KEY)
     credential_before = credential_path.read_bytes()
@@ -366,6 +380,7 @@ def test_doctor_preflight_unreachable_fails_tls_check(tmp_path: Path) -> None:
     data = _result(result)
     assert data["healthy"] is False
     checks = _checks(data)
+    assert checks["tcp_conductor"]["status"] == "fail"
     assert checks["tls_conductor"]["status"] == "fail"
     assert checks["tls_conductor"]["cause"] == "connect"
     assert checks["conductor_auth"]["status"] == "fail"
