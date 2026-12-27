@@ -588,6 +588,22 @@ returns 1 for any failed check.
 
 ## 10. Credential rotation, backup and recovery
 
+#### Enrollment verification after narrower approval
+
+`comex-worker register` exchanges the enrollment once, then verifies the new
+key with a count-zero poll for the first task type of the first configured
+worker. If approval omitted that task type, the gateway returns
+`403 TASK_TYPE_NOT_ALLOWED`. The CLI exits with `E_AUTHORIZATION` (3) without
+installing the credential or changing the config. The exchange already consumed
+the enrollment, so do not reuse it.
+
+1. Align `workers[].task_types` with the approved policy, or arrange approval
+   for the task types this instance needs.
+2. Ask an administrator to revoke the server-side worker in Worker Management
+   using the worker ID from the error. Local `unregister` cannot revoke it
+   because the new key was not installed.
+3. Run `comex-worker register` for a fresh enrollment.
+
 #### API-key rotation and unregister
 
 - Admin opens a rotation request in Worker Management (`POST /workers/api/v1/workers/{worker_id}/rotate`), then the operator runs `comex-worker register --rotate` on the enrolled host. The CLI authenticates with the current API key, polls the rotation enrollment, exchanges once, verifies the new key with a count=0 poll, and atomically replaces the credential record with the old key retained only for the bounded overlap window. Default writable stores hot-reload at the next credentialed request; static read-only systemd/Docker secret mounts require replacing the secret and restarting the service/container.

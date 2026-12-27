@@ -3,6 +3,15 @@
 All notable changes to ComEx-Worker are recorded here. The format follows Keep
 a Changelog and the project uses semantic versioning.
 
+## [Unreleased]
+
+### Fixed
+
+- `comex-worker register` now identifies the unapproved task type when the
+  post-exchange probe returns `403 TASK_TYPE_NOT_ALLOWED`. It explains how to
+  align local task types with approval, revoke the server-side worker, and
+  enroll again without installing the new credential or changing config.
+
 ## [0.3.1] - 2026-12-28
 
 ### Upgrade notes

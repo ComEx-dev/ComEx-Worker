@@ -16,6 +16,7 @@ from pydantic import ValidationError
 from comex_worker import __version__
 from comex_worker.core.config import AppConfig, load_config
 from comex_worker.core.errors import (
+    AuthorizationError,
     ConflictError,
     RequestValidationError,
     StorageError,
@@ -26,7 +27,7 @@ from comex_worker.credentials.store import (
     PreviousCredential,
     fingerprint_for,
 )
-from comex_worker.registration.client import RegistrationClient
+from comex_worker.registration.client import RegistrationClient, VerificationTaskTypeNotAllowed
 from comex_worker.registration.models import (
     EnrollmentRequest,
     EnrollmentSession,
@@ -224,7 +225,18 @@ def enroll_worker(
                 pass
         active_client.wait_for_ready(session, deadline=deadline)
         exchange = active_client.exchange_once(session)
-        active_client.verify_api_key(exchange.worker_id, exchange.api_key)
+        try:
+            active_client.verify_api_key(exchange.worker_id, exchange.api_key)
+        except VerificationTaskTypeNotAllowed as exc:
+            raise AuthorizationError(
+                f"The configured task type '{exc.task_type}' was not approved "
+                "(HTTP 403 TASK_TYPE_NOT_ALLOWED). The enrollment exchange succeeded and cannot "
+                "be repeated. No credential was installed and configuration was not changed. "
+                "Align workers[].task_types with the approved policy or arrange approval for the "
+                "task types you need. Ask an administrator to revoke worker "
+                f"{exchange.worker_id} in Worker Management, then run 'comex-worker register' "
+                "for a fresh enrollment."
+            ) from exc
         record = build_credential_record(exchange)
         try:
             credential_store.write(record)
