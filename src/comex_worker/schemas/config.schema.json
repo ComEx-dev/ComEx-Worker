@@ -478,9 +478,6 @@
           "type": "string"
         }
       },
-      "required": [
-        "state_dir"
-      ],
       "title": "HostConfig",
       "type": "object"
     },

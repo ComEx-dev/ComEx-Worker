@@ -59,7 +59,9 @@ worker credential does not exist today; the Basic identity is shared per host.
      credentials\`, scoped to the dedicated service account, NTFS ACL restricted
      to service account + Administrators; existing `dpapi:` user-scope resolver
      extended with protect/unprotect for service identity.
-   - Linux: `/var/lib/comex-worker/<instance>/credentials/credential.json`,
+   - Linux: `$HOME/.comex/credentials/credential.json` (non-default instance:
+     `$HOME/.comex/credentials/<instance>/credential.json`; service `HOME` is
+     `/var/lib/comex-worker/<instance>`),
      directory 0700, file 0600, owned by the `comex-worker` service user;
      optionally systemd `LoadCredential` (`systemd:<name>`) for initial/static
      keys.

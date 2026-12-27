@@ -55,7 +55,7 @@ if ! id "${SERVICE_USER}" >/dev/null 2>&1; then
 fi
 
 install -d -m 0755 -o root -g root "${CONFIG_DIR}" "${QUERIES_DIR}" "${CONFIG_DIR}/trust"
-install -d -m 0700 -o "${SERVICE_USER}" -g "${SERVICE_GROUP}" "${STATE_DIR}" "${STATE_DIR}/credentials" "${ARTIFACTS_DIR}"
+install -d -m 0700 -o "${SERVICE_USER}" -g "${SERVICE_GROUP}" "${STATE_DIR}" "${HOME_CONFIG_DIR}/credentials" "${ARTIFACTS_DIR}"
 install -d -m 0755 -o "${SERVICE_USER}" -g "${SERVICE_GROUP}" "${HOME_CONFIG_DIR}"
 install -d -m 0750 -o "${SERVICE_USER}" -g "${SERVICE_GROUP}" "${LOG_DIR}/${INSTANCE_ID}"
 install -d -m 0755 "${INSTALL_DIR}"

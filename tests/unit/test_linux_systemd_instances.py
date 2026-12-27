@@ -59,9 +59,12 @@ def test_host_instance_id_defaults_and_validates(tmp_path: Path) -> None:
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux credential path")
 def test_default_credential_path_is_per_instance(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("COMEX_WORKER_CREDENTIAL_PATH", raising=False)
-    assert default_credential_path(environ={}, instance_id="sales-a") == Path(
-        "/var/lib/comex-worker/sales-a/credentials/credential.json"
-    )
+    assert default_credential_path(
+        environ={"HOME": "/home/example"}, instance_id="sales-a"
+    ) == Path("/home/example/.comex/credentials/sales-a/credential.json")
+    assert default_credential_path(
+        environ={"HOME": "/home/example"}, instance_id="default"
+    ) == Path("/home/example/.comex/credentials/credential.json")
     assert default_credential_path(
         environ={"COMEX_WORKER_CREDENTIAL_PATH": "/custom/c.json"}
     ) == Path("/custom/c.json")
@@ -165,7 +168,7 @@ def test_systemd_install_uninstall_dry_run_plans_per_instance(
     assert install["unit_name"] == "comex-worker@sales-a.service"
     assert install["unit_path"] == str(unit_dir / "comex-worker@sales-a.service")
     assert install["state_dir"] == str(dev_project.config.host.state_dir)
-    assert install["credential_path"] == "/var/lib/comex-worker/sales-a/credentials/credential.json"
+    assert install["credential_path"] == str(default_credential_path(instance_id="sales-a"))
     assert install["control_port"] == config.supervisor.control_port
     assert "enable comex-worker@sales-a.service" in " ".join(install["commands"])
     assert "self-container" not in install

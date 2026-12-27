@@ -36,6 +36,22 @@ def test_dev_config_resolves_relative_paths_and_env(tmp_path: Path) -> None:
     assert config.conductor.base_url == "http://127.0.0.1:9999/api"
 
 
+def test_state_dir_defaults_to_comex_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from comex_worker.core.paths import comex_home
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    path = write_project(tmp_path / "project")
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    raw["host"].pop("state_dir")
+    path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+    config = load_config(path)
+    assert config.host.state_dir == (tmp_path / ".comex" / "state").resolve()
+    assert comex_home({"USERPROFILE": "/home/admin"}) == Path("/home/admin/.comex")
+    assert comex_home({"HOME": "/home/admin", "USERPROFILE": "/other"}) == Path(
+        "/home/admin/.comex"
+    )
+
+
 def test_missing_env_without_default_is_config_error(tmp_path: Path) -> None:
     raw = dev_config(tmp_path)
     raw["conductor"]["base_url"] = "${MISSING_CONDUCTOR_URL}"

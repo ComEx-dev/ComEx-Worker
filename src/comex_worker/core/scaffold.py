@@ -8,6 +8,7 @@ import yaml
 from comex_worker.core.constants import CANONICAL_SERVER_URL, default_config_path
 from comex_worker.core.errors import ConflictError
 from comex_worker.core.identity import load_or_create_host_identity
+from comex_worker.core.paths import comex_home
 
 
 def dev_config(root: Path, *, environment: str = "development") -> dict[str, Any]:
@@ -170,7 +171,7 @@ def dev_template() -> dict[str, Any]:
 
 def init_project(*, force: bool = False) -> dict[str, Any]:
     config_path = default_config_path()
-    root = config_path.parent
+    root = comex_home()
     query_path = root / "queries" / "demo_sales_extract.yaml"
     env_path = root / ".env.example"
     if not force:

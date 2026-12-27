@@ -151,7 +151,8 @@ its service is `ComExWorker-<instance>` and its config pointer is
 
 Enrol the instance and write the DPAPI credential **as the service account** so
 the blob is protected for that account/profile (the credential file lives under
-`...\instances\<instance>\credentials\credential.json.dpapi`; credentials are
+`%USERPROFILE%\.comex\credentials\<instance>\credential.json.dpapi`
+(non-default instance; `default` has no `<instance>` folder); credentials are
 excluded from backups; recovery is re-enrollment).
 
 Install and start the SCM service (dedicated account password is prompted and
@@ -230,7 +231,7 @@ environment file template, then calls `service install`. Standard paths are:
 | config | `/var/lib/comex-worker/<instance>/.comex/config.yaml` (0640 root:<group>) |
 | env | `/etc/comex-worker/<instance>.env` (0600 root:<group>) |
 | state | `/var/lib/comex-worker/<instance>` (0700 `<account>:<group>`) |
-| credential | `/var/lib/comex-worker/<instance>/credentials/credential.json` (dir 0700, file 0600) |
+| credential | `/var/lib/comex-worker/<instance>/.comex/credentials/credential.json` (dir 0700, file 0600) |
 | logs | journald identifier `comex-worker-<instance>`; optional `/var/log/comex-worker/<instance>/comex-worker.log` |
 | control/health/metrics | `127.0.0.1:<supervisor.control_port>`, explicit and unique per host instance |
 
@@ -275,7 +276,7 @@ reboot; `systemctl stop` drains workers before exit. Health `/health` and
 
 The worker API key is never placed in the unit, environment file, command line
 or journald. Enroll into the per-instance store (`credential:default` resolves
-to `/var/lib/comex-worker/<instance>/credentials/credential.json`), or use the
+to `/var/lib/comex-worker/<instance>/.comex/credentials/credential.json`), or use the
 static systemd credential alternative:
 
 ```yaml
@@ -632,7 +633,7 @@ returns 1 for any failed check.
 - Code release: run full CI, build wheel/container, validate schemas/metadata,
   update changelog/ADRs; pin container by digest for deployment. Package,
   package `__version__`, `core/constants.py` `VERSION` and `pyproject.toml`
-  must report the same version (`0.2.0` currently); `comex-worker version`
+  must report the same version (`0.3.1` currently); `comex-worker version`
   prints the contract version and supported worker window.
 - Conductor upgrade: re-validate routes, `count=0` semantics, poll timeout limit,
   `update-v2` behavior and task result fields; run compatibility tests and

@@ -33,6 +33,7 @@ from comex_worker.core.constants import (
 )
 from comex_worker.core.errors import ConfigError
 from comex_worker.core.parameters import ParameterSpec, validate_schema_table
+from comex_worker.core.paths import comex_home
 from comex_worker.security.secrets import validate_secret_ref
 
 _ENV_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
@@ -133,7 +134,7 @@ class HostConfig(BaseModel):
     instance_id: str = "default"
     name: str | None = None
     environment: Environment = "production"
-    state_dir: ConfigPath
+    state_dir: ConfigPath = Field(default_factory=lambda: comex_home() / "state")
     queries_dir: OptionalConfigPath = None
     service_account: str | None = None
     service_group: str | None = None

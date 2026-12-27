@@ -27,7 +27,7 @@ from comex_worker.registration.models import ExchangeResponse
 
 
 def test_release_versions_are_pinned_and_consistent() -> None:
-    assert VERSION == "0.3.0"
+    assert VERSION == "0.3.1"
     assert __version__ == VERSION
     assert CONTRACT_VERSION == "1.0.0"
     assert SUPPORTED_WORKER_VERSION_MIN == "0.2.0"

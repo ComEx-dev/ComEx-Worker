@@ -3,6 +3,30 @@
 All notable changes to ComEx-Worker are recorded here. The format follows Keep
 a Changelog and the project uses semantic versioning.
 
+## [0.3.1] - 2026-12-28
+
+### Upgrade notes
+
+- The default credential store (`conductor.credential_ref: credential:default`)
+  now resolves under the per-user `.comex` root:
+  `~/.comex/credentials/credential.json` on POSIX and
+  `%USERPROFILE%\.comex\credentials\credential.json.dpapi` on Windows; a
+  non-default `host.instance_id` uses `credentials/<instance>/` below that root.
+  Existing credential files at the old platform paths are not read
+  automatically: stop the worker, move the file to the new path keeping its
+  mode/owner (0600), or re-enroll with `comex-worker unregister` then
+  `comex-worker register`. A DPAPI blob must stay under the same Windows user
+  account. Docker keeps the `COMEX_WORKER_CREDENTIAL_PATH` override.
+- `host.state_dir` now defaults to `~/.comex/state` when omitted; existing
+  configs with explicit paths keep using them.
+
+### Changed
+
+- Added `comex_home()` (`<home>/.comex`) as the single resolved per-user root
+  for config, credentials, state, queries, artifacts and logs; the CLI default
+  credential path, config path, `init` scaffold and default state dir all use
+  it.
+
 ## [0.3.0] - 2026-12-28
 
 ### Upgrade notes

@@ -39,7 +39,9 @@ def _windows_project(tmp_path: Path, instance: str, **mutate_values: Any) -> tup
     return path, load_config(path)
 
 
-def test_instance_id_defaults_and_validates(tmp_path: Path) -> None:
+def test_instance_id_defaults_and_validates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     path = write_project(tmp_path)
     config = load_config(path)
     assert config.host.instance_id == "default"
@@ -48,25 +50,23 @@ def test_instance_id_defaults_and_validates(tmp_path: Path) -> None:
             tmp_path / "bad", mutate=lambda raw: raw["host"].update({"instance_id": "Bad_ID"})
         )
         load_config(bad_path)
-    from comex_worker.security.credentials import windows_credential_path
-
-    assert windows_credential_path(str(tmp_path), "sales-a") == (
-        tmp_path
-        / "ComEx"
-        / "Worker"
-        / "instances"
-        / "sales-a"
-        / "credentials"
-        / "credential.json.dpapi"
+    assert (
+        default_credential_path(
+            environ={"USERPROFILE": str(tmp_path)}, windows=True, instance_id="sales-a"
+        )
+        == tmp_path / ".comex" / "credentials" / "sales-a" / "credential.json.dpapi"
     )
     expected_default = (
-        windows_credential_path(os.environ.get("PROGRAMDATA", r"C:\ProgramData"), "sales-a")
+        tmp_path / ".comex" / "credentials" / "sales-a" / "credential.json.dpapi"
         if os.name == "nt"
-        else Path("/var/lib/comex-worker/sales-a/credentials/credential.json")
+        else Path.home() / ".comex" / "credentials" / "sales-a" / "credential.json"
     )
+    if os.name == "nt":
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
     assert default_credential_path(instance_id="sales-a") == expected_default
-    store = CredentialStore.from_ref("credential:default", instance_id="sales-a")
-    assert store.path == expected_default
+    assert CredentialStore.from_ref("credential:default", instance_id="sales-a").path == (
+        expected_default
+    )
 
 
 def test_windows_instance_paths_are_isolated(

@@ -146,14 +146,17 @@ is also accepted. No literal key syntax is accepted in YAML. [P]
 
 | Platform | Default path | Protection |
 |---|---|---|
-| Linux | `/var/lib/comex-worker/<instance>/credentials/credential.json` | dir 0700, file 0600, owner `comex-worker` or `comex-worker-<instance>` |
+| POSIX (user default) | `~/.comex/credentials/credential.json`; non-default instance: `~/.comex/credentials/<instance>/credential.json` | dir 0700, file 0600, owner of the running user |
+| Windows (user default) | `%USERPROFILE%\.comex\credentials\credential.json.dpapi`; non-default instance: `...\credentials\<instance>\credential.json.dpapi` | DPAPI user-scope + ACL |
+| Linux service (HOME = state dir) | `/var/lib/comex-worker/<instance>/.comex/credentials/credential.json` | dir 0700, file 0600, owner `comex-worker` or `comex-worker-<instance>` |
 | Linux (systemd credential) | `$CREDENTIALS_DIRECTORY/<name>` (read-only) | systemd-managed; initial/static key only |
-| Windows | `C:\ProgramData\ComEx\Worker\instances\<instance>\credentials\credential.json.dpapi` | DPAPI user-scope for the instance service account + ACL |
-| Docker | `/var/lib/comex-worker/credentials/credential.json` on writable volume | 0600 UID/GID 10001, volume owned by service |
+| Docker | `/var/lib/comex-worker/credentials/credential.json` on writable volume (via `COMEX_WORKER_CREDENTIAL_PATH`) | 0600 UID/GID 10001, volume owned by service |
 | Docker (mounted secret) | `/run/secrets/comex-worker-credential` (read-only) | orchestrator-managed; restart to rotate |
 
-`<instance>` is the local supervisor instance identifier from config; the
-server-issued `worker_id` is stored inside the record and in config. One
+All per-user defaults resolve through `comex_home()` (`Path.home() / ".comex"`,
+Windows `USERPROFILE` or POSIX `HOME`). `<instance>` is the local supervisor
+instance identifier from config; the server-issued `worker_id` is stored inside
+the record and in config. One
 enrolled worker identity + one API key belongs to one supervisor instance
 (OS service or container); multiple local `workers[]` entries under that
 supervisor are task-execution entries and share this single record. Multiple
