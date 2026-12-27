@@ -57,8 +57,9 @@ Edit at least:
 
 - `host.environment: production`, `host.state_dir`, `host.queries_dir` and
   `host.service_account` (must match the account used by the service);
-- `conductor.base_url: https://worker.hecvncomex.com/api`, `username`,
-  `password_ref`, `expected_auth_realm: ComEx worker`, `verify: true`,
+- `conductor.base_url: https://worker.hecvncomex.com/api`, `auth_mode`
+  (`api_key` with `credential_ref: credential:default`, or `basic` with
+  `username` and `password_ref` during the migration window), `verify: true`,
   `http2: false`, and `ca_bundle` when an approved corporate bundle is required;
 - `resources`, `sql_policies`, `storage.destinations` and query templates;
 - `workers[].id`, `task_types`, `concurrency`, `resources` and `policies`.
@@ -281,7 +282,7 @@ worker `ready: true` with `conductor_connected: true`, heartbeat age below
 |---|---|---|
 | `tls_conductor` got `404` instead of `401` | `GET /api/tasks/poll/batch/{taskType}` through the gateway | Gateway/proxy is missing the poll route; escalate to the gateway owner. `POST /api/tasks` and `/api/tasks/update-v2` returning `401` only proves update routes exist. |
 | `tls_conductor` TLS failure | CA bundle / system trust, TLS verification stayed enabled, HTTP/1.1 | Install the approved issuing chain; never disable verification. |
-| `tls_conductor` realm mismatch | `expected_auth_realm` versus `WWW-Authenticate` header | Set `expected_auth_realm: ComEx worker` (or the configured gateway realm). |
+| `tls_conductor` category `basic_auth_challenge` | Gateway returned a Basic-auth challenge while `conductor.auth_mode` is `api_key` | Fix the gateway route to use APISIX key-auth, or set `auth_mode: basic` with `username` and `password_ref` during the migration window. |
 | `conductor_auth` failed | Username and password secret present in the service environment | Verify the gateway htpasswd identity and `password_ref`; never print the password. |
 | `dns_conductor`/`tcp_conductor` failed | Host DNS and outbound HTTPS/1.1 policy | Allow egress to `worker.hecvncomex.com:443`; do not bypass the approved proxy. |
 | SQL check failed | ODBC Driver 18, OS trust store, read-only login, grants | Fix driver/trust/login/grants; `TrustServerCertificate` stays disabled. |
