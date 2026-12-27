@@ -164,6 +164,11 @@ a Changelog and the project uses semantic versioning.
   migrating from 1 MiB) and oversized results fail with `E_RESOURCE_LIMIT`
   directing operators to `comex.sql.extract` or artifact destinations.
 
+### Fixed
+
+- Restored the Linux and Windows CI formatter checks by applying pinned Ruff
+  formatting to the doctor and unregister endpoint tests.
+
 ## [0.1.0] - 2026-12-25
 
 ### Added
