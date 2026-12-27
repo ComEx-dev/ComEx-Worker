@@ -461,7 +461,9 @@ async def _network_checks(
                         "identity, and the task type is allowed for this worker."
                     ),
                     owner="corporate-it",
-                    retryable=auth.status_code is None or auth.status_code >= 500,
+                    retryable=auth.status_code is None
+                    or auth.status_code == 429
+                    or auth.status_code >= 500,
                 )
         finally:
             await client.aclose()
