@@ -98,7 +98,9 @@ target [P].
 ### 8.1 Current command surface (verified)
 
 Global options: `--config/-c PATH` (default `comex-worker.yaml`, env
-`COMEX_WORKER_CONFIG`), `--json`. [V] `cli/app.py:94-106`.
+`COMEX_WORKER_CONFIG`), `--json` (before the command). [V] `cli/app.py`.
+
+Usable commands:
 
 | Command | Purpose | Status |
 |---|---|---|
@@ -110,44 +112,52 @@ Global options: `--config/-c PATH` (default `comex-worker.yaml`, env
 | `support-bundle [--offline] [--skip-sql] [-o PATH]` | Redacted JSON support bundle: config references, platform facts, doctor + network facts/timings | [V] |
 | `server register NAME --base-url --username --password-ref` | Store a Conductor server entry | [V] |
 | `server switch NAME` | Select active server | [V] |
+| `register [--rotate] [--headless\|--no-browser] [--timeout SECONDS]` | Enroll the worker (URL/user code, poll, exchange, install) or rotate the current credential | [V] |
+| `unregister [--reason TEXT]` | Revoke the server credential and wipe local state after acceptance | [V] |
+| `status [--instance ID]` / `list [--instance ID]` | Show local identity and credential metadata; never the API key | [V] |
 | `host status` / `host inspect` | Supervisor/host state | [V] |
 | `worker list/start/stop/restart/drain/scale/inspect` | Per-worker control through supervisor | [V] |
 | `worker add WORKER_ID` | Add local worker-list entry to active server's config (NOT enrollment; renamed from `worker register`) | [V] |
-| `worker register WORKER_ID` | Retired; fails non-zero without changing config and points to `worker add` / top-level `register` | [V] |
-| `register`, `unregister`, `start`, `stop`, `restart`, `status`, `list` (top-level) | Reserved names shown in `--help`; currently fail with `E_WORKER_RUNTIME` and point to the nested command; no credential/config mutation | [V] |
 | `supervisor run` | Foreground supervisor (service/container entry) | [V] |
-| `service install/uninstall/status [--dry-run]` | OS service management | [V] |
-| `logs`, `metrics` | Log tail and Prometheus text | [V] |
+| `service install/uninstall/status/start/stop/restart` | OS service management (Windows and systemd Linux) | [V] |
+| `service preflight/upgrade/rollback` | Windows service preflight, upgrade backup/restart, rollback | [V] |
+| `logs [-n N] [-f] [--worker ID] [--level LEVEL] [--request-id ID]`, `metrics` | Log tail and Prometheus/JSON metrics | [V] |
 | `sql validate`, `sql probe` | SQL policy validation and read-only probe | [V] |
 | `task validate` | Validate a task request offline | [V] |
 | `benchmark [--profile]` | Synthetic benchmark | [V] |
+
+Not usable (do not count as ready):
+
+| Command | Status | Behavior |
+|---|---|---|
+| `start`, `stop`, `restart` (top-level) | Reserved stubs, not ready | Exit 5 `E_WORKER_RUNTIME`; point to `worker start`/`worker stop`/`worker restart`; no credential/config mutation |
+| `worker register WORKER_ID` | Retired | Exit 2 `E_VALIDATION`; no config mutation; points to `worker add` |
 
 ### 8.2 Target top-level command surface (v3)
 
 | Command | Semantics | Mapping to current | Status |
 |---|---|---|---|
-| `comex-worker register` | Enroll this host/worker; request → display user code/URL → poll → exchange → install credential atomically | New; **replaces** semantic conflict of `worker register` | [P] |
-| `comex-worker register --rotate` | Start rotation for the currently authenticated worker ID | New | [P] |
-| `comex-worker unregister` | Authenticated `POST /registration/v1/unregister`, then wipe local credential after server acceptance | New | [P] |
-| `comex-worker start [--instance ID]` | Start supervisor/service; `--foreground` runs supervisor in foreground | Wraps `service start` / `supervisor run`; existing `worker start` stays for per-worker control | [P] |
-| `comex-worker stop [--instance ID]` | Graceful drain then stop supervisor/service | Wraps `worker drain`/`stop` + service stop | [P] |
-| `comex-worker restart [--instance ID]` | Stop/drain then start | Wraps `worker restart` | [P] |
-| `comex-worker status [--instance ID]` | Host/service/worker + enrollment/credential + WM heartbeat + Conductor connectivity summary | Extends `host status` + `worker list` | [P] |
-| `comex-worker list` | List configured local instances and, when reachable, WM-registered identity/status | Extends `worker list` | [P] |
-| `comex-worker doctor [--instance ID]` | Existing checks plus registration endpoint, heartbeat, API-key auth, credential store | Extends current `doctor` | [P] |
+| `comex-worker register` | Enroll this host/worker; request → display user code/URL → poll → exchange → install credential atomically | **Replaces** semantic conflict of `worker register` | [V] |
+| `comex-worker register --rotate` | Start rotation for the currently authenticated worker ID | New | [V] |
+| `comex-worker unregister` | Authenticated `POST /registration/v1/unregister`, then wipe local credential after server acceptance | New | [V] |
+| `comex-worker start [--instance ID]` | Start supervisor/service; `--foreground` runs supervisor in foreground | Reserved stub; existing `worker start` stays for per-worker control | Reserved; not ready |
+| `comex-worker stop [--instance ID]` | Graceful drain then stop supervisor/service | Reserved stub; existing `worker stop`/`worker drain` remain | Reserved; not ready |
+| `comex-worker restart [--instance ID]` | Stop/drain then start | Reserved stub; existing `worker restart` remains | Reserved; not ready |
+| `comex-worker status [--instance ID]` | Host/service/worker + enrollment/credential + WM heartbeat + Conductor connectivity summary | Local credential/config metadata; full summary still partial | [V] partial |
+| `comex-worker list` | List configured local instances and, when reachable, WM-registered identity/status | Local configured instance/worker metadata | [V] partial |
+| `comex-worker doctor [--instance ID]` | Existing checks plus registration endpoint, heartbeat, API-key auth, credential store | `doctor` active; `--instance` not implemented | [V] partial |
 
 Existing nested commands remain for compatibility and dense host operation:
 `config`, `host`, `worker`, `service`, `sql`, `task`, `server`, `supervisor`,
 plus `logs`, `metrics`, `benchmark`, `init`, `version`. [P]
 
-Current implementation (issue #7): `comex-worker --help` lists the target
-top-level commands; `register` (browser/headless enrollment, `--headless`/
-`--no-browser`, `--timeout`), `unregister`, `status` and `list` (credential
-metadata, never the API key) are active, while `start`, `stop`, `restart` and
-`register --rotate` remain reserved stubs that exit 5 (`E_WORKER_RUNTIME`) with
-the equivalent nested command named and no state change. The former local-list
-command is `worker add`; `worker register` is retired and fails with
-`E_VALIDATION` without mutating config. [V]
+Current implementation: `comex-worker --help` lists the target top-level
+commands; `register` (browser/headless enrollment and `--rotate`), `unregister`,
+`status` and `list` (credential metadata, never the API key) are active.
+`start`, `stop`, `restart` remain reserved stubs that exit 5
+(`E_WORKER_RUNTIME`) with the equivalent nested command named and no state
+change. The former local-list command is `worker add`; `worker register` is
+retired and fails with `E_VALIDATION` without mutating config. [V]
 
 ### 8.3 Multi-instance disambiguation
 

@@ -7,7 +7,7 @@ workers, and tracking their state.
 > **Ownership boundary.** Conductor is the source of truth for workflow and task
 > state. ComEx-Worker does not self-register task definitions with Conductor and
 > the worker gateway has no worker-registration or heartbeat API. The
-> `server register`, `server switch` and `worker register` commands manage
+> `server register`, `server switch` and `worker add` commands manage
 > local configuration bookkeeping only. Publish task definitions and workflows
 > through the approved Conductor admin endpoint
 > (`https://conductor.hecvncomex.com/api`), never through the worker gateway.
@@ -137,15 +137,16 @@ Re-validate the configuration after switching:
 uv run comex-worker --config ./local-dev/comex-worker.yaml config validate
 ```
 
-## 6. Register worker IDs
+## 6. Add worker IDs
 
 For every worker id configured under `workers:` in the YAML:
 
 ```bash
-uv run comex-worker --config ./local-dev/comex-worker.yaml worker register dev-worker-1
+uv run comex-worker --config ./local-dev/comex-worker.yaml worker add dev-worker-1
 ```
 
-`worker register` records the id under the active server's `workers` list. It
+`worker add` records the id under the active server's `workers` list. It is a
+local list entry, not server enrollment. It
 requires an active registered server (otherwise exits 2) and rejects duplicate
 ids (exit 5) or invalid ids (exit 2) without editing the file. Registration does
 not start the worker; start it in step 8.
