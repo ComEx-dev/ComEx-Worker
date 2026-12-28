@@ -24,7 +24,7 @@ from comex_worker.registration.enroll import (
     _safe_hostname,
     build_credential_record,
     detect_platform,
-    resolve_worker,
+    resolve_worker_route,
     update_registration_worker_id,
 )
 from comex_worker.registration.models import EnrollmentSession
@@ -52,8 +52,8 @@ def rotate_worker(
         raise RequestValidationError("--timeout must be a positive number of seconds")
     if overlap_seconds < 30.0:
         raise RequestValidationError("rotation overlap must be at least 30 seconds")
-    worker = resolve_worker(config, worker_id)
-    credential_store = store or CredentialStore.default(config, worker_id=worker.id)
+    worker, route = resolve_worker_route(config, worker_id)
+    credential_store = store or CredentialStore.default(config, worker_id=route)
     if credential_store.read_only:
         raise ConfigError(
             "The configured credential store is read-only and cannot be rotated in place; "
@@ -75,7 +75,7 @@ def rotate_worker(
                 "No installed credential was found to rotate; run 'comex-worker register' first"
             )
         GLOBAL_REDACTOR.register_secret(old.api_key)
-        if len(config.workers) == 1:
+        if worker is not None and len(config.workers) == 1:
             expected_worker_id = config.registration.worker_id
             if expected_worker_id is not None and old.worker_id != expected_worker_id:
                 raise ConfigError("Credential worker_id does not match registration.worker_id")
@@ -143,13 +143,17 @@ def rotate_worker(
             ) from exc
         config_updated = False
         warning: str | None = None
-        if len(config.workers) == 1 and config.registration.worker_id != new_record.worker_id:
+        if (
+            worker is not None
+            and len(config.workers) == 1
+            and config.registration.worker_id != new_record.worker_id
+        ):
             config_updated, warning = update_registration_worker_id(
                 config, new_record.worker_id, store_path=credential_store.path
             )
         result: dict[str, Any] = {
             "rotated": True,
-            "worker": worker.id,
+            "worker": route,
             "worker_id": new_record.worker_id,
             "credential_version": new_record.credential_version,
             "previous_credential_version": previous.credential_version,

@@ -21,6 +21,7 @@ from rich.text import Text
 
 from comex_worker import __version__
 from comex_worker.benchmarks import ALL_PROFILES, PROFILES, run_benchmark
+from comex_worker.cli import select as cli_select
 from comex_worker.cli.common import (
     CliState,
     emit,
@@ -478,11 +479,59 @@ def _reserved(ctx: typer.Context, name: str, replacement: str) -> None:
         )
 
 
+def _select_worker_routes(config: AppConfig, worker: str | None, *, action: str) -> list[str]:
+    if worker is not None:
+        return [worker]
+    routes = CredentialStore.installed_routes(config)
+    if not routes:
+        if len(config.workers) == 1:
+            return [config.workers[0].id]
+        raise NotFoundError(
+            f"No installed credentials found to {action}; run 'comex-worker register' first"
+        )
+    if len(routes) == 1:
+        return routes
+    return cli_select.select_many(routes)
+
+
+def _rotate_workers(
+    ctx: typer.Context,
+    config: AppConfig,
+    worker: str | None,
+    timeout: float | None,
+) -> None:
+    routes = _select_worker_routes(config, worker, action="rotate")
+    results = [rotate_worker(config, worker_id=route, timeout_seconds=timeout) for route in routes]
+    data = results[0] if len(results) == 1 else {"rotated": True, "workers": results}
+
+    def render(payload: dict[str, Any]) -> None:
+        console = Console()
+        for item in payload.get("workers") or [payload]:
+            console.print(
+                f"Rotated worker {item['worker_id']} "
+                f"(credential version {item['credential_version']})"
+            )
+            console.print(f"  worker: {item.get('worker', '-')}")
+            console.print(f"  fingerprint: {item['fingerprint']}")
+            console.print(f"  consumer: {item['consumer_name']}")
+            console.print(
+                f"  previous version {item['previous_credential_version']} kept until "
+                f"{item['overlap_valid_until']}"
+            )
+            console.print(f"  credential store: {item['store_path']}")
+            if item.get("warning"):
+                console.print(f"  warning: {item['warning']}")
+
+    emit(ctx, data, render)
+
+
 @app.command()
 def register(
     ctx: typer.Context,
     worker: str | None = typer.Option(
-        None, "--worker", help="Configured worker (workers[].id) to enroll or rotate."
+        None,
+        "--worker",
+        help="Configured worker id to enroll, or worker name/route to rotate.",
     ),
     name: str | None = typer.Option(
         None,
@@ -509,25 +558,7 @@ def register(
         config = load_app_config(ctx)
         json_mode = state_from(ctx).json_output
         if rotate:
-            rotated = rotate_worker(config, worker_id=worker, timeout_seconds=timeout)
-
-            def render_rotation(payload: dict[str, Any]) -> None:
-                console = Console()
-                console.print(
-                    f"Rotated worker {payload['worker_id']} "
-                    f"(credential version {payload['credential_version']})"
-                )
-                console.print(f"  fingerprint: {payload['fingerprint']}")
-                console.print(f"  consumer: {payload['consumer_name']}")
-                console.print(
-                    f"  previous version {payload['previous_credential_version']} kept until "
-                    f"{payload['overlap_valid_until']}"
-                )
-                console.print(f"  credential store: {payload['store_path']}")
-                if payload.get("warning"):
-                    console.print(f"  warning: {payload['warning']}")
-
-            emit(ctx, rotated, render_rotation)
+            _rotate_workers(ctx, config, worker, timeout)
             return
 
         def display(session: Any) -> None:
@@ -593,7 +624,7 @@ def register(
                     f"Enrolled worker {item['worker_id']} "
                     f"(credential version {item['credential_version']})"
                 )
-                console.print(f"  worker: {item.get('worker', '-')}")
+                console.print(f"  worker: {item.get('worker_name') or item.get('worker', '-')}")
                 console.print(f"  fingerprint: {item['fingerprint']}")
                 console.print(f"  consumer: {item['consumer_name']}")
                 console.print(f"  credential store: {item['store_path']}")
@@ -607,7 +638,7 @@ def register(
 def unregister(
     ctx: typer.Context,
     worker: str | None = typer.Option(
-        None, "--worker", help="Configured worker (workers[].id) to unregister."
+        None, "--worker", help="Worker name to unregister; omit to select installed workers."
     ),
     reason: str | None = typer.Option(
         None, "--reason", help="Optional unregister reason (max 256 characters)."
@@ -616,25 +647,44 @@ def unregister(
     """Revoke the credential on the server and wipe local state only after acceptance."""
     with error_boundary(ctx):
         config = load_app_config(ctx)
-        data = unregister_worker(config, worker_id=worker, reason=reason)
+        routes = _select_worker_routes(config, worker, action="unregister")
+        results = [unregister_worker(config, worker_id=route, reason=reason) for route in routes]
+        data = results[0] if len(results) == 1 else {"unregistered": True, "workers": results}
 
         def render(payload: dict[str, Any]) -> None:
             console = Console()
-            if payload["already_unregistered"]:
-                console.print(
-                    f"Worker {payload['worker_id']} was already unregistered; "
-                    "local credential wiped"
-                )
-            else:
-                console.print(
-                    f"Unregister accepted for worker {payload['worker_id']} "
-                    f"(operation {payload['operation_id']}, state {payload['state']})"
-                )
-                console.print(f"  local credential wiped: {payload['store_path']}")
-            if payload.get("warning"):
-                console.print(f"  warning: {payload['warning']}")
+            for item in payload.get("workers") or [payload]:
+                if item["already_unregistered"]:
+                    console.print(
+                        f"Worker {item['worker_id']} was already unregistered; "
+                        "local credential wiped"
+                    )
+                else:
+                    console.print(
+                        f"Unregister accepted for worker {item['worker_id']} "
+                        f"(operation {item['operation_id']}, state {item['state']})"
+                    )
+                    console.print(f"  local credential wiped: {item['store_path']}")
+                if item.get("warning"):
+                    console.print(f"  warning: {item['warning']}")
 
         emit(ctx, data, render)
+
+
+@app.command()
+def rotate(
+    ctx: typer.Context,
+    worker: str | None = typer.Option(
+        None, "--worker", help="Worker name to rotate; omit to select installed workers."
+    ),
+    timeout: float | None = typer.Option(
+        None, "--timeout", help="Maximum seconds to wait for rotation approval."
+    ),
+) -> None:
+    """Rotate worker credentials using open admin rotation requests."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        _rotate_workers(ctx, config, worker, timeout)
 
 
 @app.command()

@@ -19,6 +19,7 @@ from comex_worker import __version__
 from comex_worker.core.config import AppConfig, WorkerConfig, load_config
 from comex_worker.core.errors import (
     AuthorizationError,
+    ConfigError,
     ConflictError,
     RequestValidationError,
     StorageError,
@@ -36,6 +37,7 @@ from comex_worker.registration.models import (
     ExchangeResponse,
     Platform,
 )
+from comex_worker.security.credentials import validate_worker_slot
 from comex_worker.supervisor.lock import InstanceLock
 
 _NAME_CLEAN_RE = re.compile(r"[^A-Za-z0-9._ -]")
@@ -100,6 +102,22 @@ def resolve_worker(config: AppConfig, worker_id: str | None) -> WorkerConfig:
         if worker.id == worker_id:
             return worker
     raise RequestValidationError(f"Unknown worker {worker_id!r}")
+
+
+def resolve_worker_route(
+    config: AppConfig, worker_id: str | None
+) -> tuple[WorkerConfig | None, str]:
+    if worker_id is None:
+        worker = resolve_worker(config, None)
+        return worker, worker.id
+    for worker in config.workers:
+        if worker.id == worker_id:
+            return worker, worker.id
+    try:
+        route = validate_worker_slot(worker_id)
+    except ConfigError:
+        raise RequestValidationError(f"Unknown worker {worker_id!r}") from None
+    return None, route
 
 
 def build_enrollment_request(
@@ -328,6 +346,7 @@ def enroll_worker(
         result: dict[str, Any] = {
             "enrolled": True,
             "worker": worker.id,
+            "worker_name": request.name,
             "name": exchange.name,
             "worker_id": record.worker_id,
             "credential_version": record.credential_version,

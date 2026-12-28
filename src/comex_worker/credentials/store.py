@@ -254,6 +254,26 @@ class CredentialStore:
         )
 
     @classmethod
+    def installed_routes(cls, config: AppConfig) -> list[str]:
+        worker_store = cls.default(config, worker_id=config.workers[0].id)
+        if worker_store.store_type == "systemd":
+            return [worker.id for worker in config.workers]
+        root = worker_store.path.parent.parent
+        if not root.is_dir():
+            return []
+        routes: list[str] = []
+        for entry in root.iterdir():
+            if entry.is_symlink() or not entry.is_dir():
+                continue
+            try:
+                validate_worker_slot(entry.name)
+            except ConfigError:
+                continue
+            if (entry / worker_store.path.name).is_file():
+                routes.append(entry.name)
+        return sorted(routes)
+
+    @classmethod
     def from_ref(
         cls, ref: str, *, instance_id: str = "default", worker_id: str | None = None
     ) -> CredentialStore:

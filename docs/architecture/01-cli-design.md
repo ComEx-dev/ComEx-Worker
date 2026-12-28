@@ -113,8 +113,9 @@ Usable commands:
 | `support-bundle [--offline] [--skip-sql] [-o PATH]` | Redacted JSON support bundle: config references, platform facts, doctor + network facts/timings | [V] |
 | `server register NAME --base-url --username --password-ref` | Store a Conductor server entry | [V] |
 | `server switch NAME` | Select active server | [V] |
-| `register [--worker WORKER_ID] [--rotate] [--headless\|--no-browser] [--timeout SECONDS]` | Enroll each configured worker (or only `--worker WORKER_ID`) with its own worker ID/API key, or rotate that worker's credential; `unregister --worker WORKER_ID` revokes one worker | [V] |
-| `unregister [--reason TEXT]` | Revoke the server credential and wipe local state after acceptance | [V] |
+| `register [--worker WORKER_ID] [--name WORKER_NAME] [--rotate] [--headless\|--no-browser] [--timeout SECONDS]` | Enroll each configured worker (or only `--worker WORKER_ID`) with its own worker ID/API key; `--rotate` uses the rotation selection flow | [V] |
+| `rotate [--worker WORKER_NAME] [--timeout SECONDS]` | Rotate one installed worker with `--worker`, or select one or more installed workers interactively (Up/Down, Space, Enter) for bulk rotation | [V] |
+| `unregister [--worker WORKER_NAME] [--reason TEXT]` | Revoke one installed worker with `--worker`, or select one or more interactively for bulk unregister; wipe local state after acceptance | [V] |
 | `status [--instance ID]` / `list [--instance ID]` | Show local identity and credential metadata; never the API key | [V] |
 | `host status` / `host inspect` | Supervisor/host state | [V] |
 | `worker list/start/stop/restart/drain/scale/inspect` | Per-worker control through supervisor | [V] |
@@ -155,7 +156,8 @@ Existing nested commands remain for compatibility and dense host operation:
 plus `logs`, `metrics`, `benchmark`, `init`, `version`. [P]
 
 Current implementation: `comex-worker --help` lists the target top-level
-commands; `register` (browser/headless enrollment and `--rotate`), `unregister`,
+commands; `register` (browser/headless enrollment and `--rotate`), `rotate`,
+`unregister`,
 `status` and `list` (credential metadata, never the API key) are active.
 `start`, `stop`, `restart` remain reserved stubs that exit 5
 (`E_WORKER_RUNTIME`) with the equivalent nested command named and no state

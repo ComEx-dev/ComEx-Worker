@@ -173,14 +173,22 @@ atomically replaced, so missing or invalid fields leave `config.yaml` untouched.
 existing configured worker name or id is rejected and the prompt asks again for
 a new name. The prompt and `--name` set the name reported on enrollment and the
 credential route; without a name the configured worker id (`workers[].id`) is
-the route, so a fresh worker name gets its own credential entry.
+the route, so a fresh worker name gets its own credential entry. The output
+shows the enrolled worker name on its `worker:` line.
+
+`comex-worker rotate` and `comex-worker unregister` accept `--worker
+WORKER_NAME` (a worker name/route or configured worker id). When `--worker` is
+omitted, the CLI lists installed workers: use Up/Down to move, Space to select
+one or more workers, and Enter to confirm. `comex-worker register --rotate`
+uses the same selection.
 
 - Replace or rename an existing configured worker: run
-  `comex-worker unregister --worker WORKER_ID`, then
+  `comex-worker unregister --worker WORKER_NAME`, then
   `comex-worker register --worker WORKER_ID --name NEW_NAME`. `register` refuses
   with `E_CONFLICT` while that worker still has an installed credential; to keep
   the identity and rotate the key instead, use
-  `comex-worker register --rotate --worker WORKER_ID`.
+  `comex-worker rotate --worker WORKER_NAME` (or
+  `comex-worker register --rotate --worker WORKER_NAME`).
 - Add a second worker: add a new `workers[]` entry with a unique `id` (for
   example with `comex-worker update worker add`), then run
   `comex-worker register --worker NEW_WORKER_ID`.

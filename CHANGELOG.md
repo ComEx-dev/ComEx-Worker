@@ -3,6 +3,24 @@
 All notable changes to ComEx-Worker are recorded here. The format follows Keep
 a Changelog and the project uses semantic versioning.
 
+## [0.4.6] - 2026-12-28
+
+### Added
+
+- `comex-worker rotate` runs credential rotation directly; `register --rotate`
+  remains available and uses the same selection flow.
+- `comex-worker rotate` and `comex-worker unregister` now present installed
+  workers in an interactive checklist when `--worker` is omitted. Arrow keys
+  move, Space toggles a worker, and Enter confirms one or several workers for
+  bulk rotation or unregister.
+
+### Fixed
+
+- Registration output prints the enrolled worker name instead of the
+  configured worker id on the `worker:` line.
+- Rotation and unregister resolve installed credential routes by worker name,
+  including routes created by `register --name` or the interactive name prompt.
+
 ## [0.4.5] - 2026-12-28
 
 ### Fixed

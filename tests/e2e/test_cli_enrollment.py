@@ -22,7 +22,7 @@ from comex_worker.core.errors import AuthenticationError
 from comex_worker.credentials.store import CredentialRecord, CredentialStore, fingerprint_for
 from comex_worker.registration.client import RegistrationClient
 from comex_worker.supervisor.lock import InstanceLock
-from tests.helpers import env_for_config, worker_credential_path, write_project
+from tests.helpers import env_for_config, worker_credential_path, write_credential, write_project
 
 runner = CliRunner()
 
@@ -357,6 +357,8 @@ def test_cli_register_prompt_routes_by_worker_name_and_duplicate_conflicts(
         assert result.exit_code == 0, result.output
         output = result.stdout + result.stderr
         assert f"Your worker name: {name}" in output
+        assert f"  worker: {name}" in output
+        assert "  worker: dev-worker-1" not in output
         assert "[Development Worker]" not in output
         assert worker_credential_path(base_credential_path, name).is_file()
     assert [call["body"]["name"] for call in fake_registration.operations("request")] == [
@@ -375,6 +377,135 @@ def test_cli_register_prompt_routes_by_worker_name_and_duplicate_conflicts(
     assert "E_CONFLICT" in (duplicate.stdout + duplicate.stderr)
     assert len(fake_registration.operations("request")) == 2
     assert worker_credential_path(base_credential_path, "test-data-1").is_file()
+
+
+def test_cli_unregister_selects_multiple_installed_workers(
+    tmp_path: Path,
+    fake_registration: FakeRegistrationServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path, credential_path = _project(tmp_path, fake_registration)
+    second_id = "33333333-3333-4333-8333-333333333333"
+    second_key = "cw_" + "F" * 43
+    second_path = worker_credential_path(
+        (tmp_path / "credentials" / "credential.json").resolve(), "health-check-1"
+    )
+    write_credential(credential_path, worker_id=WORKER_ID, api_key=API_KEY)
+    write_credential(second_path, worker_id=second_id, api_key=second_key)
+    keys = {API_KEY: WORKER_ID, second_key: second_id}
+    fake_registration.handlers["unregister"] = lambda headers, body: (
+        202,
+        {
+            "operation_id": f"op-{headers['apikey'][-4:]}",
+            "worker_id": keys[headers["apikey"]],
+            "state": "revoking",
+        },
+        {},
+    )
+    seen: list[list[str]] = []
+
+    def select(options: list[str], **kwargs: Any) -> list[str]:
+        seen.append(list(options))
+        return list(options)
+
+    monkeypatch.setattr("comex_worker.cli.select.select_many", select)
+    result = _invoke(config_path, "unregister")
+
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)["data"]
+    assert data["unregistered"] is True
+    assert [item["worker"] for item in data["workers"]] == ["dev-worker-1", "health-check-1"]
+    assert seen == [["dev-worker-1", "health-check-1"]]
+    assert not credential_path.exists()
+    assert not second_path.exists()
+    calls = fake_registration.operations("unregister")
+    assert len(calls) == 2
+    assert {call["headers"]["apikey"] for call in calls} == {API_KEY, second_key}
+    assert API_KEY not in result.output and second_key not in result.output
+
+
+def test_cli_rotate_command_selects_multiple_installed_workers(
+    tmp_path: Path,
+    fake_registration: FakeRegistrationServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path, credential_path = _project(tmp_path, fake_registration)
+    second_id = "33333333-3333-4333-8333-333333333333"
+    second_key = "cw_" + "F" * 43
+    second_new_key = "cw_" + "G" * 43
+    second_secret = "es_" + "S" * 43
+    second_path = worker_credential_path(
+        (tmp_path / "credentials" / "credential.json").resolve(), "health-check-1"
+    )
+    write_credential(credential_path, worker_id=WORKER_ID, api_key=API_KEY)
+    write_credential(second_path, worker_id=second_id, api_key=second_key)
+    enrollments = {
+        API_KEY: (ENROLLMENT_ID, ROTATION_SECRET),
+        second_key: (WORKER_ID, second_secret),
+    }
+    exchanges = {
+        ROTATION_SECRET: (WORKER_ID, NEW_KEY),
+        second_secret: (second_id, second_new_key),
+    }
+
+    def rotate(headers: dict[str, str], body: dict[str, Any]) -> tuple[int, Any, dict[str, str]]:
+        enrollment_id, secret = enrollments[headers["apikey"]]
+        return (
+            202,
+            {
+                "enrollment_id": enrollment_id,
+                "device_secret": secret,
+                "kind": "rotation",
+                "expires_in": 60,
+                "interval": 0,
+                "credential_version_expected": 2,
+            },
+            {},
+        )
+
+    def exchange(headers: dict[str, str], body: dict[str, Any]) -> tuple[int, Any, dict[str, str]]:
+        worker_id, api_key = exchanges[headers["x-enrollment-secret"]]
+        return (
+            200,
+            _exchange_payload(worker_id=worker_id, api_key=api_key, credential_version=2),
+            {},
+        )
+
+    monkeypatch.setattr(
+        RegistrationClient,
+        "verify_api_key",
+        lambda self, worker_id, api_key, *, task_type=None: None,
+    )
+    fake_registration.handlers = {
+        "rotate": rotate,
+        "status": lambda headers, body: (
+            200,
+            {"state": "ready", "expires_in": 60, "interval": 0},
+            {},
+        ),
+        "exchange": exchange,
+    }
+    seen: list[list[str]] = []
+
+    def select(options: list[str], **kwargs: Any) -> list[str]:
+        seen.append(list(options))
+        return list(options)
+
+    monkeypatch.setattr("comex_worker.cli.select.select_many", select)
+    result = _invoke(config_path, "rotate")
+
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)["data"]
+    assert data["rotated"] is True
+    assert [item["worker"] for item in data["workers"]] == ["dev-worker-1", "health-check-1"]
+    assert [item["credential_version"] for item in data["workers"]] == [2, 2]
+    assert seen == [["dev-worker-1", "health-check-1"]]
+    assert CredentialStore(credential_path).read().credential_version == 2  # type: ignore[union-attr]
+    assert CredentialStore(second_path).read().credential_version == 2  # type: ignore[union-attr]
+    assert len(fake_registration.operations("rotate")) == 2
+    combined = result.stdout + result.stderr
+    assert API_KEY not in combined and NEW_KEY not in combined
+    assert second_key not in combined and second_new_key not in combined
 
 
 def test_cli_register_prompt_rejects_existing_name_until_new(

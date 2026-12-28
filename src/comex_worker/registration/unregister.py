@@ -15,7 +15,7 @@ from comex_worker.core.errors import (
 from comex_worker.credentials.store import CredentialStore
 from comex_worker.registration.client import RegistrationClient
 from comex_worker.registration.enroll import (
-    resolve_worker,
+    resolve_worker_route,
     update_registration_worker_id,
 )
 from comex_worker.supervisor.control import control_request, supervisor_health
@@ -54,8 +54,8 @@ def unregister_worker(
 ) -> dict[str, Any]:
     if reason is not None and len(reason) > 256:
         raise RequestValidationError("--reason must be at most 256 characters")
-    worker = resolve_worker(config, worker_id)
-    credential_store = store or CredentialStore.default(config, worker_id=worker.id)
+    worker, route = resolve_worker_route(config, worker_id)
+    credential_store = store or CredentialStore.default(config, worker_id=route)
     lock = InstanceLock(config.host.state_dir / "registration.lock")
     if not lock.acquire():
         raise ConflictError(
@@ -67,16 +67,18 @@ def unregister_worker(
         record = credential_store.read()
         if record is None:
             raise NotFoundError(
-                f"No installed credential was found for worker {worker.id!r} to unregister"
+                f"No installed credential was found for worker {route!r} to unregister"
             )
-        runtime_stopped = (stop_runtime or stop_runtime_if_running)(config)
+        runtime_stopped = (
+            (stop_runtime or stop_runtime_if_running)(config) if worker is not None else False
+        )
         outcome = active_client.unregister(
             record.api_key,
             reason=reason,
             idempotency_key=str(uuid.uuid4()),
         )
         credential_store.wipe()
-        if len(config.workers) == 1:
+        if worker is not None and len(config.workers) == 1:
             config_updated, warning = update_registration_worker_id(
                 config, None, store_path=credential_store.path
             )
@@ -85,7 +87,7 @@ def unregister_worker(
         response = outcome.response
         result: dict[str, Any] = {
             "unregistered": True,
-            "worker": worker.id,
+            "worker": route,
             "already_unregistered": outcome.already_unregistered,
             "worker_id": response.worker_id if response is not None else record.worker_id,
             "operation_id": response.operation_id if response is not None else None,
