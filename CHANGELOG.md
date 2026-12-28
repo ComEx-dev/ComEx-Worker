@@ -5,6 +5,8 @@ a Changelog and the project uses semantic versioning.
 
 ## [Unreleased]
 
+## [0.4.8] - 2026-12-28
+
 ### Added
 
 - `comex-worker sql --enable true|false [--resource-id ID]` and
