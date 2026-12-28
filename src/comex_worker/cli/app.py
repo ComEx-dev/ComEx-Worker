@@ -51,6 +51,7 @@ from comex_worker.core.constants import (
     default_config_path,
 )
 from comex_worker.core.errors import (
+    AuthorizationError,
     ComexError,
     ConfigError,
     ConflictError,
@@ -118,7 +119,9 @@ config_app = typer.Typer(
 host_app = typer.Typer(help="Host and supervisor state.")
 worker_app = typer.Typer(help="Manage worker processes through the host supervisor.")
 service_app = typer.Typer(help="Install and inspect the OS service.")
-sql_app = typer.Typer(help="SQL policy validation and read-only connectivity probes.")
+sql_app = typer.Typer(
+    help="SQL policy validation, connectivity probes and saved-config management."
+)
 task_app = typer.Typer(help="Validate structured task requests.")
 supervisor_app = typer.Typer(help="Run or gracefully restart the host supervisor.")
 server_app = typer.Typer(help="Register and select Conductor servers.")
@@ -313,23 +316,25 @@ def _read_raw_config(path: Path) -> dict[str, Any]:
     return data
 
 
-def _write_config_text(path: Path, text: str, *, preserve_mode: bool = False) -> None:
+def _write_config_text(path: Path, text: str, *, preserve_mode: bool = False) -> AppConfig:
     fd, temporary_name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
     temporary = Path(temporary_name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
             handle.write(text)
-        load_config(temporary)
+        validated = load_config(temporary)
         if preserve_mode:
             os.chmod(temporary, path.stat().st_mode & 0o7777)
         os.replace(temporary, path)
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise
+    validated.source_path = path
+    return validated
 
 
-def _write_raw_config(path: Path, data: dict[str, Any]) -> None:
-    _write_config_text(path, yaml.safe_dump(data, sort_keys=False))
+def _write_raw_config(path: Path, data: dict[str, Any]) -> AppConfig:
+    return _write_config_text(path, yaml.safe_dump(data, sort_keys=False))
 
 
 def _line_indent(line: str) -> str:
@@ -2013,6 +2018,228 @@ def metrics(ctx: typer.Context) -> None:
 
 
 # ---- SQL ------------------------------------------------------------------
+def _parse_bool_option(value: str, option: str) -> bool:
+    normalized = value.strip().lower()
+    if normalized in {"true", "1", "yes", "on"}:
+        return True
+    if normalized in {"false", "0", "no", "off"}:
+        return False
+    raise RequestValidationError(f"{option} must be true or false")
+
+
+def _select_sql_resource_id(
+    raw: dict[str, Any], resource_id: str | None, *, for_create: bool
+) -> tuple[str, bool]:
+    resources = raw.get("resources")
+    if resources is None:
+        if not for_create:
+            raise NotFoundError(
+                "No SQL resource is configured; run 'comex-worker sql config' to create one"
+            )
+        resources = {}
+        raw["resources"] = resources
+    if not isinstance(resources, dict):
+        raise ConfigError("resources must be a mapping")
+    if resource_id is not None:
+        return resource_id, resource_id not in resources
+    if len(resources) == 1:
+        return str(next(iter(resources))), False
+    mssql_ids = [
+        str(item)
+        for item, entry in resources.items()
+        if isinstance(entry, dict) and entry.get("type", "mssql") == "mssql"
+    ]
+    if len(mssql_ids) == 1:
+        return mssql_ids[0], False
+    if not resources:
+        if for_create:
+            return "sql", True
+        raise NotFoundError(
+            "No SQL resource is configured; run 'comex-worker sql config' to create one"
+        )
+    raise RequestValidationError("Multiple SQL resources are configured; specify --resource-id")
+
+
+@sql_app.callback(invoke_without_command=True)
+def sql_root(
+    ctx: typer.Context,
+    enable: str | None = typer.Option(
+        None,
+        "--enable",
+        metavar="BOOL",
+        help="Enable or disable a configured SQL resource (true or false); writes config.yaml only.",
+    ),
+    resource_id: str | None = typer.Option(
+        None, "--resource-id", help="SQL resource id to enable or disable."
+    ),
+) -> None:
+    """SQL policy validation, connectivity probes and saved-config management."""
+    if ctx.invoked_subcommand is not None:
+        if enable is not None or resource_id is not None:
+            with error_boundary(ctx):
+                raise RequestValidationError(
+                    "Use --enable and --resource-id with 'comex-worker sql --enable BOOL', "
+                    "not with a subcommand"
+                )
+        return
+    if enable is None:
+        if resource_id is not None:
+            with error_boundary(ctx):
+                raise RequestValidationError("--resource-id requires --enable true|false")
+        typer.echo(ctx.get_help())
+        return
+    with error_boundary(ctx):
+        enabled = _parse_bool_option(enable, "--enable")
+        config = load_app_config(ctx)
+        path = _raw_config_path(config)
+        raw = _read_raw_config(path)
+        target_id, _ = _select_sql_resource_id(raw, resource_id, for_create=False)
+        resources = raw.get("resources")
+        if not isinstance(resources, dict):
+            raise ConfigError("resources must be a mapping")
+        entry = resources.get(target_id)
+        if entry is None:
+            raise NotFoundError(
+                f"SQL resource {target_id!r} is not configured; run "
+                f"'comex-worker sql config --resource-id {target_id} --server ... --database ...'"
+            )
+        if not isinstance(entry, dict):
+            raise ConfigError(f"Resource {target_id!r} must be a mapping")
+        entry["enabled"] = enabled
+        validated = _write_raw_config(path, raw)
+        resource = validated.resources[target_id].model_dump(mode="json")
+        data = {
+            "config_path": str(path),
+            "resource_id": target_id,
+            "created": False,
+            "enabled": resource["enabled"],
+            "resource": resource,
+            "validated": True,
+            "live_workers_changed": False,
+        }
+
+        def render(payload: dict[str, Any]) -> None:
+            Console().print(
+                f"SQL resource {payload['resource_id']} "
+                f"enabled={str(payload['enabled']).lower()} in {payload['config_path']} "
+                "(configuration validated; running workers were not changed)"
+            )
+
+        emit(ctx, data, render)
+
+
+@sql_app.command("config")
+def sql_config(
+    ctx: typer.Context,
+    resource_id: str | None = typer.Option(
+        None, "--resource-id", help="SQL resource id; created when missing."
+    ),
+    server: str | None = typer.Option(None, "--server", help="SQL Server host name or address."),
+    port: int | None = typer.Option(None, "--port", min=1, max=65535, help="SQL Server TCP port."),
+    database: str | None = typer.Option(None, "--database", help="SQL Server database name."),
+    driver: str | None = typer.Option(None, "--driver", help="ODBC driver name."),
+    authentication: str | None = typer.Option(
+        None, "--authentication", help="Authentication mode: integrated or sql."
+    ),
+    username: str | None = typer.Option(None, "--username", help="SQL login username."),
+    password_ref: str | None = typer.Option(
+        None,
+        "--password-ref",
+        help=(
+            "Secret reference (env:, file:, systemd:, dpapi:) for the SQL password; "
+            "raw passwords are rejected."
+        ),
+    ),
+    enable: str | None = typer.Option(
+        None,
+        "--enable",
+        metavar="BOOL",
+        help="Optionally enable or disable the resource (true or false).",
+    ),
+) -> None:
+    """Create or update a SQL resource in config.yaml and validate the saved result."""
+    with error_boundary(ctx):
+        updates = (server, port, database, driver, authentication, username, password_ref, enable)
+        if all(value is None for value in updates):
+            raise RequestValidationError(
+                "Provide at least one of --server, --port, --database, --driver, "
+                "--authentication, --username, --password-ref or --enable"
+            )
+        auth_value: str | None = None
+        if authentication is not None:
+            auth_value = authentication.strip().lower()
+            if auth_value not in {"integrated", "sql"}:
+                raise RequestValidationError("--authentication must be integrated or sql")
+        enabled_value = _parse_bool_option(enable, "--enable") if enable is not None else None
+        config = load_app_config(ctx)
+        path = _raw_config_path(config)
+        raw = _read_raw_config(path)
+        target_id, created = _select_sql_resource_id(raw, resource_id, for_create=True)
+        if created and (server is None or database is None):
+            raise RequestValidationError("Creating a SQL resource requires --server and --database")
+        resources = raw.get("resources")
+        if not isinstance(resources, dict):
+            raise ConfigError("resources must be a mapping")
+        if created:
+            entry: dict[str, Any] = {"type": "mssql"}
+            resources[target_id] = entry
+        else:
+            existing = resources.get(target_id)
+            if not isinstance(existing, dict):
+                raise ConfigError(f"Resource {target_id!r} must be a mapping")
+            entry = existing
+        connection_update = any(
+            value is not None
+            for value in (server, port, database, driver, authentication, username, password_ref)
+        )
+        if connection_update and entry.get("type") != "mssql":
+            entry["type"] = "mssql"
+            entry.pop("synthetic", None)
+        if server is not None:
+            entry["server"] = server
+        if port is not None:
+            entry["port"] = port
+        if database is not None:
+            entry["database"] = database
+        if driver is not None:
+            entry["driver"] = driver
+        if authentication is not None:
+            entry["authentication"] = auth_value
+        if username is not None:
+            entry["username"] = username
+        if password_ref is not None:
+            entry["password_ref"] = password_ref
+        if enabled_value is not None:
+            entry["enabled"] = enabled_value
+        if authentication is None and password_ref is not None:
+            entry["authentication"] = "sql"
+        if auth_value == "integrated" and password_ref is None:
+            entry.pop("password_ref", None)
+            if username is None:
+                entry.pop("username", None)
+        validated = _write_raw_config(path, raw)
+        resource = validated.resources[target_id].model_dump(mode="json")
+        data = {
+            "config_path": str(path),
+            "resource_id": target_id,
+            "created": created,
+            "enabled": resource["enabled"],
+            "resource": resource,
+            "validated": True,
+            "live_workers_changed": False,
+        }
+
+        def render(payload: dict[str, Any]) -> None:
+            action = "Created" if payload["created"] else "Updated"
+            Console().print(
+                f"{action} SQL resource {payload['resource_id']} in {payload['config_path']} "
+                f"(enabled={str(payload['enabled']).lower()}, configuration validated; "
+                "running workers were not changed)"
+            )
+
+        emit(ctx, data, render)
+
+
 def _bound_policy_ids(config: Any, resource_id: str) -> list[str]:
     return sorted(
         {
@@ -2137,6 +2364,8 @@ def sql_probe(
         config = load_app_config(ctx)
         if resource_id not in config.resources:
             raise NotFoundError("Unknown resource id")
+        if not config.resources[resource_id].enabled:
+            raise AuthorizationError("Resource is disabled in configuration")
         if not any(resource_id in worker.resources for worker in config.workers):
             raise RequestValidationError("Resource is not bound to any configured worker")
         connector = create_connector(resource_id, config.resources[resource_id], SecretResolver())

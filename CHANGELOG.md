@@ -7,6 +7,12 @@ a Changelog and the project uses semantic versioning.
 
 ### Added
 
+- `comex-worker sql --enable true|false [--resource-id ID]` and
+  `comex-worker sql config` create or update SQL resources in `config.yaml`
+  using secret references only, validate the complete saved configuration
+  atomically, and never restart live workers. SQL resources gain an optional
+  `enabled` flag (default `true`); disabled resources fail closed for probes,
+  diagnostics and task execution.
 - `comex-worker supervisor restart` gracefully reloads configuration for a
   running foreground supervisor without changing its launcher or reviving
   explicitly stopped workers.

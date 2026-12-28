@@ -66,6 +66,23 @@ comex-worker config validate --check-files
 comex-worker config show  # refs, never values
 ```
 
+Update or create the saved SQL resource without editing YAML by hand:
+
+```bash
+comex-worker sql config --resource-id sales-reporting \
+  --server sql.corp.example --database Reporting \
+  --authentication sql --username comex_worker_ro \
+  --password-ref env:COMEX_SQL_PASSWORD
+comex-worker sql --enable false --resource-id sales-reporting
+comex-worker sql --enable true --resource-id sales-reporting
+```
+
+`sql config` accepts secret references only (`env:`, `file:`, `systemd:`,
+`dpapi:`), validates the complete file before the atomic write, and creates a
+missing resource when `--server` and `--database` are supplied. These commands
+change `config.yaml` only; they do not restart or signal live workers. Restart
+or reload the supervisor/service if the updated SQL setting must take effect.
+
 ## 3. Conductor task registration and workflow setup
 
 For the step-by-step server/worker registration and tracking walkthrough, see

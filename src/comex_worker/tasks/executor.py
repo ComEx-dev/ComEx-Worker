@@ -166,6 +166,8 @@ class TaskExecutor:
         else:
             for resource_id in worker.resources:
                 resource = config.resource(resource_id)
+                if not resource.enabled:
+                    continue
                 if connector_factory is not None:
                     self.connectors[resource_id] = connector_factory(resource_id, resource)
                 else:
@@ -174,6 +176,9 @@ class TaskExecutor:
                     )
 
     def _connector(self, resource_id: str) -> SqlConnector:
+        resource = self.config.resources.get(resource_id)
+        if resource is None or not resource.enabled:
+            raise AuthorizationError("Resource is not enabled on this worker")
         connector = self.connectors.get(resource_id)
         if connector is None:
             raise AuthorizationError("Resource is not enabled on this worker")

@@ -864,6 +864,11 @@
           "title": "Driver",
           "type": "string"
         },
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
         "encrypt": {
           "const": true,
           "default": true,

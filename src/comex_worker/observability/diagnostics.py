@@ -471,7 +471,7 @@ async def _network_checks(
 
     # SQL network reachability (direct on the corporate network, never via HTTP proxy)
     for resource_id, resource in config.resources.items():
-        if resource.type != "mssql":
+        if resource.type != "mssql" or not resource.enabled:
             continue
         assert resource.server is not None
         sql_host = resource.server.removeprefix("tcp:").split("\\")[0].strip()
@@ -506,6 +506,13 @@ async def _sql_probe_checks(config: AppConfig, collector: _Collector) -> None:
                 f"sql_connectivity:{resource_id}",
                 "sql",
                 "Synthetic development resource; no SQL Server connection exists",
+            )
+            continue
+        if not resource.enabled:
+            collector.skip(
+                f"sql_connectivity:{resource_id}",
+                "sql",
+                "SQL resource is disabled in configuration",
             )
             continue
         connector = None
@@ -1230,10 +1237,12 @@ async def run_doctor(
 
     # ODBC driver availability
     mssql_drivers = {
-        resource.driver for resource in config.resources.values() if resource.type == "mssql"
+        resource.driver
+        for resource in config.resources.values()
+        if resource.type == "mssql" and resource.enabled
     }
     if not mssql_drivers:
-        collector.skip("odbc_driver", "sql", "No MSSQL resources are configured")
+        collector.skip("odbc_driver", "sql", "No enabled MSSQL resources are configured")
     else:
         try:
             import pyodbc
