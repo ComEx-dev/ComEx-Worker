@@ -146,25 +146,35 @@ uv run comex-worker config validate
 
 ## 6. Add worker IDs
 
-For every worker id configured under `workers:` in the YAML:
+There are two separate local configuration steps: define each process in
+`workers[]`, then record the server's worker list. Neither step enrolls a worker
+with Worker Management or starts a process.
+
+Add a full `workers[]` entry to `config.yaml` for each worker ID using
+`comex-worker worker add` (the `update worker add` spelling is also available):
+
+```bash
+uv run comex-worker worker add --id dev-worker-1 --task comex.sql.extract \
+  --resource demo-sales --policy demo-sales=demo-sales --interactive
+```
+
+`--interactive` prompts for the worker fields; without it, provide the required
+`--id`, `--task`, `--resource` and `--policy RESOURCE=POLICY` options. `--task`,
+`--resource` and `--policy` can be repeated or comma-separated. Optional fields
+include `--name`, `--task-domain`, `--concurrency`, `--poll-interval-ms` and
+`--max-poll-interval-ms`. The entry is validated before the config is atomically
+replaced. Ensure `supervisor.max_workers`, total concurrency and SQL connection
+limits allow all entries.
+
+Then record each configured ID under the active server's local worker list:
 
 ```bash
 uv run comex-worker worker add dev-worker-1
 ```
 
-`worker add` records the id under the active server's `workers` list. It is a
-local list entry, not server enrollment. It
-requires an active registered server (otherwise exits 2) and rejects duplicate
-ids (exit 5) or invalid ids (exit 2) without editing the file. Registration does
-not start the worker; start it in step 8.
-
-To add a full `workers[]` entry to `config.yaml` instead, use
-`comex-worker update worker add` with `--id`, `--task`, `--resource` and
-`--policy RESOURCE=POLICY` (repeatable flags), plus optional `--name`,
-`--task-domain`, `--concurrency`, `--poll-interval-ms` and
-`--max-poll-interval-ms`. Pass `--interactive` to be prompted for every
-`WorkerConfig` field in order. The entry is validated before the file is
-atomically replaced, so missing or invalid fields leave `config.yaml` untouched.
+This short form records only a local list entry. It requires an active
+registered server and rejects duplicate or invalid IDs without editing the
+file. It does not enroll with Worker Management; that happens in the next step.
 
 ### Enroll or replace workers
 
@@ -238,10 +248,20 @@ The worker gateway must answer `GET /api/tasks/poll/batch/...`,
 a `404` on the poll route to the gateway operator; changing worker code or
 configuration cannot fix a missing route.
 
-## 8. Start the worker
+## 8. Install and start the worker
 
-Development foreground run (local synthetic demo or a gateway you are
-authorized to poll):
+For production, follow the platform-specific installation procedure in the
+[operations runbook](runbook.md#4-windows) (Windows),
+[Linux section](runbook.md#5-linux-systemd), or
+[Docker section](runbook.md#6-docker). Review
+`comex-worker service install --dry-run` before installing a Windows/systemd
+service; the runbook describes required host-level changes. Install and configure the service after the
+worker entries and credentials are ready, then start it using the platform's
+service controls below. On Linux, the deployment script installs the service;
+on Windows, use the documented PowerShell installer.
+
+For local development only, start a foreground supervisor (synthetic demo or
+a gateway you are authorized to poll):
 
 ```bash
 uv run comex-worker supervisor run
@@ -263,7 +283,21 @@ If the gateway is unreachable or credentials are wrong, the worker stays up in
 `DEGRADED` state and retries with bounded backoff; it does not exit. Check
 `doctor` and logs before scaling workers.
 
-## 9. Track workers and task execution
+## 9. Check a task request and track execution
+
+`task validate` checks the input contract locally; it does not submit or execute
+a task. For example, use the quick-start request from the README, or validate a
+request file with `--file`:
+
+```bash
+uv run comex-worker task validate --task-type comex.sql.extract \
+  --input '{"request_id":"req-1","idempotency_key":"idem-1","resource_id":"demo-sales","template_id":"demo_sales_extract","destination_id":"local-artifacts","output_format":"parquet","compression":"zstd"}'
+```
+
+To check live connectivity and configuration, run
+`uv run comex-worker --json doctor`; to check supervisor/worker health after
+startup, run `uv run comex-worker host status --check`. `doctor` returns
+non-zero when a check fails, while `host status --check` exits 5 when unhealthy.
 
 ### Local configuration records
 

@@ -31,7 +31,7 @@ idempotency and metrics store, never a task queue.
 | Artifact governance | Per-destination allowed resources/formats, explicit egress approval, local atomic rename and S3-approved upload, TTL expiry cleanup; large results never go into Conductor task output |
 | Transformation | Streaming filter/select/rename/limit operations on local artifacts with typed filters, followed by export/re-encode |
 | Observability | JSON logs with redaction and rotation, per-worker log files, journald/Docker stdout capture, Windows Event Log handler, Prometheus text metrics, latency quantiles from execution timings, optional OpenTelemetry OTLP/HTTP spans |
-| CLI | `comex-worker` with `init`, `doctor`, `version`, `config validate/show`, `host status/inspect`, `worker list/start/stop/restart/drain/scale/inspect`, `worker add` (local list; `worker register` retired), `server register/switch`, `service install/uninstall/status/start/stop/restart` (Windows/systemd Linux) and Windows-only `service preflight/upgrade/rollback`, `logs`, `metrics`, `sql validate/probe`, `task validate`, `benchmark`, and service-entry `supervisor run`; top-level `register` (browser/headless enrollment and `--rotate`), `rotate` and `unregister` (interactive multi-select without `--worker`), `status` (credential metadata) and `list` are active; `start`/`stop`/`restart` are reserved and not usable |
+| CLI | `comex-worker` includes `init`, `doctor`, `version`, `config validate/show`, `host status/inspect`, `worker list/start/stop/restart/drain/scale/inspect/add`, `server register/switch`, `service install/uninstall/status/start/stop/restart` (Windows/systemd Linux) and Windows-only `service preflight/upgrade/rollback`, `logs`, `metrics`, `sql validate/probe`, `task validate`, `benchmark`, and service-entry `supervisor run`. Top-level `register` enrolls configured workers (and supports `--rotate`); `rotate` and `unregister` support interactive multi-select without `--worker`; `status` shows credential metadata and `list` shows local or registered workers. Top-level `start`/`stop`/`restart` are reserved and not usable. |
 | Deployment | Windows PowerShell install/service scripts + pywin32 service, Linux systemd unit generation/install scripts, production Dockerfile with ODBC Driver 18, single- and multi-worker Compose examples |
 | CI/CD | Linux and Windows test jobs, Ruff, mypy, schema/metadata drift checks, pip-audit, gitleaks, Docker build, Trivy scan, release artifacts and GHCR image workflow |
 
@@ -91,7 +91,8 @@ comex-worker init
 comex-worker config validate
 ```
 
-Minimal runnable example (validates a task request without executing it):
+Validate a task request without executing it (this checks the request contract,
+not a live Conductor task):
 
 ```bash
 comex-worker task validate \
@@ -101,8 +102,11 @@ comex-worker task validate \
 
 `init` writes a development configuration to `~/.comex/config.yaml` with a
 synthetic SQL resource and a local query template. The generated
-`conductor.base_url` is `https://worker.hecvncomex.com/api`. Set
-`COMEX_WORKER_PASSWORD` to the Conductor gateway password to run real polling.
+`conductor.base_url` is `https://worker.hecvncomex.com/api`. For a production
+instance, use the [onboarding guide](docs/operations/worker-onboarding.md) to
+configure and enroll each worker, install/start the host service, then run
+`comex-worker --json doctor` and `comex-worker host status --check`. Do not
+assume `task validate` contacts Conductor: it validates only the request shape.
 
 Useful development commands:
 
