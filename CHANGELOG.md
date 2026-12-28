@@ -9,6 +9,8 @@ a Changelog and the project uses semantic versioning.
 
 ### Added
 
+- README Quick start now includes adding and enrolling a worker, starting the
+  supervisor, and checking host and worker status.
 - `comex-worker sql --enable true|false [--resource-id ID]` and
   `comex-worker sql config` create or update SQL resources in `config.yaml`
   using secret references only, validate the complete saved configuration

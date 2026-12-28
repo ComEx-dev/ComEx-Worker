@@ -102,10 +102,25 @@ comex-worker task validate \
 
 `init` writes a development configuration to `~/.comex/config.yaml` with a
 synthetic SQL resource and a local query template. The generated
-`conductor.base_url` is `https://worker.hecvncomex.com/api`. For a production
-instance, use the [onboarding guide](docs/operations/worker-onboarding.md) to
-configure and enroll each worker, install/start the host service, then run
-`comex-worker --json doctor` and `comex-worker host status --check`. Do not
+`conductor.base_url` is `https://worker.hecvncomex.com/api`. For local
+onboarding, add and enroll a configured worker, start the supervisor, and check
+its status:
+
+```bash
+comex-worker worker add dev-worker-1
+comex-worker register --worker dev-worker-1
+comex-worker supervisor run
+```
+
+In another terminal, check host and worker readiness:
+
+```bash
+comex-worker host status --check
+comex-worker worker list
+```
+
+Use the [onboarding guide](docs/operations/worker-onboarding.md) for required
+worker fields, production service installation, and gateway setup. Do not
 assume `task validate` contacts Conductor: it validates only the request shape.
 
 Useful development commands:
