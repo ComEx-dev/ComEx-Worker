@@ -16,6 +16,15 @@ a Changelog and the project uses semantic versioning.
   the renewed 2025 Zscaler root CA embedded in the `comex_worker` package with
   certificate verification still enabled.
 
+### Changed
+
+- `comex-worker supervisor run` and the worker processes it spawns now render
+  colored, traceable log lines when stdout is an interactive terminal, ordering
+  worker, task, correlation and active OpenTelemetry trace fields first. Log
+  files, non-TTY/piped output and service/journald/Docker sinks stay JSON;
+  `comex-worker logs` behavior is unchanged, and redaction applies to both
+  renderers.
+
 ### Fixed
 
 - `worker stop` without a name stops the workers loaded by the running

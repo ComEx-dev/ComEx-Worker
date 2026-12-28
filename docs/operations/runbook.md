@@ -434,7 +434,8 @@ gateway/S3 and TCP 1433 to SQL Server only.
 ### Logs, health and diagnostics
 
 Compose uses the `json-file` driver with `max-size: 10m` and `max-file: 5`.
-Logs are structured JSON with in-process redaction. Inside the container:
+Container stdout is non-TTY, so logs are structured JSON with in-process
+redaction. Inside the container:
 
 ```bash
 docker compose -f deploy/docker/docker-compose.single-worker.yml logs
@@ -610,10 +611,14 @@ returns 1 for any failed check.
   memory near limits, and local disk free below `min_free_disk_bytes`.
 - Quantiles are omitted until sample minimums are met (p50≥2, p95≥20, p99≥100
   in the last hour); do not invent percentiles from tiny samples.
-- Logs are JSON on stdout/file; `comex-worker logs` merges configured main and
-  per-worker rotating files (`comex-worker*.log*`). Central shipping is a
-  platform logging-driver/collector decision; no hidden worker network log
-  sink is enabled.
+- Log files and non-TTY/piped stdout (journald/Docker included) are JSON; an
+  interactive `supervisor run` terminal (including inherited worker output) gets
+  a colored human-readable view with worker, task, correlation and active trace
+  fields (`NO_COLOR=1` or `TERM=dumb` disables ANSI colors). Redaction applies to
+  both renderers. `comex-worker logs` still reads the configured JSON files and
+  renders its existing human or `--json` view; it merges main and per-worker
+  rotating files (`comex-worker*.log*`). Central shipping is a platform
+  logging-driver/collector decision; no hidden worker network log sink is enabled.
 - Windows Event Log handler is enabled when `logging.event_log: true` and on
   Windows; Linux/Docker use journald/stdout.
 - Optional tracing: set `tracing.enabled: true`, `endpoint` to approved

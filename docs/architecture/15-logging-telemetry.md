@@ -1,7 +1,7 @@
 # W-15 — Logging and Telemetry
 
 **Component:** W-15 Logging and Telemetry (structured logs, redaction, metrics, optional tracing, diagnostics and local audit).
-**Status:** JSON logging, redaction, Prometheus metrics, doctor diagnostics and optional OTLP tracing are implemented and locally tested; target WM heartbeat, request-ID correlation and support bundle are proposed. Evidence markers: `[V]` verified source, `[A]` assumption, `[P]` proposed, `[O]` open/needs validation.
+**Status:** JSON logging, colored traceable interactive terminal rendering, redaction, Prometheus metrics, doctor diagnostics and optional OTLP tracing are implemented and locally tested; target WM heartbeat, request-ID correlation and support bundle are proposed. Evidence markers: `[V]` verified source, `[A]` assumption, `[P]` proposed, `[O]` open/needs validation.
 
 ## 1. Component identifier and name
 
@@ -16,14 +16,14 @@
 
 ## 3. Scope and explicit non-scope
 
-**In scope:** structured JSON logs and fields; redaction and no-secrets/no-SQL-rows rules; log sinks (file, stdout/journald/Docker, Windows Event Log); rotation and retention; Prometheus text metrics and metric names; optional OTLP/HTTP tracing; request/worker/task correlation; heartbeat and health diagnostics (local and target WM heartbeat fields); local audit (registry/logs); support bundles; observability tests.
+**In scope:** structured JSON logs and fields plus colored traceable interactive terminal rendering; redaction and no-secrets/no-SQL-rows rules; log sinks (file, stdout/journald/Docker, Windows Event Log); rotation and retention; Prometheus text metrics and metric names; optional OTLP/HTTP tracing; request/worker/task correlation; heartbeat and health diagnostics (local and target WM heartbeat fields); local audit (registry/logs); support bundles; observability tests.
 **Non-scope:** central monitoring/logging platform deployment (Beszel is current; no Prometheus/cAdvisor/custom metric ingestion exists — brief §26), gateway/WM audit logs (ComEx-Conductor C-15), SIEM policy, alert channel configuration, business audit ownership, W-16 recovery procedures (cross-linked), log-shipper implementation.
 
 ## 4. Responsibilities
 
 | Area | Responsibility | Implementation |
 |---|---|---|
-| Structured logs | JSON via structlog/stdlib, context vars, exceptions | `observability/logging.py` |
+| Structured logs | JSON via structlog/stdlib for files and non-TTY/piped output; colored traceable renderer on interactive TTY; context vars, exceptions | `observability/logging.py` |
 | Redaction | Known secret values and credential patterns; sensitive keys | `core/redaction.py`, `_shared_processors` |
 | Log sinks | stdout, rotating file, per-worker file, Event Log | `observability/logging.py`, `worker_log_file` |
 | Metrics | Prometheus text from registry/supervisor state; CLI `metrics` | `observability/metrics.py`, `supervisor/control.py` |
@@ -39,7 +39,7 @@
 flowchart LR
   W[WorkerRuntime] -->|event_dict + contextvars| R[redact_for_log]
   S[Supervisor] -->|logs| R
-  R --> STDOUT[stdout JSON]
+  R --> STDOUT[stdout JSON or interactive terminal renderer]
   R --> FILE[rotating file 0600]
   R --> EVT[Windows Event Log WARNING+]
   STDOUT --> J[systemd journald / Docker log driver]
@@ -59,7 +59,7 @@ flowchart LR
 
 | Module | Path | Behaviour |
 |---|---|---|
-| Logging | `src/comex_worker/observability/logging.py` | `_shared_processors`: contextvars, level, logger, ISO UTC timestamp, stack, exception, redaction; `JsonFormatter`; `configure_logging` stdout + RotatingFileHandler(rotation_mb, backup_count, 0600) + `NTEventLogHandler('ComEx-Worker')` at WARNING on Windows; quiet noisy libs; `worker_log_file` per worker |
+| Logging | `src/comex_worker/observability/logging.py` | `_shared_processors`: contextvars, level, logger, ISO UTC timestamp, stack, exception, redaction; `JsonFormatter`; `configure_logging` interactive-TTY detection via `is_interactive_terminal`/`terminal_colors_enabled` (honors `NO_COLOR`, `TERM=dumb`) and colored structlog `ConsoleRenderer` for TTY stdout, JSON for files/non-TTY/piped stdout; trace fields `host_id`, `worker_id`, `trace_id`, `span_id`, `workflow_id`, `task_id`, `task_type`, `request_id`, `correlation_id` ordered first in terminal output with trace IDs from the active OpenTelemetry span; RotatingFileHandler(rotation_mb, backup_count, 0600) + `NTEventLogHandler('ComEx-Worker')` at WARNING on Windows; quiet noisy libs; `worker_log_file` per worker |
 | Redaction | `src/comex_worker/core/redaction.py` | `GLOBAL_REDACTOR`; sensitive key parts list; exact keys `sql`, `parameters`, `params`, `payload`, `body`; text patterns for Basic/Bearer, connection strings, password assignments, URL userinfo, query tokens; registered secret values |
 | Metrics | `src/comex_worker/observability/metrics.py` | `compute_metrics` snapshot + `render_prometheus`; `compact_metrics_json`; labels bounded |
 | Tracing | `src/comex_worker/observability/tracing.py` | `TracingHandle` OTLP/HTTP exporter, `ParentBased(TraceIdRatioBased)`, bounded scalar attributes only, failures degrade to warning/disabled |
@@ -79,7 +79,8 @@ flowchart LR
 ## 8. Interfaces and integration contracts
 
 **Log record fields (structlog JSON):** `event`, `level` (lowercase), `logger`, `timestamp` (ISO 8601 UTC), `exception` when present; bound context `host_id`, `worker_id`; task log fields observed include `task.id`, `task_id`, `workflow_id`, `request.id`, `request_id`, `correlation.id`, `correlation_id`, `worker_id`, `host_id` `[V]` `runtime/worker.py` lines binding/logging, `logging.py`. Stdlib-bypass `JsonFormatter` emits `event`, `level`, `logger`, `timestamp`, `exception` only `[V]` `logging.py`.
-**Log sinks:** stdout always (Docker/journald); rotating file when `logging.file` configured; per-worker rotating file when supervisor spawns (`<stem>-<worker_id><suffix>`, default 10 MB x 5, example 20 MB x 10, POSIX mode 0600); Windows Event Log when `logging.event_log: true` and Windows with source `ComEx-Worker` at WARNING+ `[V]` `logging.py`, `core/config.py`, Windows example.
+**Interactive terminal view:** when stdout is a TTY, `configure_logging` renders records with structlog `ConsoleRenderer` colored by level and orders worker/task/correlation/trace fields first (`host_id`, `worker_id`, `trace_id`, `span_id`, `workflow_id`, `task_id`, `task_type`, `request_id`, `correlation_id`); active OpenTelemetry span context supplies `trace_id`/`span_id` for the terminal view only. `NO_COLOR` or `TERM=dumb` keeps the human-readable view without ANSI colors. Files and non-TTY/piped stdout remain unchanged JSON; redaction runs before either renderer `[V]` `logging.py`.
+**Log sinks:** stdout (interactive TTY colored view; Docker/journald/piped non-TTY JSON); rotating file always JSON when `logging.file` configured; per-worker rotating file always JSON when supervisor spawns (`<stem>-<worker_id><suffix>`, default 10 MB x 5, example 20 MB x 10, POSIX mode 0600); Windows Event Log JSON when `logging.event_log: true` and Windows with source `ComEx-Worker` at WARNING+ `[V]` `logging.py`, `core/config.py`, Windows example.
 **Metrics interface:** Prometheus text from `render_prometheus` on loopback `GET /metrics` (unauthenticated on 127.0.0.1) and `comex-worker metrics`; JSON with `--json`. Metric names: `comex_worker_running_workers`, `comex_worker_healthy_workers`, `comex_worker_active_tasks`, `comex_worker_workers{state}`, `comex_worker_task_throughput_per_second{window=5m|1h}`, `comex_worker_task_success_rate{window}`, `comex_worker_task_failure_rate{window}`, `comex_worker_task_retry_rate{window}`, `comex_worker_rows_processed_total{worker_id}`, `comex_worker_bytes_processed_total{worker_id}`, `comex_worker_worker_active_tasks{worker_id}`, `comex_worker_heartbeat_age_seconds{worker_id}` (-1 if unknown), `comex_worker_cpu_percent{worker_id}`, `comex_worker_memory_bytes{worker_id}`, `comex_worker_ready{worker_id}`, `comex_worker_sql_pool_in_use{worker_id,resource_id}`, `comex_worker_sql_pool_max_connections{worker_id,resource_id}`, `comex_worker_sql_pool_utilization{worker_id,resource_id}`, `comex_worker_stage_duration_seconds{stage,quantile=p50|p95|p99,window=1h}`, `comex_worker_pending_updates` `[V]` `observability/metrics.py`.
 **Quantile contract:** stage latency quantiles are emitted only when sample minimums are met in the last hour: p50 >= 2, p95 >= 20, p99 >= 100; do not invent percentiles from tiny samples `[V]` `docs/operations/runbook.md` §9, `docs/operations/benchmarks.md`.
 **Tracing interface:** `tracing.enabled`, `tracing.endpoint` (http/https OTLP traces URL), `service_name` default `comex-worker`, `sample_ratio` 0.1; span attributes limited to scalar task/worker IDs and status; never SQL/parameters/rows/secrets; exporter failure is warning/disabled `[V]` `observability/tracing.py`, `core/config.py`.
@@ -144,7 +145,7 @@ flowchart LR
 
 ## 13. Logging, monitoring and audit requirements
 
-**Logging requirements:** JSON only; UTC ISO timestamps; level; logger; event; correlation fields; exceptions with stack; no SQL text/rows/secrets; redaction mandatory; consistent event names (`worker.poll_failed`, `task.result_report_failed`, `supervisor.started`, etc.) `[V]` `logging.py`, `runtime/worker.py`. Log volume: rotation bounded per file (`rotation_mb` x (`backup_count` + 1)); examples 20 MB x 11 ≈ 220 MB main plus per-worker copies; no global cap; journald/Event Log/Docker retention external `[V]` `core/config.py` `[P]` retention policy.
+**Logging requirements:** JSON in files, Windows Event Log, journald/Docker and non-TTY/piped stdout; colored traceable human-readable view on an interactive terminal; UTC ISO timestamps; level; logger; event; correlation/trace fields; exceptions with stack; no SQL text/rows/secrets; redaction mandatory in both renderers; consistent event names (`worker.poll_failed`, `task.result_report_failed`, `supervisor.started`, etc.) `[V]` `logging.py`, `runtime/worker.py`. Log volume: rotation bounded per file (`rotation_mb` x (`backup_count` + 1)); examples 20 MB x 11 ≈ 220 MB main plus per-worker copies; no global cap; journald/Event Log/Docker retention external `[V]` `core/config.py` `[P]` retention policy.
 **Monitoring requirements:** local loopback `/metrics` and CLI metrics; `comex_worker_healthy_workers == 0` (5m), active tasks near capacity, heartbeat age > stale, pending updates > 0 for 15m, failure/retry-rate spikes, stage p95/p99 near timeout, pool utilization near max, CPU/memory near limits, local disk free below `min_free_disk_bytes` `[V]` `runbook.md` §9. No Prometheus server/cAdvisor exists currently; Beszel is container health only; target WM heartbeat provides server-side liveness/metrics and WM has internal Prometheus text endpoint `[V]` brief §26, §53 `[P]`.
 **Diagnostics requirements:** `comex-worker --json doctor` includes `healthy`, summary counts, checks with `status` (`pass/fail/skip/warn`), category, detail, `cause`, `remediation`, `owner`, `retryable`, `evidence` (`measured`/`unavailable`), `identity`, timestamp. Checks include `service_account`, `runtime`, `templates`, `odbc_driver`, `storage:*`, `proxy`, `dns_conductor`, `tcp_conductor`, `tls_conductor`, `conductor_auth`, `sql_network:*`, `sql_connectivity:*`, `sql_tls:*`; offline mode skips network; doctor returns 1 for any failed check `[V]` `diagnostics.py`, `cli/app.py`, `runbook.md` §7-8.
 **Audit requirements:** local execution/idempotency/outbox/artifact rows; target WM audit covers enrollment/approval/rotation/revocation/authorization denials and management mutations; worker logs complement but do not replace WM append-only audit; audit retention 365d proposed in WM, worker execution retention 30d `[V]` brief §51 `[P]`; no worker audit export exists `[O]`.
@@ -173,13 +174,13 @@ flowchart LR
 
 ## 16. Testing and acceptance criteria
 
-**Existing evidence:** structlog JSON/redaction tests; CLI logs/metrics tests (Prometheus text via CLI metrics); timing fields in runtime/e2e tests; doctor tests with fake gateway/self-signed TLS/proxy failure; optional tracing code; Windows Event Log handler code is present but not validated on Windows `[V]` `tests/unit/test_errors_redaction_secrets.py`, `tests/unit/test_conductor_client.py`, `tests/e2e/test_cli.py`, acceptance matrix row 14; `docs/architecture/architecture.md` Observability.
+**Existing evidence:** structlog JSON/redaction tests including terminal renderer, TTY detection, colored output, JSON fallback, redaction and trace-context tests (`tests/unit/test_logging_terminal.py`); CLI logs/metrics tests (Prometheus text via CLI metrics); timing fields in runtime/e2e tests; doctor tests with fake gateway/self-signed TLS/proxy failure; optional tracing code; Windows Event Log handler code is present but not validated on Windows `[V]` `tests/unit/test_errors_redaction_secrets.py`, `tests/unit/test_conductor_client.py`, `tests/e2e/test_cli.py`, acceptance matrix row 14; `docs/architecture/architecture.md` Observability.
 **Gaps:** Windows Event Log actual behavior/source; OTLP export against a collector; target WM heartbeat and offline transitions; request-ID propagation across APISIX/WM/worker; expanded support-bundle log/metrics/host sections; log retention sizing; disk-full/log-write failure; redaction coverage for new API-key credential fields; metric scraping in deployed environment `[O]`.
 **Target acceptance criteria:** (1) JSON logs carry worker/task/workflow/request correlation without secrets or rows in a sampled audit; (2) `comex-worker --json doctor` run under the service identity provides actionable owner/remediation; (3) `/metrics` matches registry state and stays loopback-only; (4) heartbeat interval/offline/liveness reflected by WM; (5) request IDs match APISIX/WM/worker records; (6) `logs`/journald/Event Log/Docker paths verified per platform; (7) retention and rotation verified for a burst and 24h; (8) support bundle contains no secrets/data; (9) redaction tests cover API key header and credential fields `[P]`.
 
 ## 17. Architecture decisions and alternatives
 
-- Structured JSON logs over plain text: machine-readable, redaction at processor boundary, works across file/journald/Docker/Event Log `[V]` `logging.py`.
+- Structured JSON logs over plain text: machine-readable, redaction at processor boundary, works across file/journald/Docker/Event Log; an interactive-terminal-only colored human view wraps the same records without changing JSON sinks `[V]` `logging.py`.
 - In-process redaction (known values + patterns + sensitive keys) over collector-only redaction: defense before reaching any sink; collector redaction not relied on `[V]` `core/redaction.py` `[A]`.
 - stdlib `logging` + structlog over third-party JSON logger; optional `NTEventLogHandler` at WARNING+ `[V]` `logging.py`.
 - Prometheus text `/metrics` over a new metrics SDK: zero dependency, registry-derived, exposes established names; optional OTLP tracing for spans only `[V]` `metrics.py`, `tracing.py`.
