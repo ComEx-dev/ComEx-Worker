@@ -12,6 +12,7 @@ from typer.testing import CliRunner
 from comex_worker.cli.app import app
 from tests.helpers import env_for_cli, write_project
 
+pytestmark = pytest.mark.usefixtures("no_supervisor")
 runner = CliRunner()
 
 

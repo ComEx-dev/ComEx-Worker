@@ -5,17 +5,27 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 import typer
 from pydantic import ValidationError
 from rich.console import Console
+from typer.core import TyperGroup
 
 from comex_worker.core.config import AppConfig, load_config
 from comex_worker.core.constants import default_config_path
 from comex_worker.core.errors import ComexError, RequestValidationError, WorkerRuntimeError
 from comex_worker.registry.store import Registry
 from comex_worker.security.templates import TemplateRegistry, load_templates
+
+if TYPE_CHECKING:
+    from typer._click import Context as ParserContext
+    from typer._click.exceptions import UsageError
+else:
+    try:
+        from typer._click.exceptions import UsageError
+    except ImportError:  # Older supported Typer releases use external Click.
+        from click.exceptions import UsageError
 
 stdout_console = Console()
 stderr_console = Console(stderr=True)
@@ -63,10 +73,46 @@ def emit(
         typer.echo(json.dumps(data, indent=2, default=str))
 
 
+def _emit_json_error(error: ComexError) -> None:
+    typer.echo(json.dumps({"ok": False, "error": error.to_dict()}, indent=2, default=str))
+
+
+def _exit_with_json_usage_error(exc: UsageError) -> NoReturn:
+    # Parser messages can include raw arguments. Only identify declared parameters.
+    message = "Invalid command-line arguments"
+    if isinstance(exc, typer.BadParameter) and exc.param is not None:
+        parameter = exc.param.opts[0] if exc.param.opts else exc.param.name
+        message = f"Invalid or missing value for {parameter}"
+    error = RequestValidationError(f"{message}. Run the command with --help for usage.")
+    _emit_json_error(error)
+    raise typer.Exit(code=error.exit_code) from None
+
+
+class JsonUsageGroup(TyperGroup):
+    def parse_args(self, ctx: ParserContext, args: list[str]) -> list[str]:
+        # The root has no value-taking options; a leading --json is unambiguous
+        # even if parsing fails before setting ctx.params.
+        json_requested = args[:1] == ["--json"]
+        try:
+            return super().parse_args(ctx, args)
+        except UsageError as exc:
+            if json_requested:
+                _exit_with_json_usage_error(exc)
+            raise
+
+    def invoke(self, ctx: ParserContext) -> Any:
+        try:
+            return super().invoke(ctx)
+        except UsageError as exc:
+            if ctx.params.get("json_output") is True:
+                _exit_with_json_usage_error(exc)
+            raise
+
+
 def fail(ctx: typer.Context, error: ComexError) -> None:
     state = state_from(ctx)
     if state.json_output:
-        typer.echo(json.dumps({"ok": False, "error": error.to_dict()}, indent=2, default=str))
+        _emit_json_error(error)
         return
     stderr_console.print(f"[bold red]{error.code.value}[/bold red] {error.message}")
     stderr_console.print(

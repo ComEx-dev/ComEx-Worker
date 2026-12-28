@@ -150,8 +150,11 @@ comex-worker --json list --registered --limit 50
 ```
 
 The JSON success envelope contains `data.items` and `data.next_cursor` (`null`
-on the last page). A login failure needs a fresh Access token; a permission
-failure needs `worker.read` from a Worker Management administrator.
+on the last page). Invalid command-line arguments return a JSON error envelope
+with `error.code` set to `E_VALIDATION` and exit code 2. The message does not
+include submitted argument values; use `comex-worker list --help` for usage.
+A login failure needs a fresh Access token; a permission failure needs
+`worker.read` from a Worker Management administrator.
 
 ## Production configuration
 

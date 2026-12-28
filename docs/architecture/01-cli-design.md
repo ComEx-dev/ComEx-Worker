@@ -364,7 +364,7 @@ uses `CONDUCTOR_SERVER_URL` (it always did); the target adds API key transport
   key. [P]
 - Platform-side audit events are recorded by Worker Management; the CLI only
   captures its own local log line. [P]
-- `doctor --json` is machine-readable and safe to attach to tickets; it
+- `comex-worker --json doctor` is machine-readable and safe to attach to tickets; it
   includes fingerprints and statuses, never keys. [P]
 
 ## 14. Performance and resource constraints

@@ -3,6 +3,13 @@
 All notable changes to ComEx-Worker are recorded here. The format follows Keep
 a Changelog and the project uses semantic versioning.
 
+## [Unreleased]
+
+### Fixed
+
+- Commands invoked with the global `--json` flag now return a JSON validation
+  error for invalid CLI arguments, without echoing submitted values.
+
 ## [0.4.7] - 2026-12-28
 
 ### Fixed

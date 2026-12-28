@@ -24,6 +24,7 @@ from comex_worker.benchmarks import ALL_PROFILES, PROFILES, run_benchmark
 from comex_worker.cli import select as cli_select
 from comex_worker.cli.common import (
     CliState,
+    JsonUsageGroup,
     emit,
     error_boundary,
     load_app_config,
@@ -103,6 +104,7 @@ from comex_worker.tasks.validation import validate_task_input
 
 app = typer.Typer(
     name="comex-worker",
+    cls=JsonUsageGroup,
     no_args_is_help=True,
     add_completion=False,
     pretty_exceptions_enable=False,

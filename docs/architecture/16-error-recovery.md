@@ -194,7 +194,7 @@ stateDiagram-v2
 
 | Symptom | Immediate action | Command / reference |
 |---|---|---|
-| Any connectivity/auth/SQL failure | Collect `doctor --json` under service identity; record `diagnostic_ref` | `comex-worker doctor --json`; `runbook.md` §7 |
+| Any connectivity/auth/SQL failure | Collect diagnostics under the service identity; record `diagnostic_ref` | `comex-worker --json doctor`; `runbook.md` §7 |
 | Worker not ready / stale | Inspect host/worker state and recent executions | `host status`; `worker list`; `worker inspect <id>`; `logs --lines 200` |
 | Incorrect/down service | Check OS service and restart; wait drain | `systemctl status/restart`; `service status`; `Start-Service`/`Restart-Service` |
 | Conductor/WM outage | Do not scale/duplicate; wait recovery; outbox replays; monitor pending | `metrics`; `pending_updates`; `logs` |

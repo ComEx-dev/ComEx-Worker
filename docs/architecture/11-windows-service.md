@@ -159,7 +159,7 @@ flowchart LR
 - Event Log source registration, event IDs, retention policy and visibility are Windows-managed and not validated `[O]`; Event Log is readable by local users in typical configurations, so never log secrets/rows.
 - Metrics: loopback `/metrics` and `comex-worker metrics`; `host status --check` is usable by external health monitors; no Windows Performance Counters are emitted `[V]`, `[P]` optional.
 - Audit: local `executions`/`idempotency`/`pending_updates` in registry; log events include task/worker/workflow IDs; central WM audit does not cover host-local service events `[V]` `registry/store.py`, `runtime/worker.py` `[P]` collect via SIEM.
-- Support evidence: `doctor --json` (run under service account via `verify-connectivity.ps1`), `status-service.ps1`, log file, Event Log export; no automatic support bundle `[P]`.
+- Support evidence: `comex-worker --json doctor` (run under service account via `verify-connectivity.ps1`), `status-service.ps1`, log file, Event Log export; no automatic support bundle `[P]`.
 
 ## 14. Performance and resource constraints
 

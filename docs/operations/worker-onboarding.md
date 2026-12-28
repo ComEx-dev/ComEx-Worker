@@ -198,7 +198,7 @@ uses the same selection.
 Run diagnostics with the service environment's secrets present:
 
 ```bash
-uv run comex-worker doctor --json
+uv run comex-worker --json doctor
 ```
 
 `doctor` checks, in order:
@@ -302,7 +302,7 @@ uv run comex-worker logs --lines 200
 uv run comex-worker logs --follow --worker dev-worker-1 --level error
 uv run comex-worker logs --request-id <request-id>
 uv run comex-worker metrics
-uv run comex-worker metrics --json
+uv run comex-worker --json metrics
 ```
 
 Logs are structured JSON and redacted. `logs` reads the configured rotating

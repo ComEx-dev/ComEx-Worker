@@ -24,6 +24,7 @@ from comex_worker.registration.client import RegistrationClient
 from comex_worker.supervisor.lock import InstanceLock
 from tests.helpers import env_for_config, worker_credential_path, write_credential, write_project
 
+pytestmark = pytest.mark.usefixtures("no_supervisor")
 runner = CliRunner()
 
 ENROLLMENT_ID = "11111111-1111-4111-8111-111111111111"
@@ -142,7 +143,9 @@ class FakeRegistrationServer:
 
 
 @pytest.fixture
-def fake_registration():
+def fake_registration(monkeypatch: pytest.MonkeyPatch):
+    # Fake responses can still carry a real approval URL; only dedicated tests observe the handoff.
+    monkeypatch.setattr("webbrowser.open", lambda url: False)
     server = FakeRegistrationServer()
     try:
         yield server
