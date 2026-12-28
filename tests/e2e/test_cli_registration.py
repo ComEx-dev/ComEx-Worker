@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 import yaml
+from rich.text import Text
 from typer.testing import CliRunner
 
 from comex_worker.cli.app import app
@@ -107,9 +108,10 @@ def test_help_lists_active_commands_not_compatibility_stubs(
     group: tuple[str, ...], active: set[str], inactive: set[str]
 ) -> None:
     """The registered-worker CLI audit found inactive commands in command discovery."""
-    result = runner.invoke(app, [*group, "--help"])
+    result = runner.invoke(app, [*group, "--help"], env={"FORCE_COLOR": "1"})
     assert result.exit_code == 0, result.output
-    commands = set(re.findall(r"(?m)^[ \t]*[|│] ([a-z][a-z-]*)[ \t]+", result.output))
+    plain_help = Text.from_ansi(result.stdout).plain
+    commands = set(re.findall(r"(?m)^[ \t]*[|│] ([a-z][a-z-]*)[ \t]+", plain_help))
     assert active <= commands
     assert commands.isdisjoint(inactive)
 
