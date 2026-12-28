@@ -3,6 +3,20 @@
 All notable changes to ComEx-Worker are recorded here. The format follows Keep
 a Changelog and the project uses semantic versioning.
 
+## [0.4.7] - 2026-12-28
+
+### Fixed
+
+- `comex-worker register` now appends a new `workers[]` entry to `config.yaml`
+  when the enrolled route id is not configured, using the enrolled name and
+  cloned task/resource/policy fields. When the route id already matches a
+  configured worker, only that worker's name is updated; existing workers and
+  all other config keys are preserved. Atomic validation keeps
+  `supervisor.max_workers` / `max_sql_connections` capacity checks enforced.
+- `host status`, `doctor` and metrics now fall back to the latest configured
+  worker heartbeat state (`state/workers/<id>/heartbeat.json`) when no
+  top-level heartbeat state exists.
+
 ## [0.4.6] - 2026-12-28
 
 ### Added

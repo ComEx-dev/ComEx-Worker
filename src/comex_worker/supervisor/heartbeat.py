@@ -537,7 +537,25 @@ def _read_heartbeat_state_path(path: Path) -> dict[str, Any] | None:
 def read_heartbeat_state(
     config: AppConfig, *, worker_id: str | None = None
 ) -> dict[str, Any] | None:
-    return _read_heartbeat_state_path(heartbeat_state_path(config, worker_id=worker_id))
+    if worker_id is not None:
+        return _read_heartbeat_state_path(heartbeat_state_path(config, worker_id=worker_id))
+    state = _read_heartbeat_state_path(heartbeat_state_path(config))
+    if state is not None:
+        return state
+    candidates: list[tuple[float, dict[str, Any]]] = []
+    for worker in config.workers:
+        path = heartbeat_state_path(config, worker_id=worker.id)
+        worker_state = _read_heartbeat_state_path(path)
+        if not isinstance(worker_state, dict) or not worker_state.get("present"):
+            continue
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        candidates.append((mtime, worker_state))
+    if not candidates:
+        return None
+    return max(candidates, key=lambda item: item[0])[1]
 
 
 def runtime_compatibility_path(config: AppConfig) -> Path:

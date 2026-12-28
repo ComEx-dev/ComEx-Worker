@@ -176,6 +176,21 @@ def build_credential_record(
     )
 
 
+def _replace_config_file(path: Path, raw: dict[str, Any]) -> None:
+    mode = path.stat().st_mode & 0o777
+    fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
+    temporary = Path(temp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            yaml.safe_dump(raw, handle, sort_keys=False)
+        load_config(temporary)
+        os.chmod(temporary, mode)
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
 def update_registration_worker_id(
     config: AppConfig,
     worker_id: str | None,
@@ -210,24 +225,82 @@ def update_registration_worker_id(
                 raw.pop("registration", None)
         else:
             registration["worker_id"] = worker_id
-        mode = path.stat().st_mode & 0o777
-        fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
-        temporary = Path(temp_name)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                yaml.safe_dump(raw, handle, sort_keys=False)
-            load_config(temporary)
-            os.chmod(temporary, mode)
-            os.replace(temporary, path)
-        except BaseException:
-            temporary.unlink(missing_ok=True)
-            raise
+        _replace_config_file(path, raw)
         return True, None
     except Exception:
         return (
             False,
             f"Credential is installed at {store_path} but the configuration file could not be updated; "
             "fix the configuration path/permissions and set registration.worker_id manually if needed",
+        )
+
+
+def update_enrolled_worker_config(
+    config: AppConfig,
+    *,
+    worker: WorkerConfig,
+    route_worker_id: str,
+    worker_name: str,
+    server_worker_id: str,
+    store_path: Path,
+) -> tuple[bool, str | None]:
+    path = config.source_path
+    if path is None:
+        return (
+            False,
+            "Configuration path is unavailable; credential was installed but not referenced",
+        )
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return (
+                False,
+                "Configuration root must be a mapping; credential was installed but not referenced",
+            )
+        workers = raw.get("workers")
+        if not isinstance(workers, list):
+            return (
+                False,
+                "workers must be a list; credential was installed but not referenced",
+            )
+        existing = next(
+            (
+                item
+                for item in workers
+                if isinstance(item, dict) and item.get("id") == route_worker_id
+            ),
+            None,
+        )
+        if existing is not None:
+            existing["name"] = worker_name
+        else:
+            if not any(isinstance(item, dict) and item.get("id") == worker.id for item in workers):
+                return (
+                    False,
+                    f"Configured worker {worker.id!r} was not found in configuration; "
+                    "credential was installed but not referenced",
+                )
+            entry = worker.model_dump(exclude_none=True)
+            entry.update({"id": route_worker_id, "name": worker_name})
+            workers.append(entry)
+        if len(workers) == 1:
+            registration = raw.get("registration")
+            if registration is None:
+                registration = {}
+                raw["registration"] = registration
+            if not isinstance(registration, dict):
+                return (
+                    False,
+                    "registration section must be a mapping; credential was installed but not referenced",
+                )
+            registration["worker_id"] = server_worker_id
+        _replace_config_file(path, raw)
+        return True, None
+    except Exception:
+        return (
+            False,
+            f"Credential is installed at {store_path} but the configuration file could not be updated; "
+            "fix the configuration path/permissions/capacity and add the worker entry manually",
         )
 
 
@@ -337,12 +410,14 @@ def enroll_worker(
                 "Enrollment exchange succeeded but the credential could not be installed; "
                 f"run 'comex-worker register' again and revoke any orphan worker in {active_client.management_url}"
             ) from exc
-        if len(config.workers) == 1:
-            config_updated, warning = update_registration_worker_id(
-                config, record.worker_id, store_path=credential_store.path
-            )
-        else:
-            config_updated, warning = False, None
+        config_updated, warning = update_enrolled_worker_config(
+            config,
+            worker=worker,
+            route_worker_id=route_worker_id,
+            worker_name=request.name,
+            server_worker_id=record.worker_id,
+            store_path=credential_store.path,
+        )
         result: dict[str, Any] = {
             "enrolled": True,
             "worker": worker.id,

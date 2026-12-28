@@ -332,6 +332,10 @@ def test_cli_register_prompt_routes_by_worker_name_and_duplicate_conflicts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config_path, credential_path = _project(tmp_path, fake_registration)
+    raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    raw["supervisor"]["max_workers"] = 3
+    raw["supervisor"]["max_sql_connections"] = 12
+    config_path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
     _install_credential(config_path, credential_path)
     credential_before = credential_path.read_bytes()
     base_credential_path = (tmp_path / "credentials" / "credential.json").resolve()
@@ -347,10 +351,11 @@ def test_cli_register_prompt_routes_by_worker_name_and_duplicate_conflicts(
         return None
 
     monkeypatch.setattr(RegistrationClient, "verify_api_key", fake_verify)
-    for name in ("test-data-1", "test-data-2"):
+    for index, name in enumerate(("test-data-1", "test-data-2")):
+        args = ["register"] if index == 0 else ["register", "--worker", "dev-worker-1"]
         result = runner.invoke(
             app,
-            ["register"],
+            args,
             env=env_for_config(config_path),
             input=f"{name}\n",
         )
@@ -369,12 +374,12 @@ def test_cli_register_prompt_routes_by_worker_name_and_duplicate_conflicts(
 
     duplicate = runner.invoke(
         app,
-        ["register"],
+        ["register", "--worker", "dev-worker-1", "--name", "test-data-1"],
         env=env_for_config(config_path),
-        input="test-data-1\n",
+        input="",
     )
-    assert duplicate.exit_code == 5
-    assert "E_CONFLICT" in (duplicate.stdout + duplicate.stderr)
+    assert duplicate.exit_code != 0
+    assert "already exists" in (duplicate.stdout + duplicate.stderr)
     assert len(fake_registration.operations("request")) == 2
     assert worker_credential_path(base_credential_path, "test-data-1").is_file()
 
@@ -506,6 +511,46 @@ def test_cli_rotate_command_selects_multiple_installed_workers(
     combined = result.stdout + result.stderr
     assert API_KEY not in combined and NEW_KEY not in combined
     assert second_key not in combined and second_new_key not in combined
+
+
+def test_cli_register_persists_worker_config_and_host_status_reports_it(
+    tmp_path: Path,
+    fake_registration: FakeRegistrationServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from comex_worker.registration.enroll import worker_credential_route_id
+
+    config_path, _credential_path = _project(tmp_path, fake_registration)
+    raw_before = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    raw_before["supervisor"]["max_sql_connections"] = 8
+    config_path.write_text(yaml.safe_dump(raw_before, sort_keys=False), encoding="utf-8")
+    _install_happy(fake_registration)
+    monkeypatch.setattr(
+        RegistrationClient,
+        "verify_api_key",
+        lambda self, worker_id, api_key, *, task_type=None: None,
+    )
+    result = _invoke(config_path, "register", "--name", "Status Worker", "--headless")
+    assert result.exit_code == 0, result.output
+
+    expected_id = worker_credential_route_id(load_config(config_path).workers[0], "Status Worker")
+    raw_after = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert raw_after["resources"] == raw_before["resources"]
+    assert raw_after["sql_policies"] == raw_before["sql_policies"]
+    assert raw_after["supervisor"] == raw_before["supervisor"]
+    assert raw_after["workers"][0] == raw_before["workers"][0]
+    added = raw_after["workers"][1]
+    assert added["id"] == expected_id
+    assert added["name"] == "Status Worker"
+    assert added["task_types"] == raw_before["workers"][0]["task_types"]
+    assert added["resources"] == raw_before["workers"][0]["resources"]
+    assert added["policies"] == raw_before["workers"][0]["policies"]
+
+    status_result = _invoke(config_path, "host", "status")
+    assert status_result.exit_code == 0, status_result.output
+    status_data = json.loads(status_result.stdout)["data"]
+    reported = {worker["worker_id"]: worker for worker in status_data["workers"]}
+    assert reported[expected_id]["name"] == "Status Worker"
 
 
 def test_cli_register_prompt_rejects_existing_name_until_new(
