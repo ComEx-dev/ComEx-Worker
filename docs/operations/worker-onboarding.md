@@ -351,6 +351,7 @@ including worker counts, task rates, heartbeat age and pending updates.
 ### Lifecycle controls
 
 ```bash
+uv run comex-worker supervisor restart
 uv run comex-worker worker restart dev-worker-1
 uv run comex-worker worker drain dev-worker-1
 uv run comex-worker worker stop dev-worker-1
@@ -358,12 +359,12 @@ uv run comex-worker worker scale dev-worker-1 2
 ```
 
 `worker start` and `worker restart` start a detached supervisor when none is
-running. `worker drain` finishes active tasks and stops the worker. `worker
-scale` persists and applies a concurrency override within host capacity limits.
-On service-managed hosts, prefer the OS service controls. If `worker start`
-or `worker restart` reports that the running supervisor does not recognize a
-new `workers[]` entry, [restart the supervisor](runbook.md#8-daily-operations)
-before retrying.
+running. `worker stop` and `worker drain` leave the worker stopped across
+supervisor restarts. `worker scale` persists and applies a concurrency override
+within host capacity limits. `supervisor restart` requests a graceful reload of
+`config.yaml`, including newly added workers. [Check readiness after the
+restart](runbook.md#8-daily-operations) before retrying worker commands. On
+service-managed hosts, prefer the OS service controls.
 
 ### Workflow and task state
 

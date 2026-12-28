@@ -554,17 +554,33 @@ comex-worker worker scale win-sql-01 2
 
 `worker start`/`restart` start a detached supervisor if none is running (only
 if control is enabled and token/state are accessible); service-managed hosts
-should use `systemctl`/`Start-Service`. `worker stop` and `drain` preserve
-desired-state overrides. `scale` persists the concurrency override and restarts
-the worker; capacity is checked against `max_concurrent_tasks`. Restore by
-scaling back or editing config (for persistent overrides, scale).
+should use `systemctl`/`Start-Service`. `worker stop` without a name stops all
+workers loaded by the running supervisor, not entries added to disk since
+startup. It does not stop or launch the supervisor. Workers stopped with
+`worker stop` or `worker drain` stay stopped after a supervisor restart until
+explicitly started. `scale` persists the concurrency override and restarts the
+worker; capacity is checked against `max_concurrent_tasks`.
 
-If `worker start` or `worker restart` reports `E_CONFLICT` because a newly
-added `workers[]` entry is not recognized by the running supervisor, restart
-the supervisor to load `config.yaml`, then retry the worker command. Use
-`comex-worker service restart` for an OS service, restart the container for
-Docker, or stop the manually launched supervisor before retrying. Restarting
-only an individual worker does not reload the supervisor configuration.
+To load newly added `workers[]` entries under a running `supervisor run`
+process (including a detached or scheduled launch):
+
+```bash
+comex-worker supervisor restart
+comex-worker host status --check
+```
+
+The restart request is accepted before the workers finish draining. The
+supervisor reloads `config.yaml` under the same launcher and starts workers
+whose desired state is running, including new entries. Run the status check
+once it is back; the control listener is briefly unavailable during the
+restart. Retrying `worker start` after the reload can start a loaded worker
+that was explicitly stopped. Restarting only an individual worker does not
+reload the supervisor configuration.
+
+For an OS service, use `comex-worker service restart`; for a container, use
+its container manager. Restart through the launcher once after upgrading an
+older running supervisor, or when changing its identity, state directory or
+control listener settings.
 
 Put the global `--json` before the command for machine-readable output (for
 example, `comex-worker --json doctor`). Invalid command-line arguments in this

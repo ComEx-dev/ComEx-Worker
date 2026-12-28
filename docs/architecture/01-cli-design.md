@@ -122,6 +122,7 @@ Usable commands:
 | `worker add WORKER_ID` | Add local worker-list entry to active server's config (NOT enrollment; renamed from `worker register`) | [V] |
 | `update worker add [--id] [--name] [--task TASK]... [--resource RES]... [--policy RES=POLICY]... [--interactive]` (also `worker add` with these flags) | Add a validated `workers[]` entry to `config.yaml`; interactive mode prompts each WorkerConfig field | [V] |
 | `supervisor run` | Foreground supervisor (service/container entry) | [V] |
+| `supervisor restart` | Request a graceful reload through the running foreground supervisor's authenticated local control listener | [V] |
 | `service install/uninstall/status/start/stop/restart` | OS service management (Windows and systemd Linux) | [V] |
 | `service preflight/upgrade/rollback` | Windows service preflight, upgrade backup/restart, rollback | [V] |
 | `logs [-n N] [-f] [--worker ID] [--level LEVEL] [--request-id ID]`, `metrics` | Log tail and Prometheus/JSON metrics | [V] |

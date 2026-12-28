@@ -117,7 +117,7 @@ worker_app = typer.Typer(help="Manage worker processes through the host supervis
 service_app = typer.Typer(help="Install and inspect the OS service.")
 sql_app = typer.Typer(help="SQL policy validation and read-only connectivity probes.")
 task_app = typer.Typer(help="Validate structured task requests.")
-supervisor_app = typer.Typer(help="Run the foreground supervisor (used by services/containers).")
+supervisor_app = typer.Typer(help="Run or gracefully restart the host supervisor.")
 server_app = typer.Typer(help="Register and select Conductor servers.")
 update_app = typer.Typer(help="Update local configuration entries.")
 update_worker_app = typer.Typer(help="Update worker entries in config.yaml.")
@@ -1068,7 +1068,11 @@ def _worker_action(
         config = load_app_config(ctx)
         if autostart:
             _ensure_supervisor_for_control(ctx, config)
-        targets = require_worker(config, worker_id)
+        if action == "stop" and worker_id is None:
+            status = control_request(config, "GET", "/status")
+            targets = [worker["worker_id"] for worker in status["workers"]]
+        else:
+            targets = require_worker(config, worker_id)
         results: list[dict[str, Any]] = []
         for target in targets:
             try:
@@ -1083,17 +1087,18 @@ def _worker_action(
                     raise
                 raise ConflictError(
                     f"Worker {target!r} is configured but not recognized by the running supervisor. "
-                    "Restart the supervisor to load the updated configuration, then retry "
-                    f"'comex-worker worker {action}'. For an OS service, use 'comex-worker service restart'.",
+                    "Restart the supervisor with 'comex-worker supervisor restart' to load the "
+                    f"updated configuration, then retry 'comex-worker worker {action}'. "
+                    "For an OS service, use 'comex-worker service restart'.",
                     diagnostic_ref=exc.diagnostic_ref,
                 ) from exc
             worker = response.get("worker") if isinstance(response, dict) else None
             if isinstance(worker, dict):
                 results.append(worker)
 
-        def render(workers: list[dict[str, Any]]) -> None:
+        def render(data: dict[str, Any]) -> None:
             Console().print(f"Action {action} applied")
-            _render_workers_table(workers)
+            _render_workers_table(data["workers"])
 
         emit(ctx, {"action": action, "workers": results}, render)
 
@@ -1122,9 +1127,9 @@ def worker_start(
 @worker_app.command("stop")
 def worker_stop(
     ctx: typer.Context,
-    name: str | None = typer.Argument(None, help="Worker id; omit to stop all."),
+    name: str | None = typer.Argument(None, help="Worker id; omit to stop all loaded workers."),
 ) -> None:
-    """Gracefully stop one or all workers through the supervisor."""
+    """Gracefully stop workers and keep them stopped across supervisor restarts."""
     _worker_action(ctx, "stop", name, autostart=False)
 
 
@@ -1520,11 +1525,28 @@ def supervisor_run(ctx: typer.Context) -> None:
             identity = load_or_create_host_identity(
                 config.host.state_dir, configured_id=config.host.id
             )
-            supervisor = Supervisor(config, identity, config_path)
 
             async def runner() -> None:
-                supervisor.install_signal_handlers()
-                await supervisor.run()
+                supervisor = Supervisor(config, identity, config_path, allow_restart=True)
+
+                def shutdown() -> None:
+                    supervisor.request_shutdown()
+
+                Supervisor.install_signal_handlers(shutdown)
+                while True:
+                    await supervisor.run()
+                    updated = supervisor.restart_config
+                    if updated is None:
+                        return
+                    supervisor = Supervisor(updated, identity, config_path, allow_restart=True)
+                    configure_logging(
+                        level=updated.logging.level,
+                        log_file=updated.logging.file,
+                        rotation_mb=updated.logging.rotation_mb,
+                        backup_count=updated.logging.backup_count,
+                        event_log=updated.logging.event_log,
+                        force=True,
+                    )
 
             asyncio.run(runner())
         except ComexError as exc:
@@ -1536,6 +1558,28 @@ def supervisor_run(ctx: typer.Context) -> None:
                 retryable=exc.retryable,
             )
             raise
+
+
+@supervisor_app.command("restart")
+def supervisor_restart(ctx: typer.Context) -> None:
+    """Ask a running supervisor to drain workers and reload its configuration."""
+    with error_boundary(ctx):
+        config = load_app_config(ctx)
+        try:
+            result = control_request(config, "POST", "/restart")
+        except NotFoundError as exc:
+            raise ConflictError(
+                "The running supervisor does not support this command yet. Restart it through "
+                "its launcher once after upgrading.",
+                diagnostic_ref=exc.diagnostic_ref,
+            ) from exc
+        emit(
+            ctx,
+            result,
+            lambda _: Console().print(
+                "Supervisor restart requested. Use 'comex-worker host status' to check readiness."
+            ),
+        )
 
 
 # ---- Service --------------------------------------------------------------

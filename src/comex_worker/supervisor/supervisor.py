@@ -11,7 +11,7 @@ from typing import Any
 
 import structlog
 
-from comex_worker.core.config import AppConfig, WorkerConfig
+from comex_worker.core.config import AppConfig, WorkerConfig, load_config
 from comex_worker.core.constants import VERSION, WorkerState
 from comex_worker.core.errors import (
     ComexError,
@@ -57,8 +57,11 @@ class Supervisor:
         registry: Registry | None = None,
         credential_loader: Callable[[], Any | None] | None = None,
         heartbeat_client: Any | None = None,
+        allow_restart: bool = False,
     ) -> None:
         self.config = config
+        self.restart_config: AppConfig | None = None
+        self._allow_restart = allow_restart
         self.identity = identity
         self.host_id = identity.host_id
         self.config_path = Path(config_path).expanduser().resolve()
@@ -86,10 +89,12 @@ class Supervisor:
 
     # ---- Lifecycle --------------------------------------------------------
     def request_shutdown(self) -> None:
-        if not self._shutdown_event.is_set():
-            self._shutdown_event.set()
+        self.restart_config = None
+        self._stopping = True
+        self._shutdown_event.set()
 
-    def install_signal_handlers(self) -> None:
+    @staticmethod
+    def install_signal_handlers(shutdown: Callable[[], None]) -> None:
         import signal
 
         loop = asyncio.get_running_loop()
@@ -97,7 +102,7 @@ class Supervisor:
         def handle(signum: int, _frame: Any) -> None:
             del signum
             with suppress(RuntimeError):
-                loop.call_soon_threadsafe(self.request_shutdown)
+                loop.call_soon_threadsafe(shutdown)
 
         for name in ("SIGINT", "SIGTERM"):
             sig = getattr(signal, name, None)
@@ -112,7 +117,7 @@ class Supervisor:
         if not self._lock.acquire():
             raise ConflictError("Another supervisor already holds this host lock")
         try:
-            self._validate_overrides()
+            self._validate_overrides(self.config)
             self.registry.upsert_host(
                 self.host_id,
                 hostname=self.identity.hostname,
@@ -141,18 +146,7 @@ class Supervisor:
                 )
                 await self._control_server.start()
             self.registry.set_host_status(self.host_id, status="RUNNING")
-            for worker in self.config.workers:
-                if self.registry.get_desired_state(worker.id) != "running":
-                    continue
-                try:
-                    await self._spawn_worker(worker)
-                except Exception as exc:
-                    logger.error(
-                        "supervisor.initial_spawn_failed",
-                        worker_id=worker.id,
-                        error_type=type(exc).__name__,
-                    )
-                    self._schedule_restart(worker.id)
+            await self._ensure_workers()
             self._monitor_task = asyncio.create_task(self._monitor_loop())
             self._start_heartbeat()
             logger.info(
@@ -172,6 +166,7 @@ class Supervisor:
             return
         self._shutdown_started = True
         self._stopping = True
+        self._shutdown_event.set()
         logger.info("supervisor.stopping")
         with suppress(Exception):
             self.registry.set_host_status(self.host_id, status="STOPPING")
@@ -179,10 +174,9 @@ class Supervisor:
             with suppress(Exception):
                 await self._control_server.stop()
             self._control_server = None
-        if self._monitor_task is not None and not self._monitor_task.done():
-            self._monitor_task.cancel()
-            with suppress(asyncio.CancelledError, Exception):
-                await self._monitor_task
+        if self._monitor_task is not None:
+            # Let an in-progress spawn register its process before taking the shutdown snapshot.
+            await self._monitor_task
         if self._heartbeat_task is not None and not self._heartbeat_task.done():
             self._heartbeat_task.cancel()
             with suppress(asyncio.CancelledError, Exception):
@@ -295,16 +289,16 @@ class Supervisor:
                 )
 
     # ---- Spawn and watch --------------------------------------------------
-    def _validate_overrides(self) -> None:
+    def _validate_overrides(self, config: AppConfig) -> None:
         total = 0
-        for worker in self.config.workers:
+        for worker in config.workers:
             effective = self._effective_concurrency(worker)
             if effective < 1 or effective > 64:
                 raise ConfigError(
                     f"Persisted concurrency override for {worker.id!r} is outside 1..64"
                 )
             total += effective
-        if total > self.config.supervisor.max_concurrent_tasks:
+        if total > config.supervisor.max_concurrent_tasks:
             raise ConfigError(
                 "Persisted worker concurrency overrides exceed supervisor.max_concurrent_tasks; scale down before restarting"
             )
@@ -538,6 +532,8 @@ class Supervisor:
             if time.monotonic() < self._next_restart.get(worker.id, 0.0):
                 continue
             async with self._action_lock(worker.id):
+                if self._stopping:
+                    return
                 if worker.id in self._processes:
                     continue
                 if self.registry.get_desired_state(worker.id) != "running":
@@ -721,6 +717,31 @@ class Supervisor:
     async def shutdown(self) -> None:
         self.request_shutdown()
 
+    async def restart(self) -> None:
+        if not self._allow_restart:
+            raise ConflictError(
+                "This supervisor is service-managed; use 'comex-worker service restart'"
+            )
+        config = await asyncio.to_thread(load_config, self.config_path)
+        if self._stopping or any(lock.locked() for lock in self._action_locks.values()):
+            raise ConflictError(
+                "Supervisor is stopping or applying a worker action; retry when idle"
+            )
+        if (
+            config.host.state_dir != self.config.host.state_dir
+            or config.host.id != self.config.host.id
+            or config.host.instance_id != self.config.host.instance_id
+            or not config.supervisor.control_enabled
+            or config.supervisor.control_port != self.config.supervisor.control_port
+        ):
+            raise ConflictError(
+                "Stop and start the supervisor through its launcher to change its identity, state directory, or control listener"
+            )
+        self._validate_overrides(config)
+        self.restart_config = config
+        self._stopping = True
+        self._shutdown_event.set()
+
     async def metrics(self) -> str:
         status = await self.status()
         snapshot = await asyncio.to_thread(
@@ -729,6 +750,8 @@ class Supervisor:
         return render_prometheus(snapshot)
 
     async def action(self, action: str, worker_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if self._stopping:
+            raise ConflictError("Supervisor is stopping; retry once it is running")
         self._require_worker(worker_id)
         if action == "scale":
             if set(payload) != {"concurrency"}:

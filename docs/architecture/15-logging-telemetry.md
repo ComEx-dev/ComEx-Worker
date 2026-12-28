@@ -64,7 +64,7 @@ flowchart LR
 | Metrics | `src/comex_worker/observability/metrics.py` | `compute_metrics` snapshot + `render_prometheus`; `compact_metrics_json`; labels bounded |
 | Tracing | `src/comex_worker/observability/tracing.py` | `TracingHandle` OTLP/HTTP exporter, `ParentBased(TraceIdRatioBased)`, bounded scalar attributes only, failures degrade to warning/disabled |
 | Diagnostics | `src/comex_worker/observability/diagnostics.py` | `run_doctor` checks, collectors, pass/fail/skip/warn, owners, remediation, `identity`; offline and skip-sql modes |
-| Supervisor control | `src/comex_worker/supervisor/control.py` | `/health`, `/metrics` loopback unauthenticated; `/status`, `/shutdown`, `/workers/...` require `X-Comex-Token`; constant-time compare |
+| Supervisor control | `src/comex_worker/supervisor/control.py` | `/health`, `/metrics` loopback unauthenticated; `/status`, `/shutdown`, `/restart`, `/workers/...` require `X-Comex-Token`; constant-time compare |
 | Registry | `src/comex_worker/registry/store.py` | executions (stage timings JSON), workers heartbeat fields, pending_updates, idempotency, artifacts; metrics derive from it |
 | CLI | `src/comex_worker/cli/app.py` | `logs --lines --follow --worker --level --request-id`; `metrics`; `host status/inspect`; `worker inspect`; `comex-worker --json doctor --offline --skip-sql` |
 
