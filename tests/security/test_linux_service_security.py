@@ -14,7 +14,7 @@ from comex_worker.credentials.store import CredentialStore
 from comex_worker.observability.diagnostics import run_doctor
 from comex_worker.security.credentials import default_credential_path
 from comex_worker.services.linux import systemd
-from tests.helpers import write_credential, write_project
+from tests.helpers import slot_credential_path, write_credential, write_project
 
 
 def test_default_credential_path_rejects_invalid_instance_id() -> None:
@@ -81,12 +81,13 @@ async def test_doctor_credential_permission_failure_does_not_leak_key(
 ) -> None:
     api_key = "cw_" + "S" * 43
     worker_id = "11111111-1111-4111-8111-111111111111"
-    credential_path = tmp_path / "credentials" / "credential.json"
+    base_credential_path = tmp_path / "credentials" / "credential.json"
+    credential_path = slot_credential_path(base_credential_path)
     account = os.environ.get("USER") or "root"
 
     def mutate(raw: dict[str, Any]) -> None:
         raw["host"]["service_account"] = account
-        raw["conductor"]["credential_ref"] = f"file:{credential_path}"
+        raw["conductor"]["credential_ref"] = f"file:{base_credential_path}"
 
     config_path = write_project(tmp_path, mutate=mutate)
     config = load_config(config_path)

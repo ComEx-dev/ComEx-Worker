@@ -14,8 +14,8 @@ file does not copy them. [V] brief §56, §76.
 | Worker version | `0.2.0` [V] `pyproject.toml` | **`0.2.0`** (first contract-1.0.0 worker release per platform contract README §6 and ADR-0016) |
 | Conductor engine | OSS `3.34.12` [V] | OSS `3.34.12` (unchanged) [V] v3 |
 | Conductor SDK (dev only) | `conductor-python==2.1.0` [V] | Keep pinned; runtime remains async HTTPX adapter [V] ADR-0001 |
-| Worker auth | HTTP Basic (shared username + `password_ref`) [V] | APISIX API key; one per enrolled worker identity/supervisor instance, shared by its local `workers[]` entries [P] |
-| Worker identity | config `workers[].id` local + shared Basic username sent as `workerid` [V] | Server-issued worker ID per supervisor instance; one credential per instance; canonical workerid; local workers[] share it |
+| Worker auth | HTTP Basic (shared username + `password_ref`) [V] | APISIX API key; one per enrolled worker slot [P] |
+| Worker identity | config `workers[].id` local + shared Basic username sent as `workerid` [V] | Server-issued worker ID per worker slot; one credential per slot; canonical workerid |
 | Base URLs | `conductor.base_url` ends `/api` [V] | Fixed worker env config: `CONDUCTOR_SERVER_URL=https://worker.hecvncomex.com/api`, `WORKER_MANAGEMENT_URL=https://conductor.hecvncomex.com/workers`, `WORKER_REGISTRATION_URL=https://worker.hecvncomex.com/registration`, `WORKER_HEARTBEAT_URL=https://worker.hecvncomex.com/heartbeat/v1`; worker validates they match canonical endpoints. Platform `WM_WORKER_BASE_URL`/`WM_PUBLIC_BASE_URL` are Worker Management server config generating exchange response URLs/`verification_uri` and must agree; exchange response URLs must match fixed worker endpoints; not worker env, no runtime derivation [V] v3 §10 / C-16 |
 
 ## 2. Endpoint mapping current → target
@@ -90,8 +90,7 @@ Summary of compatibility impact:
    `WORKER_HEARTBEAT_URL`) uses canonical values directly and validates them;
    platform `WM_WORKER_BASE_URL`/`WM_PUBLIC_BASE_URL` are Worker Management
    server config (exchange URLs/`verification_uri`) and must agree, not worker
-   env; one enrolled identity + API key per supervisor instance; no raw keys in
-   YAML. Current code uses `CONDUCTOR_SERVER_URL` (it always did) and adds API
+   env; one enrolled identity + API key per worker slot; no raw keys in YAML. Current code uses `CONDUCTOR_SERVER_URL` (it always did) and adds API
    key transport. [P]
 10. **Legacy `comex-worker-cli`**: deployed old CLI used Basic/Windows service
     for the one verified production completion; v3 assigns worker

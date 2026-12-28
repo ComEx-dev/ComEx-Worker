@@ -221,11 +221,10 @@ Target: `heartbeat.interval_seconds` 30 (per supervisor instance, server-adverti
   adapter/policy controls which task types a worker may poll. [P]
 - SQL connection pools use approved least-privilege credentials per resource. [V]
 - Credential/identity unit: one enrolled worker identity + one API key per
-  supervisor instance/service/container; local `workers[]` entries under one
-  supervisor are task-execution entries sharing that instance credential and
-  concurrency budget. Multiple independent identities on one host require
-  multiple instances/services/containers, each with its own enrollment, state
-  dir, control port, service name, credential and limits. [P] W-05/W-10.
+  worker slot; each slot process has its own worker identity while the
+  supervisor still enforces the shared host concurrency budget. Multiple
+  instances/services/containers remain isolated by config, state dir, control
+  port, service name and limits. [P] W-05/W-10.
 
 ## 12. Error handling and failure scenarios
 
@@ -272,7 +271,7 @@ Target: `heartbeat.interval_seconds` 30 (per supervisor instance, server-adverti
 - No arbitrary SQL/agent queries; SQL policy and DB grants remain boundary. [V]
 - Control listener loopback-only, token-authenticated, no CORS; trust_env=False
   so proxy env cannot redirect local control calls. [V] threat model.
-- Per-instance credential isolation limits blast radius. [P]
+- Per-worker credential isolation limits blast radius. [P]
 - Thread/queue bounds prevent unbounded memory; temp files cleaned. [V]
 
 ## 16. Testing and acceptance criteria

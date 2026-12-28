@@ -1,0 +1,80 @@
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import pytest
+import yaml
+
+from comex_worker.core.config import load_config
+from comex_worker.runtime.worker import WorkerRuntime
+from comex_worker.supervisor.heartbeat import HeartbeatStateStore, read_heartbeat_state
+from tests.helpers import slot_credential_path, write_credential, write_project
+
+
+def _two_slot_config(tmp_path: Path) -> tuple[Path, Path]:
+    base = (tmp_path / "credentials" / "credential.json").resolve()
+
+    def mutate(raw: dict) -> None:
+        raw["conductor"]["auth_mode"] = "api_key"
+        raw["conductor"]["credential_ref"] = f"file:{base}"
+        second = dict(raw["workers"][0])
+        second.update(
+            {
+                "id": "dev-worker-2",
+                "name": "Second Worker",
+                "task_types": ["comex.sql.query"],
+                "concurrency": 1,
+            }
+        )
+        raw["workers"].append(second)
+        raw["supervisor"]["max_sql_connections"] = 8
+
+    config_path = write_project(tmp_path, mutate=mutate)
+    raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    for key in ("username", "password_ref"):
+        raw["conductor"].pop(key, None)
+    raw["conductor"]["auth_mode"] = "api_key"
+    config_path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+    return config_path, base
+
+
+@pytest.mark.asyncio
+async def test_slot_workers_load_own_credentials_and_heartbeat_identity(
+    tmp_path: Path,
+) -> None:
+    config_path, base = _two_slot_config(tmp_path)
+    config = load_config(config_path)
+    identities = {
+        "dev-worker-1": ("11111111-1111-4111-8111-111111111111", "cw_" + "A" * 43),
+        "dev-worker-2": ("22222222-2222-4222-8222-222222222222", "cw_" + "B" * 43),
+    }
+    for slot, (worker_id, api_key) in identities.items():
+        write_credential(slot_credential_path(base, slot), worker_id=worker_id, api_key=api_key)
+
+    for slot, (worker_id, _api_key) in identities.items():
+        runtime = WorkerRuntime(config, slot, "test-host")
+        try:
+            assert runtime.conductor.worker_id == worker_id
+            runtime._start_conductor_heartbeat()
+            loop = runtime._conductor_heartbeat_loop
+            assert loop is not None
+            assert loop._client.current_credential().worker_id == worker_id
+            snapshot = runtime._heartbeat_snapshot()
+            assert snapshot.service_name == slot
+            assert snapshot.capacity == config.worker(slot).concurrency
+        finally:
+            task = runtime._conductor_heartbeat_task
+            if task is not None:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            if runtime._conductor_heartbeat_loop is not None:
+                await runtime._conductor_heartbeat_loop.aclose()
+            await runtime.conductor.aclose()
+
+    first = HeartbeatStateStore(config, worker_id="dev-worker-1")
+    second = HeartbeatStateStore(config, worker_id="dev-worker-2")
+    assert first.path != second.path
+    first.write({"present": True, "claiming_allowed": False})
+    assert read_heartbeat_state(config, worker_id="dev-worker-1") is not None
+    assert read_heartbeat_state(config, worker_id="dev-worker-2") is None

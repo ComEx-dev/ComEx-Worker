@@ -334,8 +334,8 @@ Per-instance upgrade and rollback (operator-driven, no WM-triggered upgrade):
 
 ## 6. Docker
 
-One container is one supervisor instance and one enrolled worker identity/API
-key. The image runs as UID/GID `10001:10001` on a read-only root filesystem,
+One container is one supervisor instance and state boundary; each `workers[]`
+slot inside it enrolls separately with its own identity/API key. The image runs as UID/GID `10001:10001` on a read-only root filesystem,
 drops all capabilities, enables `no-new-privileges`, uses `tini` for signal
 forwarding, publishes no ports and makes only outbound connections. Docker
 `HEALTHCHECK` runs `comex-worker
@@ -401,8 +401,8 @@ container to rotate; hot reload needs the writable credential volume.
 
 ### One or more instances on one host
 
-One instance = one Compose project/container = one enrolled identity/API key.
-Give each instance a unique `COMEX_INSTANCE` (matching config
+One instance = one Compose project/container = one config/state/volume boundary;
+every `workers[]` slot has its own identity/API key. Give each instance a unique `COMEX_INSTANCE` (matching config
 `host.instance_id`), config, SQL secret and CA bundle; each Compose project
 creates its own container name and state/log/credential volumes. Never share a
 state volume between instances. Containers may each use loopback control port
@@ -590,7 +590,8 @@ returns 1 for any failed check.
 
 #### API-key rotation and unregister
 
-- Admin opens a rotation request in Worker Management (`POST /workers/api/v1/workers/{worker_id}/rotate`), then the operator runs `comex-worker register --rotate` on the enrolled host. The CLI authenticates with the current API key, polls the rotation enrollment, exchanges once, verifies the new key with a count=0 poll, and atomically replaces the credential record with the old key retained only for the bounded overlap window. Default writable stores hot-reload at the next credentialed request; static read-only systemd/Docker secret mounts require replacing the secret and restarting the service/container.
+- With multiple `workers[]` slots, pass `--worker SLOT` to `register --rotate` and `unregister`; without `--worker`, `comex-worker register` enrolls every configured slot.
+- Admin opens a rotation request in Worker Management (`POST /workers/api/v1/workers/{worker_id}/rotate`), then the operator runs `comex-worker register --rotate --worker SLOT` on the enrolled host. The CLI authenticates with the current API key, polls the rotation enrollment, exchanges once, verifies the new key with a count=0 poll, and atomically replaces the credential record with the old key retained only for the bounded overlap window. Default writable stores hot-reload at the next credentialed request; static read-only systemd/Docker secret mounts require replacing the secret and restarting the service/container.
 - No open rotation request (`409 NO_ACTIVE_ROTATION_REQUEST`) or expired request (`410 ROTATION_REQUEST_EXPIRED`): the current credential remains active. Start a new admin rotation request and rerun `comex-worker register --rotate`. `409 ROTATION_IN_PROGRESS` means an existing rotation enrollment is pending; wait for it to complete/expire rather than creating a duplicate replacement.
 - Lost rotate or exchange response: the local credential is kept, exchange is never retried, and the new key cannot be recovered. Check Worker Management for the worker's credential version/rotation state, let the rotation request/enrollment expire or have an administrator revoke the orphan new credential, then open a new rotation request and rerun `comex-worker register --rotate` while the old key is valid. If the old key was already revoked, the worker degrades/stops and requires admin-assisted rotation or re-enrollment.
 - Revoked/invalid key (`401`) or inactive worker (`403 WORKER_NOT_ACTIVE`): the worker keeps its local record for diagnostics, stops normal polling/heartbeat and surfaces `auth_failed`/`DEGRADED` in `status` and `doctor`; it does not tight-loop restarts. `status` and `doctor` show credential version, fingerprint and pending overlap state without the raw key.
@@ -633,7 +634,7 @@ returns 1 for any failed check.
 - Code release: run full CI, build wheel/container, validate schemas/metadata,
   update changelog/ADRs; pin container by digest for deployment. Package,
   package `__version__`, `core/constants.py` `VERSION` and `pyproject.toml`
-  must report the same version (`0.3.1` currently); `comex-worker version`
+  must report the same version (`0.4.0` currently); `comex-worker version`
   prints the contract version and supported worker window.
 - Conductor upgrade: re-validate routes, `count=0` semantics, poll timeout limit,
   `update-v2` behavior and task result fields; run compatibility tests and

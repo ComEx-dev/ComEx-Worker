@@ -140,11 +140,10 @@ contract §2, §10. User code is a lookup handle, not an authorization secret. [
 (unknown -> 400 `UNKNOWN_TASK_TYPE`). Additional fields rejected. [V] contract §3.
 Docker containers must report `platform: docker` explicitly (platform enum maps
 Docker containers to `docker`, not host-detected `linux`). [V] contract / [P]
-For multiple independent identities on a host, run one enrollment per supervisor
-instance/service/container (request `name` distinguishes display), each yielding
-its own worker ID/credential. Multiple local `workers[]` entries under one
-supervisor are task-execution entries under that single instance identity and
-share its credential; they do not enroll separately. [P]
+Each local `workers[]` entry enrolls separately (request `name` distinguishes
+display when multiple slots exist), yielding its own server-issued worker
+ID/credential; multiple instances/services/containers remain isolated by their
+own config and state dir. [P]
 
 ### 8.2 Display, browser vs headless
 
@@ -190,8 +189,8 @@ share its credential; they do not enroll separately. [P]
 4. Install atomically via W-03: record includes `worker_id`, `api_key`, `credential_version`,
    `fingerprint: sha256:<hex>`, `server_url`, `consumer_name`
    (`worker-<uuid>-v<N>`), `heartbeat_url`, `registration_url`, `contract_version`,
-   `installed_at`. Exactly one credential record per supervisor instance
-   (shared by its local `workers[]` entries). [V]
+   `installed_at`. Exactly one credential record per configured worker slot;
+   each worker process reads only its own record. [V]
    contract §5, authentication-contract §5.1 / [P] W-03
 5. Update config (`registration.worker_id`, credential reference) using the
    existing validate-then-atomic-replace pattern. If this step fails, the

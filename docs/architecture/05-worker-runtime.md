@@ -10,10 +10,10 @@ supervisor heartbeat and Conductor poll loop.
 
 Run one or more worker processes per supervisor instance under a supervisor that
 owns process isolation, capacity, locking, restart/drain and the local registry.
-The supervisor instance holds one enrolled worker identity and one API key;
-all local workers[] entries under it are task-execution entries that share
-that credential, poll Conductor and report liveness to Worker Management. The
-design keeps the worker outbound-only and independent of any inbound port. [V]
+Each configured worker slot holds its own enrolled worker identity and API
+key; its worker process polls Conductor and heartbeats to Worker Management as
+that identity. The supervisor still owns lifecycle, state and local control;
+the design keeps every worker outbound-only and independent of any inbound port. [V]
 (architecture.md, ADR-0005) / [P] API key + WM heartbeat (v3 §5, §10; brief §49)
 
 ## 3. Scope and explicit non-scope
@@ -33,12 +33,10 @@ HTTP wire retries/TLS (W-04), task payload execution (W-06), concurrency math
 - Supervisor: singleton lock, persistent host identity, spawn/monitor/restart
   worker processes, desired state, control listener, local registry ownership. [V]
   ADR-0005.
-- Worker: resolve the supervisor instance's credential, report version/
-  capabilities, poll assigned task types, execute within limits, persist
-  results/outbox, report to Conductor, contribute active/capacity counts to the
-  instance heartbeat, drain and exit. All entries under one supervisor share
-  the instance credential; one heartbeat loop per instance reports the
-  aggregate across its local `workers[]` entries. [V]/[P]
+- Worker: resolve its own slot credential, report version/capabilities, poll
+  assigned task types, execute within limits, persist results/outbox, report to
+  Conductor, heartbeat its own active/capacity counts, drain and exit. Each
+  worker process has its own credential and heartbeat loop. [V]/[P]
 - Runtime: enforce server-assigned identity (worker ID from credential) and
   configured task types/policies; honor `min_worker_version` and revocation. [P]
 - Runtime: never dispatch from the local registry; Conductor remains the queue
@@ -56,19 +54,21 @@ flowchart TB
     SUP --- REG[(SQLite registry: hosts/workers/executions/idempotency/outbox/artifacts)]
     W1 --- REG
     W2 --- REG
-    W1 --> CRED1[Instance credential record]
-    W2 --> CRED1
+    W1 --> CRED1[Slot credential record 1]
+    W2 --> CRED2[Slot credential record 2]
   end
   W1 -->|poll/update-v2/v1 apikey| GW[APISIX worker gateway]
   W2 -->|poll/update-v2/v1 apikey| GW
-  SUP -->|POST /heartbeat/v1 apikey (one loop per instance)| WM[Worker Management]
+  W1 -->|POST /heartbeat/v1 apikey (own identity)| WM[Worker Management]
+  W2 -->|POST /heartbeat/v1 apikey (own identity)| WM[Worker Management]
   GW -->|adapter| CO[Conductor 3.34.12]
   WM --> DB[(PostgreSQL management DB)]
 ```
 
-Solid lines are implemented except the WM heartbeat, API-key auth and per-
-instance credential record, which are target [P]. Current topology uses
-Traefik → Nginx worker-edge → Conductor with shared Basic credentials [V]
+Solid lines show the target per-worker identity topology; API-key auth and WM
+heartbeat are implemented per worker slot, with legacy supervisor rollup only
+when an old instance credential exists. Current migration fallback may use
+Traefik → Nginx worker-edge → Conductor Basic credentials [V]
 (architecture.md; brief §16-§17).
 
 ## 6. Internal module structure
@@ -133,10 +133,9 @@ stopped`), `active_tasks` (0..1000, <=`capacity`), `capacity` (0..1000,
 configured concurrency). Optional: `instance_id`, `host_id`, `service_name`.
 No `worker_id`, `task_types`, secrets or arbitrary metadata; worker ID is
 derived server-side from the authenticated consumer. [V] contract §2
-Identity unit: one heartbeat loop per supervisor instance; `active_tasks` and
-`capacity` are instance-level aggregates across its local `workers[]`
-task-execution entries (they share the instance credential and server-issued
-worker ID). Entries do not send separate heartbeats. [P] canonical identity unit
+Identity unit: one heartbeat loop per worker slot; `active_tasks` and
+`capacity` are that worker's counts and each heartbeat is sent with the slot's
+credential and server-issued worker ID. Sibling slots send their own heartbeats. [P] canonical identity unit
 
 Response 200: `{worker_id, server_time, heartbeat_interval_seconds (30),
 offline_after_seconds (90), rotation_requested, min_worker_version (0.2.0),
@@ -264,20 +263,17 @@ revoked → deregistered`; failure variants `failed`. Liveness is separate:
 
 ### 8.8 Multiple instances
 
-Each enrolled worker identity requires its own instance/service/container with a
-unique server-issued worker ID, API key/credential record, OS service name (or
-container), local state directory, control port, log file, concurrency and
-resource limits. Multiple local `workers[]` entries inside one instance are
-task-execution entries under that single instance identity and share its
-credential; they do not each enroll or get a worker ID. Multiple independent
-identities on one host require multiple instances/services/containers. Host ID
+Each configured worker slot enrolls separately and gets its own server-issued
+worker ID and API key/credential record. One supervisor instance hosts several
+slots with one config, state dir, control port and log file; a separate
+instance/service/container adds a separate state/control boundary. Host ID
 (`host.json`) is shared host metadata, not worker identity. [V] v3 §10; [P] layout.
 
 | Per instance | Value |
 |---|---|
 | instance ID | local config key (e.g. `win-sql-01`, `win-sql-02`) |
-| worker ID | server-issued UUID (one per enrollment) |
-| credential | one record under W-03 path per instance, shared by its `workers[]` entries |
+| worker ID | server-issued UUID (one per slot enrollment) |
+| credential | one record per worker slot under W-03 path `credentials/<instance>/workers/<slot>/` |
 | state dir | `state_dir/<instance>` or configured distinct path |
 | control port | distinct loopback port (`8765`, `8766`, ...) |
 | service name | `comex-worker` single or `comex-worker-<instance>` |
@@ -325,9 +321,8 @@ exchange response URLs must match them. Current code uses `CONDUCTOR_SERVER_URL`
 
 - Worker poll/update/heartbeat: API key header `apikey` (APISIX key-auth);
   platform derives worker identity from the authenticated consumer; one
-  `apikey`/credential per enrolled supervisor instance, shared by its local
-  `workers[]` entries; `workerid`/`workerId` must equal the server-issued
-  worker ID for that instance. [V] v3 §5 / [P] worker code.
+  `apikey`/credential per worker slot; each worker process sends its own key and
+  `workerid`/`workerId` must equal that slot's server-issued worker ID. [V] v3 §5 / [P] worker code.
 - Local CLI/supervisor control: loopback + per-start random `X-Comex-Token`
   from mode-0600 file; `/health` and `/metrics` unauthenticated on loopback. [V]
 - Enrollment device secret only in CLI registration process (W-02); runtime
@@ -386,7 +381,7 @@ exchange response URLs must match them. Current code uses `CONDUCTOR_SERVER_URL`
 - Outbound HTTPS/1.1 only; no inbound port; loopback control listener only. [V]
 - Supervisor never shares memory with workers; stdin control and process
   isolation. [V] ADR-0005.
-- Per-instance API keys limit blast radius of one credential; worker ID is
+- Per-worker API keys limit blast radius of one credential; worker ID is
   server-issued not user-chosen; adapter enforces ownership. [P]
 - Revocation: adapter denies immediately (DB check) even if APISIX config lags;
   worker sees 401/403. Revocation cannot undo in-flight SQL. [V] brief §22 / [P]
@@ -404,9 +399,9 @@ crash restart), `tests/integration/test_control_plane.py`, `tests/e2e/test_cli.p
 
 Target acceptance: [P]
 
-1. Supervisor instance with credential from W-03 starts, sends one heartbeat
-   with API key for its local entries, polls
-   with canonical worker ID, and reports healthy online in WM.
+1. Each worker slot with its W-03 credential starts, sends its own heartbeat
+   with API key, polls with its canonical worker ID, and reports healthy online
+   in WM.
 2. Heartbeat failure/interval recovery: missed heartbeats mark offline after
    90 s server-side; recovery resumes; task execution unaffected.
 3. 401 key response stops polling and surfaces revoked status within one backoff.
@@ -435,13 +430,10 @@ Target acceptance: [P]
   not dispatch tasks. [V] v3 §5; platform ADR-0009.
 - Heartbeat via short HTTPS POST rather than long-lived connection/WebSocket:
   proxy-friendly, stateless, matches v3. [P]
-- Instance identity server-issued; local config worker ID is an instance label
-  until enrollment writes the server ID. One enrolled identity + one API key
-  per supervisor instance/service/container; multiple local `workers[]`
-  entries are task-execution entries sharing that credential; multiple
-  independent identities on one host require multiple instances/services/
-  containers with own enrollment, state dir, control port, service name,
-  credential and limits. [P]
+- Slot identity server-issued; local `workers[].id` is the slot label and each
+  slot enrolls separately. One enrolled identity + one API key per worker slot;
+  several slots share a host supervisor/config while keeping independent
+  credentials, rotation and revocation. [P]
 
 ## 18. Open questions and technical blockers
 

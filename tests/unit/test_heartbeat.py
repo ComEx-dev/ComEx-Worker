@@ -362,7 +362,7 @@ async def test_heartbeat_below_minimum_blocks_claiming_even_without_server_flag(
     dev_project: Any,
 ) -> None:
     config = dev_project.config
-    with FakeHeartbeatServer(min_worker_version="0.4.0") as server:
+    with FakeHeartbeatServer(min_worker_version="0.5.0") as server:
         loop = HeartbeatLoop(
             config,
             _bind(config, server),
@@ -375,7 +375,7 @@ async def test_heartbeat_below_minimum_blocks_claiming_even_without_server_flag(
     state = read_heartbeat_state(config)
     assert state is not None
     assert state["upgrade_required"] is True
-    assert state["min_worker_version"] == "0.4.0"
+    assert state["min_worker_version"] == "0.5.0"
     assert state["claiming_allowed"] is False
     events = {str(entry.get("event")): entry for entry in logs}
     assert "heartbeat.upgrade_required" in events

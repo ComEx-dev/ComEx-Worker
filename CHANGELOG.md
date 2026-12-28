@@ -3,6 +3,40 @@
 All notable changes to ComEx-Worker are recorded here. The format follows Keep
 a Changelog and the project uses semantic versioning.
 
+## [0.4.0] - 2026-12-28
+
+### Changed
+
+- **Breaking:** worker identity and credential storage are now per `workers[]`
+  slot. Each slot enrolls, polls, rotates, unregisters and heartbeats as its own
+  Conductor worker; instance-scoped credentials are no longer read. See the
+  upgrade notes for migration.
+
+### Added
+
+- `comex-worker update worker add` (and `comex-worker worker add` with flags or
+  `--interactive`) adds a validated `workers[]` entry to `~/.comex/config.yaml`
+  following `WorkerConfig`: `--id`, `--name`, `--task`, `--task-domain`,
+  `--concurrency`, `--poll-interval-ms`, `--max-poll-interval-ms`,
+  `--resource`, `--policy RESOURCE=POLICY`, `--interactive`. The legacy
+  `worker add WORKER_ID` server-list behavior is unchanged.
+- Per-slot enrollment: each configured `workers[]` entry enrolls through the
+  existing registration endpoint as its own Conductor worker. `register`
+  enrolls every slot (or one with `--worker`), `unregister` and
+  `register --rotate` accept `--worker`, and slot credentials live at
+  `~/.comex/credentials/<instance_id>/workers/<slot_id>/credential.json`
+  (`.dpapi` on Windows). Each slot process loads its own worker ID + API key
+  and polls/heartbeats as that identity; the supervisor rollup heartbeat path
+  is unchanged.
+
+### Upgrade notes
+
+- Existing instance-scoped credentials are not read for slot workers. Re-enroll
+  each slot, or for a single-slot config move the old credential file to the
+  slot path preserving owner and 0600 permissions (DPAPI blobs must stay under
+  the same Windows account). One legacy instance worker cannot represent
+  multiple slots: enroll each slot and revoke the old worker.
+
 ## [0.3.1] - 2026-12-28
 
 ### Upgrade notes

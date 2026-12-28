@@ -171,3 +171,7 @@ def write_credential(
     store = CredentialStore(path)
     store.write(CredentialRecord.model_validate(record))
     return path
+
+
+def slot_credential_path(base: Path, worker_id: str = "dev-worker-1") -> Path:
+    return base.parent / "workers" / worker_id / base.name

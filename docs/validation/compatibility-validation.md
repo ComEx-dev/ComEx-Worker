@@ -10,7 +10,7 @@ and does not claim target implementation is done.
 | Topic | Current (verified) | v3 target | Compatibility verdict |
 |---|---|---|---|
 | Machine auth | HTTP Basic (`username` + `password_ref`); realm `ComEx worker` [V] | APISIX API key (`apikey` header), no Basic for workers [V] | **Breaking**; migration mode needed (W-03/W-04) |
-| Worker identity | Shared Basic username sent as `workerid`; local `workers[].id` [V] | One server-issued worker UUID/consumer per supervisor instance/service/container; local `workers[]` entries share it; canonical `workerid`; 403 mismatch [P] | **Breaking**; credential/config changes |
+| Worker identity | Shared Basic username sent as `workerid`; local `workers[].id` [V] | One server-issued worker UUID/consumer per worker slot; canonical `workerid`; 403 mismatch [P] | **Breaking**; credential/config changes |
 | Enrollment | None; `worker register` only edits local `servers.<active>.workers` list [V] | Device-secret enrollment (201) + user code + Access approval; status/exchange with `X-Enrollment-Secret` + `enrollment_id`; rotate/unregister 202 [V] contract | **Gap/new**; `worker register` conflicts (W-01) |
 | Heartbeat | Local supervisor heartbeat 5 s/stale 20 s only; no WM heartbeat [V] | `POST /heartbeat/v1` strict body (worker_version/platform/state/active_tasks/capacity), 30 s/offline 90 s, response `rotation_requested`/`min_worker_version`/`upgrade_required`/`contract_version` [V] contract | **Gap/new** |
 | Conductor routes | `/api/tasks/poll/batch/{type}`, `/update-v2`, `/tasks`; count=0 probe; v2->v1 fallback [V] | Same routes via APISIX/adapter; poll single (204/200) available unused; ownership/lease; strict TaskResult; no ack [V] contract | **Path-compatible**, auth + adapter behavior/caps/strict fields breaking |
@@ -22,7 +22,7 @@ and does not claim target implementation is done.
 | Conductor base URL | Must end `/api` (example `https://worker.hecvncomex.com/api`) [V] | Fixed worker env config: `CONDUCTOR_SERVER_URL=https://worker.hecvncomex.com/api`, `WORKER_MANAGEMENT_URL=https://conductor.hecvncomex.com/workers`, `WORKER_REGISTRATION_URL=https://worker.hecvncomex.com/registration`, `WORKER_HEARTBEAT_URL=https://worker.hecvncomex.com/heartbeat/v1`; worker validates canonical values. Platform `WM_WORKER_BASE_URL`/`WM_PUBLIC_BASE_URL` are Worker Management server config generating exchange response URLs/`verification_uri` and must agree; not worker env, no runtime derivation [V] v3 §10 / C-16 | Compatible |
 | Zscaler/transport | HTTP/1.1, verify true, no redirects, proxy/CA env or config [V] | Preserve; renew root CA; 443 outbound; never disable TLS [V] | Compatible; must preserve in new clients |
 | Config schema | `schema_version: 1`, `extra="forbid"`, `conductor.username/password_ref` required [V] | New auth/registration/credential fields [P] | **Migration required**; propose `schema_version: 2` (open) |
-| Multi-worker host | Multiple processes share one config/host and one Basic identity [V] | One enrolled identity + API key per supervisor instance/service/container; local `workers[]` entries under one instance are task-execution entries sharing it; independent identities need separate instances/services/containers with own enrollment, state dir, control port, service name, credential and limits [V]/[P] | Partial: process isolation exists; per-instance identity/storage/ports new [P] |
+| Multi-worker host | Multiple processes share one config/host and one Basic identity [V] | One enrolled identity + API key per worker slot; each `workers[]` entry enrolls separately; instances/services/containers remain separate state boundaries [V]/[P] | Partial: process isolation exists; per-worker identity/storage new [P] |
 | Secrets | `env/file/systemd/dpapi` refs; `dpapi:` user scope [V] | Credential store per platform; atomic rotate [P] | Generic refs reusable; credential store new |
 | Legacy `comex-worker-cli` | Used for one verified production completion; Basic/Windows service [V] | Superseded by ComEx-Worker; freeze legacy [P] | Decision/approval needed (brief P0/P1); no code change here |
 | Documentation | `architecture.md` master, ADR 0001-0007 accepted, docs as current [V] | W-00 master + W-01..W-16 target docs; no contradiction [P] | Existing docs remain accurate for current implementation; target docs mark [P] |
@@ -124,9 +124,8 @@ See [integration-validation.md](integration-validation.md) and
    historical only); catalog source/subset approval remains open. [V]/[O]
 4. Basic migration mode scope/removal and config schema version. [O]
 5. Local instance/task-entry IDs vs server-issued worker IDs/config shape;
-   identity unit resolved: one enrolled identity + API key per supervisor
-   instance/service/container (local `workers[]` entries share it), multiple
-   independent identities need multiple instances/services/containers. [V]/[P] identity / [O] config shape
+   identity unit resolved: one enrolled identity + API key per worker slot;
+   instances/services/containers remain separate state boundaries. [V]/[P] identity / [O] config shape
 6. Resolved by platform ADR-0016: `WM_MIN_WORKER_VERSION=0.2.0`, no maximum
    bound in v1; enforcement 426 runtime / `upgrade_required` heartbeat; first
    worker release `0.2.0`. Worker stops claiming without restart loop and

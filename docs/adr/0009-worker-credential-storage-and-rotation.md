@@ -1,6 +1,6 @@
 # ADR-0009 - Worker Credential Storage and Rotation Adoption
 
-- **Status:** Proposed
+- **Status:** Proposed (amended 2026-12-28: one credential record per `workers[]` slot)
 - **Date:** 2026-12-26
 - **Related:** platform ADRs 0006/0007/0015; worker [ADR-0007](0007-authorization-and-trust.md),
   [ADR-0008](0008-worker-registration-api-key-heartbeat.md); v3 §6, §10; W-02, W-03.
@@ -43,11 +43,11 @@ worker credential does not exist today; the Basic identity is shared per host.
 
 ## Decision
 
-1. **Model**: one `CredentialRecord` per enrolled worker identity, i.e. per
-   supervisor instance/service/container (shared by its local `workers[]`
-   task-execution entries; multiple independent identities on one host require
-   separate instances/services/containers with own enrollment, state dir,
-   control port, service name, credential and limits), with `schema_version`,
+1. **Model**: one `CredentialRecord` per enrolled worker slot (`workers[].id`);
+   each worker process loads its own record and Conductor heartbeat/poll
+   identity. A supervisor instance can host several independently enrolled
+   workers; multiple instances/services/containers remain isolated by their own
+   config and state dir. Record fields: `schema_version`,
    server-issued `worker_id` UUID, `server_url` (ends `/api`), `heartbeat_url`,
    `registration_url`, `consumer_name` (`worker-<uuid>-v<N>`), `credential_version`,
    `api_key` (`^cw_[A-Za-z0-9_-]{43}$`), `fingerprint` (`sha256:<hex>`),
@@ -55,16 +55,15 @@ worker credential does not exist today; the Basic identity is shared per host.
    block (version/key/fingerprint/`valid_until`) only during rotation overlap.
    No raw key in config/logs/args. [V] auth/enrollment contracts / [P]
 2. **Platform storage** (default; explicit refs supported): [P]
-   - Windows: DPAPI-protected blob under `C:\ProgramData\ComEx\Worker\<instance>\
-     credentials\`, scoped to the dedicated service account, NTFS ACL restricted
-     to service account + Administrators; existing `dpapi:` user-scope resolver
-     extended with protect/unprotect for service identity.
-   - Linux: `$HOME/.comex/credentials/credential.json` (non-default instance:
-     `$HOME/.comex/credentials/<instance>/credential.json`; service `HOME` is
-     `/var/lib/comex-worker/<instance>`),
-     directory 0700, file 0600, owned by the `comex-worker` service user;
-     optionally systemd `LoadCredential` (`systemd:<name>`) for initial/static
-     keys.
+   - Windows: DPAPI-protected blob under
+     `%USERPROFILE%\.comex\credentials\<instance>\workers\<slot>\credential.json.dpapi`,
+     scoped to the running/service account, NTFS ACL restricted to that account
+     and Administrators; existing `dpapi:` user-scope resolver protects/unprotects.
+   - Linux: `$HOME/.comex/credentials/<instance>/workers/<slot>/credential.json`
+     (service `HOME` is `/var/lib/comex-worker/<instance>`), directory 0700,
+     file 0600, owned by the `comex-worker` service user; optionally systemd
+     `LoadCredential` (`systemd:<name>`) with per-worker suffix for
+     initial/static keys.
    - Docker: writable volume at `/var/lib/comex-worker/credentials/` (0600,
      UID/GID 10001) as default; read-only mounted secret file as supported
      alternative (rotation requires restart/replacement).
@@ -110,9 +109,8 @@ Positive:
   [V] v3 / [P]
 - Atomic install/rotate prevents truncated records; rotation has rollback until
   adoption confirmed. [P]
-- Multi-instance hosts keep independent credentials and lifecycle per supervisor
-  instance/service/container; local `workers[]` entries within one instance
-  share that instance's credential. [P]
+- Every worker slot keeps an independent credential and lifecycle; revocation
+  or rotation of one worker does not affect sibling workers. [P]
 
 Negative / costs:
 - Platform-specific storage code and tests (DPAPI/ACL, POSIX permissions,

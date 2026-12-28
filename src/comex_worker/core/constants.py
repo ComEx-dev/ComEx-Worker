@@ -5,7 +5,7 @@ from pathlib import Path
 
 from comex_worker.core.paths import comex_home
 
-VERSION = "0.3.1"
+VERSION = "0.4.0"
 
 
 def default_config_path() -> Path:

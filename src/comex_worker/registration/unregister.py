@@ -14,7 +14,10 @@ from comex_worker.core.errors import (
 )
 from comex_worker.credentials.store import CredentialStore
 from comex_worker.registration.client import RegistrationClient
-from comex_worker.registration.enroll import update_registration_worker_id
+from comex_worker.registration.enroll import (
+    resolve_worker_slot,
+    update_registration_worker_id,
+)
 from comex_worker.supervisor.control import control_request, supervisor_health
 from comex_worker.supervisor.lock import InstanceLock
 
@@ -43,6 +46,7 @@ def stop_runtime_if_running(config: AppConfig, *, timeout: float | None = None) 
 def unregister_worker(
     config: AppConfig,
     *,
+    slot_id: str | None = None,
     reason: str | None = None,
     client: RegistrationClient | None = None,
     store: CredentialStore | None = None,
@@ -50,7 +54,8 @@ def unregister_worker(
 ) -> dict[str, Any]:
     if reason is not None and len(reason) > 256:
         raise RequestValidationError("--reason must be at most 256 characters")
-    credential_store = store or CredentialStore.default(config)
+    slot = resolve_worker_slot(config, slot_id)
+    credential_store = store or CredentialStore.default(config, worker_id=slot.id)
     lock = InstanceLock(config.host.state_dir / "registration.lock")
     if not lock.acquire():
         raise ConflictError(
@@ -61,7 +66,9 @@ def unregister_worker(
     try:
         record = credential_store.read()
         if record is None:
-            raise NotFoundError("No installed credential was found to unregister")
+            raise NotFoundError(
+                f"No installed credential was found for worker {slot.id!r} to unregister"
+            )
         runtime_stopped = (stop_runtime or stop_runtime_if_running)(config)
         outcome = active_client.unregister(
             record.api_key,
@@ -69,12 +76,16 @@ def unregister_worker(
             idempotency_key=str(uuid.uuid4()),
         )
         credential_store.wipe()
-        config_updated, warning = update_registration_worker_id(
-            config, None, store_path=credential_store.path
-        )
+        if len(config.workers) == 1:
+            config_updated, warning = update_registration_worker_id(
+                config, None, store_path=credential_store.path
+            )
+        else:
+            config_updated, warning = False, None
         response = outcome.response
         result: dict[str, Any] = {
             "unregistered": True,
+            "slot": slot.id,
             "already_unregistered": outcome.already_unregistered,
             "worker_id": response.worker_id if response is not None else record.worker_id,
             "operation_id": response.operation_id if response is not None else None,

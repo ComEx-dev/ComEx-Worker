@@ -235,11 +235,11 @@ client instance. [P]
   `hide_credentials: true`; APISIX validates key and consumer restriction, strips
   credentials, injects trusted consumer identity (`X-Consumer-Username`) upstream.
   [V] brief §7, §39, §40; [P] deployment.
-- One API key/consumer per enrolled supervisor instance, shared by its local
-  `workers[]` entries; route `consumer-restriction` whitelists equal all
-  rendered worker consumer names (pending, active, superseded) so both pending
-  activation verification and overlap use are routed. [P] canonical platform
-  decision / C-16.
+- One API key/consumer per enrolled worker slot; each worker process sends its
+  own key on poll/heartbeat/update. Route `consumer-restriction` whitelists
+  equal all rendered worker consumer names (pending, active, superseded) so
+  both pending activation verification and overlap use are routed. [P]
+  canonical platform decision / C-16.
 - Registration status/exchange: `X-Enrollment-Secret` device secret; request
   endpoint unauthenticated; rotate/unregister require current API key. [P] W-02.
 - HTTP Basic is not accepted on worker runtime routes in target. [P]

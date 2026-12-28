@@ -122,7 +122,7 @@ flowchart LR
 
 - **Log/metrics access:** local metrics `/metrics` and `/health` are unauthenticated on loopback only; status/mutations require `X-Comex-Token`; no public exposure; bind `127.0.0.1` literal `[V]` `supervisor/control.py`, `core/config.py`.
 - **No secrets in telemetry:** authorization headers, `apikey`, Basic credentials, proxy credentials, SQL passwords, S3 keys, connection strings and known secret values are redacted; sensitive keys (`sql`, `parameters`, `params`, `payload`, `body`) are replaced entirely; never log rows or raw SQL `[V]` `core/redaction.py`, `observability/logging.py`.
-- **Target WM heartbeat/OTLP auth:** heartbeat uses the supervisor instance's API key (`apikey`), shared by its local `workers[]` entries (one enrolled identity + key per instance/service/container); OTLP credentials (if any) come from approved environment/collector config, not YAML; no secret in span attributes `[P]` `[O]`.
+- **Target WM heartbeat/OTLP auth:** heartbeat uses each worker slot's API key (`apikey`), one enrolled identity + key per worker slot; OTLP credentials (if any) come from approved environment/collector config, not YAML; no secret in span attributes `[P]` `[O]`.
 - **Audit access:** local registry files protected by OS ACLs/service account; logs file mode 0600; Event Log/journald/Docker access controlled by host; admin/SYSTEM can read everything (accepted host trust) `[V]` `docs/security/threat-model.md` `[P]` ACLs W-11/W-12.
 - **Operator verification:** `doctor` checks identity (`service_account`), connectivity, gateway auth (`count=0` probe) and SQL TLS; no credentials are returned in output; owner hints identify corporate-it vs platform `[V]` `diagnostics.py` `[P]` target API-key probe.
 

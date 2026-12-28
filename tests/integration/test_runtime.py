@@ -722,7 +722,7 @@ async def test_poll_426_stops_claiming_without_restart(
         assert marker["present"] is True
         assert marker["operation"] == "poll"
         assert marker["error_code"] == "E_CONFIG"
-        assert "0.3.1" in marker["reason"]
+        assert "0.4.0" in marker["reason"]
         status = build_host_status(config, registry, identity=None, supervisor_running=False)
         assert status["compatibility"]["runtime_denied"] is True
         assert status["compatibility"]["claiming_allowed"] is False
@@ -773,7 +773,7 @@ async def test_heartbeat_upgrade_required_blocks_claiming_until_cleared(
     tmp_path: Path, fake_conductor: FakeConductor
 ) -> None:
     config, registry, _parts = _setup(tmp_path, fake_conductor)
-    store = HeartbeatStateStore(config)
+    store = HeartbeatStateStore(config, worker_id="dev-worker-1")
     store.write(
         {
             "present": True,

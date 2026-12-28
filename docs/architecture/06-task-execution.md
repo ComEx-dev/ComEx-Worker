@@ -332,12 +332,10 @@ execution rows; report statuses as above. [V]
 - Database grants remain final SQL boundary. [V] W-08.
 - Cross-worker, stale, revoked and unassigned updates rejected by adapter;
   worker must handle 403/401 as terminal/degraded. [V] brief §50 / [P]
-- Identity unit: one enrolled worker identity + one API key per supervisor
-  instance/service/container; multiple local `workers[]` entries under one
-  supervisor are task-execution entries sharing that instance credential. Any
-  poll's `workerid` (if sent) and every TaskResult `workerId` are the
-  server-issued `worker_id` for that instance; `domain` is omitted or equal to
-  the server policy domain. [P] canonical identity decision; W-05/W-10.
+- Identity unit: one enrolled worker identity + one API key per worker slot.
+  Every worker process polls, heartbeats and reports TaskResult with its own
+  server-issued `worker_id`; `domain` is omitted or equal to the server policy
+  domain. [P] canonical identity decision; W-05/W-10.
 
 ## 12. Error handling and failure scenarios
 

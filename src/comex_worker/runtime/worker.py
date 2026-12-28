@@ -40,6 +40,7 @@ from comex_worker.core.errors import (
     WorkerVersionError,
 )
 from comex_worker.core.resilience import backoff_seconds
+from comex_worker.credentials.rotate import CredentialProvider
 from comex_worker.credentials.store import CredentialStore
 from comex_worker.observability.tracing import TracingHandle
 from comex_worker.registry.store import Registry
@@ -47,6 +48,10 @@ from comex_worker.security.secrets import SecretResolver
 from comex_worker.security.templates import load_templates
 from comex_worker.storage.manager import StorageManager
 from comex_worker.supervisor.heartbeat import (
+    HeartbeatLoop,
+    HeartbeatState,
+    HeartbeatStateStore,
+    InstanceSnapshot,
     claiming_block_reason,
     clear_runtime_compatibility_state,
     read_heartbeat_state,
@@ -98,6 +103,7 @@ class WorkerRuntime:
         self.pid = pid if pid is not None else os.getpid()
         self.secrets = secrets or SecretResolver()
         self.registry = registry or Registry(config.host.state_dir / "registry.sqlite3")
+        self.credential_store = CredentialStore.default(config, worker_id=worker_id)
         self.runtime_status: dict[str, Any] = {
             "status": WorkerState.STARTING.value,
             "conductor_connected": False,
@@ -105,8 +111,7 @@ class WorkerRuntime:
         self.conductor = conductor or ConductorClient(
             config.conductor,
             self.secrets,
-            worker_id=config.registration.worker_id,
-            credential_store=CredentialStore.default(config),
+            credential_store=self.credential_store,
         )
         if executor is None:
             queries_dir = config.host.queries_dir or (config.host.state_dir / "queries")
@@ -146,6 +151,8 @@ class WorkerRuntime:
         self._seen_lock = threading.Lock()
         self._control_attached = False
         self._heartbeat_task: asyncio.Task[None] | None = None
+        self._conductor_heartbeat_loop: HeartbeatLoop | None = None
+        self._conductor_heartbeat_task: asyncio.Task[None] | None = None
         self._reporter_task: asyncio.Task[None] | None = None
         self._maintenance_task: asyncio.Task[None] | None = None
         self.tracing = TracingHandle(config.tracing)
@@ -224,6 +231,7 @@ class WorkerRuntime:
             version=VERSION,
         )
         self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
+        self._start_conductor_heartbeat()
         self._reporter_task = asyncio.create_task(self._pending_reporter_loop())
         self._maintenance_task = asyncio.create_task(self._maintenance_loop())
         poll_task = asyncio.create_task(self._poll_loop())
@@ -289,6 +297,10 @@ class WorkerRuntime:
     async def _shutdown(self) -> None:
         self._stopping = True
         self.runtime_status["status"] = WorkerState.STOPPING.value
+        if self._conductor_heartbeat_loop is not None:
+            self._conductor_heartbeat_loop.stop()
+        if self._conductor_heartbeat_task is not None and not self._conductor_heartbeat_task.done():
+            self._conductor_heartbeat_task.cancel()
         for background in (self._heartbeat_task, self._reporter_task, self._maintenance_task):
             if background is not None and not background.done():
                 background.cancel()
@@ -299,6 +311,11 @@ class WorkerRuntime:
         ]
         if backgrounds:
             await asyncio.gather(*backgrounds, return_exceptions=True)
+        if self._conductor_heartbeat_task is not None:
+            await asyncio.gather(self._conductor_heartbeat_task, return_exceptions=True)
+        if self._conductor_heartbeat_loop is not None:
+            with suppress(Exception):
+                await self._conductor_heartbeat_loop.aclose()
         with suppress(Exception):
             await self.executor.aclose()
         self.tracing.shutdown()
@@ -338,7 +355,7 @@ class WorkerRuntime:
 
     # ---- Poll loop --------------------------------------------------------
     def _compatibility_block_reason(self) -> str | None:
-        return claiming_block_reason(read_heartbeat_state(self.config))
+        return claiming_block_reason(read_heartbeat_state(self.config, worker_id=self.worker_id))
 
     def _persist_compatibility_denial(self, *, reason: str, operation: str) -> None:
         try:
@@ -1078,6 +1095,52 @@ class WorkerRuntime:
         return next_task, elapsed, True, None
 
     # ---- Background loops -------------------------------------------------
+    def _start_conductor_heartbeat(self) -> None:
+        if self.config.conductor.auth_mode != "api_key":
+            return
+        try:
+            if self.credential_store.read() is None:
+                return
+            provider: Any = CredentialProvider.from_store(self.credential_store)
+            self._conductor_heartbeat_loop = HeartbeatLoop(
+                self.config,
+                provider,
+                self._heartbeat_snapshot,
+                state_store=HeartbeatStateStore(self.config, worker_id=self.worker_id),
+            )
+        except Exception as exc:
+            logger.warning(
+                "worker.conductor_heartbeat_start_failed",
+                error_type=type(exc).__name__,
+            )
+            return
+        self._conductor_heartbeat_task = asyncio.create_task(
+            self._conductor_heartbeat_loop.run(),
+            name=f"conductor-heartbeat-{self.worker_id}",
+        )
+
+    def _heartbeat_snapshot(self) -> InstanceSnapshot:
+        states: dict[str, HeartbeatState] = {
+            WorkerState.STARTING.value: "starting",
+            WorkerState.IDLE.value: "running",
+            WorkerState.BUSY.value: "running",
+            WorkerState.DRAINING.value: "draining",
+            WorkerState.STOPPING.value: "draining",
+            WorkerState.STOPPED.value: "stopped",
+            WorkerState.DEGRADED.value: "degraded",
+            WorkerState.UNHEALTHY.value: "degraded",
+            WorkerState.CRASHED.value: "degraded",
+        }
+        active = min(len(self._active), self.concurrency)
+        return InstanceSnapshot(
+            state=states.get(self._compute_status(), "degraded"),
+            active_tasks=active,
+            capacity=self.concurrency,
+            instance_id=self.config.host.instance_id or "default",
+            host_id=self.host_id,
+            service_name=self.worker_id,
+        )
+
     async def _heartbeat_loop(self) -> None:
         interval = max(0.5, self.config.supervisor.heartbeat_interval_seconds)
         while True:

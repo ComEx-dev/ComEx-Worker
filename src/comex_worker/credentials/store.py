@@ -20,7 +20,7 @@ from comex_worker.core.constants import (
 )
 from comex_worker.core.errors import ConfigError, StorageError
 from comex_worker.core.redaction import GLOBAL_REDACTOR
-from comex_worker.security.credentials import default_credential_path
+from comex_worker.security.credentials import default_credential_path, validate_worker_slot
 
 API_KEY_PATTERN = r"^cw_[A-Za-z0-9_-]{43}$"
 FINGERPRINT_PATTERN = r"^sha256:[0-9a-f]{64}$"
@@ -246,16 +246,24 @@ class CredentialStore:
         self._store_type = store_type or ("dpapi" if dpapi else "file")
 
     @classmethod
-    def default(cls, config: AppConfig) -> CredentialStore:
-        return cls.from_ref(config.conductor.credential_ref, instance_id=config.host.instance_id)
+    def default(cls, config: AppConfig, *, worker_id: str | None = None) -> CredentialStore:
+        return cls.from_ref(
+            config.conductor.credential_ref,
+            instance_id=config.host.instance_id,
+            worker_id=worker_id,
+        )
 
     @classmethod
-    def from_ref(cls, ref: str, *, instance_id: str = "default") -> CredentialStore:
+    def from_ref(
+        cls, ref: str, *, instance_id: str = "default", worker_id: str | None = None
+    ) -> CredentialStore:
         if ":" not in ref:
             raise ConfigError("conductor.credential_ref is invalid")
         scheme, target = ref.split(":", 1)
+        if worker_id is not None:
+            validate_worker_slot(worker_id)
         if scheme == "credential" and target == "default":
-            path = default_credential_path(instance_id=instance_id)
+            path = default_credential_path(instance_id=instance_id, worker_id=worker_id)
             if not path.is_absolute():
                 raise ConfigError("COMEX_WORKER_CREDENTIAL_PATH must be an absolute path")
             dpapi = path.name.endswith(".dpapi") or os.name == "nt"
@@ -264,11 +272,15 @@ class CredentialStore:
             path = Path(target)
             if not path.is_absolute():
                 raise ConfigError("conductor.credential_ref file path must be absolute")
+            if worker_id is not None:
+                path = path.parent / "workers" / worker_id / path.name
             return cls(path, store_type="file")
         if scheme == "dpapi":
             path = Path(target)
             if not path.is_absolute():
                 raise ConfigError("conductor.credential_ref dpapi path must be absolute")
+            if worker_id is not None:
+                path = path.parent / "workers" / worker_id / path.name
             return cls(path, dpapi=True, store_type="dpapi")
         if scheme == "systemd":
             directory = os.environ.get("CREDENTIALS_DIRECTORY")
@@ -276,7 +288,8 @@ class CredentialStore:
                 raise ConfigError(
                     "CREDENTIALS_DIRECTORY is not set for the systemd credential store"
                 )
-            return cls(Path(directory) / target, read_only=True, store_type="systemd")
+            name = target if worker_id is None else f"{target}-{worker_id}"
+            return cls(Path(directory) / name, read_only=True, store_type="systemd")
         raise ConfigError("Unsupported conductor.credential_ref scheme")
 
     @property

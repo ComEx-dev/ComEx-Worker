@@ -46,12 +46,9 @@ compatibility.
 These are the shared platform decisions the worker aligns to; C-16 is the
 canonical env catalog and the platform contract owns wire details. [V]
 
-- **Identity unit:** one enrolled worker identity + one API key per supervisor
-  instance/service/container. Multiple local `workers[]` entries under one
-  supervisor are task-execution entries sharing that instance identity and
-  credential; multiple independent identities on one host require multiple
-  instances/services/containers, each with its own enrollment, state dir,
-  control port, service name, credential and limits. [P]
+- **Identity unit:** one enrolled worker identity + one API key per worker slot
+  (`workers[].id`). Every slot enrolls separately; instances/services/containers
+  remain separate deployment and state boundaries. [P]
 - **Enrollment / activation:** enrollment TTL 600 s (`WM_ENROLLMENT_TTL_SECONDS`,
   poll interval 5 s); activation verification leaves the new credential
   `pending` and enrollment `ready`; only exchange makes the new credential

@@ -231,11 +231,11 @@ export COMEX_SQL_PASSWORD_PATH=/run/secrets/sales-a-sql-password
 docker compose -f deploy/docker/docker-compose.single-worker.yml up -d
 ```
 
-One container is one supervisor instance and one enrolled worker identity/API
-key; run another Compose project with a distinct `COMEX_INSTANCE` and config for
-a second independent identity. Use the supervisor-managed multi-worker Compose
-example when one identity runs several local `workers[]` entries in a
-container. The image contains Microsoft ODBC Driver 18, runs as UID/GID
+One container is one supervisor instance with its own config/state/volumes;
+each `workers[]` slot enrolls separately with its own identity/API key. Run
+another Compose project with a distinct `COMEX_INSTANCE` for a separate state
+boundary. Use the multi-worker Compose example when several local `workers[]`
+entries run in one container. The image contains Microsoft ODBC Driver 18, runs as UID/GID
 `10001` on a read-only root filesystem with all capabilities dropped and no
 published ports, mounts the combined CA bundle over
 `/etc/ssl/certs/ca-certificates.crt`, stores credentials in a writable volume

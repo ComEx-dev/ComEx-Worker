@@ -512,8 +512,14 @@ class HeartbeatClient:
         await self._client.aclose()
 
 
-def heartbeat_state_path(config: AppConfig) -> Path:
-    return config.host.state_dir / HEARTBEAT_STATE_FILENAME
+def heartbeat_state_path(config: AppConfig, *, worker_id: str | None = None) -> Path:
+    if worker_id is None:
+        return config.host.state_dir / HEARTBEAT_STATE_FILENAME
+    from comex_worker.core.config import validate_worker_id
+
+    return (
+        config.host.state_dir / "workers" / validate_worker_id(worker_id) / HEARTBEAT_STATE_FILENAME
+    )
 
 
 def _read_heartbeat_state_path(path: Path) -> dict[str, Any] | None:
@@ -528,8 +534,10 @@ def _read_heartbeat_state_path(path: Path) -> dict[str, Any] | None:
     return payload if isinstance(payload, dict) else None
 
 
-def read_heartbeat_state(config: AppConfig) -> dict[str, Any] | None:
-    return _read_heartbeat_state_path(heartbeat_state_path(config))
+def read_heartbeat_state(
+    config: AppConfig, *, worker_id: str | None = None
+) -> dict[str, Any] | None:
+    return _read_heartbeat_state_path(heartbeat_state_path(config, worker_id=worker_id))
 
 
 def runtime_compatibility_path(config: AppConfig) -> Path:
@@ -663,8 +671,8 @@ def _write_state_path(path: Path, state: dict[str, Any], *, label: str) -> None:
 
 
 class HeartbeatStateStore:
-    def __init__(self, config: AppConfig) -> None:
-        self.path = heartbeat_state_path(config)
+    def __init__(self, config: AppConfig, *, worker_id: str | None = None) -> None:
+        self.path = heartbeat_state_path(config, worker_id=worker_id)
 
     def read(self) -> dict[str, Any] | None:
         return _read_heartbeat_state_path(self.path)

@@ -158,6 +158,14 @@ requires an active registered server (otherwise exits 2) and rejects duplicate
 ids (exit 5) or invalid ids (exit 2) without editing the file. Registration does
 not start the worker; start it in step 8.
 
+To add a full `workers[]` entry to `config.yaml` instead, use
+`comex-worker update worker add` with `--id`, `--task`, `--resource` and
+`--policy RESOURCE=POLICY` (repeatable flags), plus optional `--name`,
+`--task-domain`, `--concurrency`, `--poll-interval-ms` and
+`--max-poll-interval-ms`. Pass `--interactive` to be prompted for every
+`WorkerConfig` field in order. The entry is validated before the file is
+atomically replaced, so missing or invalid fields leave `config.yaml` untouched.
+
 ## 7. Validate gateway connectivity
 
 Run diagnostics with the service environment's secrets present:

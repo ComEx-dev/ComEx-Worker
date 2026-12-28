@@ -22,7 +22,12 @@ from comex_worker.core.constants import (
 )
 from comex_worker.credentials.store import CredentialStore, fingerprint_for
 from comex_worker.registration.client import RegistrationClient
-from tests.helpers import env_for_config, write_credential, write_project
+from tests.helpers import (
+    env_for_config,
+    slot_credential_path,
+    write_credential,
+    write_project,
+)
 
 runner = CliRunner()
 
@@ -190,12 +195,12 @@ def _exchange_payload() -> dict[str, Any]:
 
 
 def _project(tmp_path: Path, gateway: FakeGateway) -> tuple[Path, Path]:
-    credential_path = (tmp_path / "credentials" / "credential.json").resolve()
+    credential_path = slot_credential_path((tmp_path / "credentials" / "credential.json").resolve())
 
     def mutate(raw: dict[str, Any]) -> None:
         raw["host"]["name"] = HOST_NAME
         raw["conductor"]["base_url"] = f"{gateway.origin}/api"
-        raw["conductor"]["credential_ref"] = f"file:{credential_path}"
+        raw["conductor"]["credential_ref"] = f"file:{tmp_path / 'credentials' / 'credential.json'}"
         raw["conductor"]["auth_mode"] = "basic"
         registration = raw.setdefault("registration", {})
         registration["base_url"] = f"{gateway.origin}/registration"

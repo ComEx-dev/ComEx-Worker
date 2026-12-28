@@ -30,7 +30,7 @@ from comex_worker.credentials.store import CredentialRecord, CredentialStore, fi
 from comex_worker.registration.client import RegistrationClient
 from comex_worker.registration.enroll import build_enrollment_request
 from comex_worker.registration.models import EnrollmentRequest, EnrollmentSession
-from tests.helpers import write_project
+from tests.helpers import slot_credential_path, write_project
 
 ENROLLMENT_ID = "11111111-1111-4111-8111-111111111111"
 WORKER_ID = "22222222-2222-4222-8222-222222222222"
@@ -88,10 +88,11 @@ def credential_record(**overrides: Any) -> CredentialRecord:
 def project_config(
     tmp_path: Path, *, base_url: str = CANONICAL_REGISTRATION_URL
 ) -> tuple[Path, Path]:
-    credential_path = (tmp_path / "credentials" / "credential.json").resolve()
+    base_credential_path = (tmp_path / "credentials" / "credential.json").resolve()
+    credential_path = slot_credential_path(base_credential_path)
 
     def mutate(raw: dict[str, Any]) -> None:
-        raw["conductor"]["credential_ref"] = f"file:{credential_path}"
+        raw["conductor"]["credential_ref"] = f"file:{base_credential_path}"
         raw["conductor"]["auth_mode"] = "basic"
         raw.setdefault("registration", {})["base_url"] = base_url
 
@@ -203,7 +204,7 @@ def test_enrollment_request_reports_package_version_and_pinned_contract(
     config_path, _credential_path = project_config(tmp_path)
     config = load_config(config_path)
     request = build_enrollment_request(config)
-    assert request.worker_version == VERSION == "0.3.1"
+    assert request.worker_version == VERSION == "0.4.0"
     assert CONTRACT_VERSION == "1.0.0"
 
 

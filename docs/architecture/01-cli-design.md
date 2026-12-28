@@ -113,12 +113,13 @@ Usable commands:
 | `support-bundle [--offline] [--skip-sql] [-o PATH]` | Redacted JSON support bundle: config references, platform facts, doctor + network facts/timings | [V] |
 | `server register NAME --base-url --username --password-ref` | Store a Conductor server entry | [V] |
 | `server switch NAME` | Select active server | [V] |
-| `register [--rotate] [--headless\|--no-browser] [--timeout SECONDS]` | Enroll the worker (URL/user code, poll, exchange, install) or rotate the current credential | [V] |
+| `register [--worker SLOT] [--rotate] [--headless\|--no-browser] [--timeout SECONDS]` | Enroll each configured worker slot (or only `--worker SLOT`) with its own worker ID/API key, or rotate that slot's credential; `unregister --worker SLOT` revokes one slot | [V] |
 | `unregister [--reason TEXT]` | Revoke the server credential and wipe local state after acceptance | [V] |
 | `status [--instance ID]` / `list [--instance ID]` | Show local identity and credential metadata; never the API key | [V] |
 | `host status` / `host inspect` | Supervisor/host state | [V] |
 | `worker list/start/stop/restart/drain/scale/inspect` | Per-worker control through supervisor | [V] |
 | `worker add WORKER_ID` | Add local worker-list entry to active server's config (NOT enrollment; renamed from `worker register`) | [V] |
+| `update worker add [--id] [--name] [--task TASK]... [--resource RES]... [--policy RES=POLICY]... [--interactive]` (also `worker add` with these flags) | Add a validated `workers[]` entry to `config.yaml`; interactive mode prompts each WorkerConfig field | [V] |
 | `supervisor run` | Foreground supervisor (service/container entry) | [V] |
 | `service install/uninstall/status/start/stop/restart` | OS service management (Windows and systemd Linux) | [V] |
 | `service preflight/upgrade/rollback` | Windows service preflight, upgrade backup/restart, rollback | [V] |
@@ -138,8 +139,9 @@ Not usable (do not count as ready):
 
 | Command | Semantics | Mapping to current | Status |
 |---|---|---|---|
-| `comex-worker register` | Enroll this host/worker; request → display user code/URL → poll → exchange → install credential atomically | **Replaces** semantic conflict of `worker register` | [V] |
-| `comex-worker register --rotate` | Start rotation for the currently authenticated worker ID | New | [V] |
+| `comex-worker register [--worker SLOT]` | Enroll every configured `workers[]` slot (or one with `--worker`); request → display user code/URL → poll → exchange → install credential atomically under `credentials/<instance>/workers/<slot>/` | **Replaces** semantic conflict of `worker register` | [V] |
+| `comex-worker register --rotate [--worker SLOT]` | Start rotation for the selected worker slot's credential | New | [V] |
+| `comex-worker unregister [--worker SLOT]` | Revoke the selected slot's worker credential and wipe its local file after acceptance | [V] |
 | `comex-worker unregister` | Authenticated `POST /registration/v1/unregister`, then wipe local credential after server acceptance | New | [V] |
 | `comex-worker start [--instance ID]` | Start supervisor/service; `--foreground` runs supervisor in foreground | Reserved stub; existing `worker start` stays for per-worker control | Reserved; not ready |
 | `comex-worker stop [--instance ID]` | Graceful drain then stop supervisor/service | Reserved stub; existing `worker stop`/`worker drain` remain | Reserved; not ready |
@@ -166,7 +168,7 @@ Multiple independent worker identities per host need separate supervisor
 instances/services/containers with unique worker IDs, OS service names,
 credentials, local state directories, control ports and concurrency limits;
 local `workers[]` entries inside one instance are task-execution entries that
-share that instance's credential. [V] (v3 §10) / [P] identity unit. Proposed CLI rules: [P]
+each worker slot enrolls separately with its own credential. [V] (v3 §10) / [P] identity unit. Proposed CLI rules: [P]
 
 - `--instance <instance_id>` selects one configured supervisor instance
   (enrolled worker identity); when the config has exactly one instance it is
@@ -440,7 +442,7 @@ Target acceptance: [P]
    forms. [O]
 5. Windows service instance naming; resolved identity unit is one supervisor
    instance per enrolled identity (one SCM service per instance), with local
-   `workers[]` entries sharing that service/instance credential; multiple
+   `workers[]` entries each with its own worker slot credential; multiple
    independent identities require multiple services. [P]
 6. `doctor` heartbeat probe side effects and whether a dry-run/no-op heartbeat
    exists in the platform contract. [O]

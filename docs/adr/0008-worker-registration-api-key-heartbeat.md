@@ -1,6 +1,6 @@
 # ADR-0008 - Worker Registration via Device Secret, API-Key Runtime Auth and WM Heartbeat
 
-- **Status:** Proposed
+- **Status:** Proposed (amended 2026-12-28: enrollment/credential identity is per `workers[]` slot, not per instance)
 - **Date:** 2026-12-26
 - **Related:** platform ADRs 0002/0004/0005/0006/0015; worker [ADR-0007](0007-authorization-and-trust.md),
   [ADR-0009](0009-worker-credential-storage-and-rotation.md); architecture v3
@@ -59,18 +59,18 @@ with update-v2 + v1 fallback and no ack. [V] v3 §1, §5-§6; brief §33, §39-�
    update, heartbeat, rotate and unregister; remove HTTP Basic for worker runtime
    routes; the key comes from the W-03 credential store, not a normal process
    env variable; keep a migration-only `auth_mode: basic` behind explicit config
-   until all workers migrate. One API key belongs to one enrolled worker identity
-   (one supervisor instance/service/container); multiple local `workers[]`
-   entries under one supervisor are task-execution entries sharing that instance
-   credential; multiple independent identities on one host require multiple
-   instances/services/containers, each with its own enrollment, state dir,
-   control port, service name, credential and limits. [V] auth contract §5 /
-   [P] (W-03, W-04, W-10)
+   until all workers migrate. One API key belongs to one enrolled `workers[]`
+   entry (one worker slot); every local worker entry enrolls separately and
+   receives its own server-issued `worker_id` and credential. Multiple workers
+   under one supervisor therefore appear as separate Conductor workers, each
+   with independent rotation/revocation. The supervisor process still owns one
+   config/state dir/control port/service; legacy single-credential files are
+   not read by worker processes. [V] auth contract §5 / [P] (W-03, W-04, W-10)
 3. **Worker identity**: the server issues one `worker_id` UUID and credential
-   version N per enrolled supervisor instance; the worker stores them
-   (ADR-0009); all local `workers[]` entries in that instance send `workerid`
-   equal to that server-issued UUID on poll (or omit it) and `workerId` in
-   TaskResult. The adapter rejects mismatches 403 `WORKER_ID_MISMATCH` and
+   version N per enrolled worker slot; each worker process stores and loads its
+   own record (ADR-0009) and sends that server-issued UUID as `workerid` on
+   poll and `workerId` in TaskResult. The adapter rejects mismatches 403
+   `WORKER_ID_MISMATCH` and
    forwards canonical. Client `domain` is omitted or equal to policy domain
    (policy null + domain -> 403 `DOMAIN_NOT_ALLOWED`). Platform lifecycle:
    activation verification leaves the new credential `pending` and enrollment
@@ -129,9 +129,8 @@ with update-v2 + v1 fallback and no ack. [V] v3 §1, §5-§6; brief §33, §39-�
 ## Consequences
 
 Positive:
-- One credential and identity per enrolled supervisor instance/service/container,
-  shared by its local `workers[]` task-execution entries; independent revocation
-  and rotation per instance; no shared gateway username. [P]
+- One credential and identity per enrolled worker slot; independent revocation
+  and rotation per worker; no shared gateway username. [P]
 - Server-visible worker registry, health, version and platform-side audit. [P]
 - Machine auth aligned with v3/APISIX key-auth; no Cloudflare Access/service
   token on worker host. [V]

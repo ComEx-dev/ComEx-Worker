@@ -14,7 +14,7 @@ import yaml
 from pydantic import ValidationError
 
 from comex_worker import __version__
-from comex_worker.core.config import AppConfig, load_config
+from comex_worker.core.config import AppConfig, WorkerConfig, load_config
 from comex_worker.core.errors import (
     ConflictError,
     RequestValidationError,
@@ -65,12 +65,36 @@ def _safe_hostname() -> str:
     return cleaned or "localhost"
 
 
-def build_enrollment_request(config: AppConfig) -> EnrollmentRequest:
+def resolve_worker_slot(config: AppConfig, slot_id: str | None) -> WorkerConfig:
+    if slot_id is None:
+        if len(config.workers) == 1:
+            return config.workers[0]
+        raise RequestValidationError(
+            "Configuration defines multiple workers; select one with --worker WORKER_ID"
+        )
+    for worker in config.workers:
+        if worker.id == slot_id:
+            return worker
+    raise RequestValidationError(f"Unknown worker {slot_id!r}")
+
+
+def build_enrollment_request(
+    config: AppConfig, *, worker: WorkerConfig | None = None
+) -> EnrollmentRequest:
     hostname = _safe_hostname()
-    task_types = sorted({task for worker in config.workers for task in worker.task_types})
+    if worker is not None:
+        task_types = sorted(set(worker.task_types))
+    else:
+        task_types = sorted({task for item in config.workers for task in item.task_types})
+    name = _safe_worker_name(config, hostname)
+    if worker is not None and len(config.workers) > 1:
+        suffix = f"-{worker.id}"
+        name = name[: 128 - len(suffix)].rstrip() + suffix
+        if not _NAME_VALID_RE.fullmatch(name):
+            name = "comex-worker"
     try:
         return EnrollmentRequest(
-            name=_safe_worker_name(config, hostname),
+            name=name,
             hostname=hostname,
             platform=detect_platform(),
             worker_version=__version__,
@@ -177,6 +201,7 @@ def _open_browser(url: str) -> bool:
 def enroll_worker(
     config: AppConfig,
     *,
+    slot_id: str | None = None,
     headless: bool = False,
     timeout_seconds: float | None = None,
     client: RegistrationClient | None = None,
@@ -186,7 +211,8 @@ def enroll_worker(
 ) -> dict[str, Any]:
     if timeout_seconds is not None and timeout_seconds <= 0:
         raise RequestValidationError("--timeout must be a positive number of seconds")
-    credential_store = store or CredentialStore.default(config)
+    slot = resolve_worker_slot(config, slot_id)
+    credential_store = store or CredentialStore.default(config, worker_id=slot.id)
     lock = InstanceLock(config.host.state_dir / "registration.lock")
     if not lock.acquire():
         raise ConflictError(
@@ -198,10 +224,10 @@ def enroll_worker(
     try:
         if credential_store.read() is not None:
             raise ConflictError(
-                "A credential is already installed for this instance; "
+                f"A credential is already installed for worker {slot.id!r}; "
                 "run 'comex-worker unregister' before registering again"
             )
-        request = build_enrollment_request(config)
+        request = build_enrollment_request(config, worker=slot)
         response = active_client.request_enrollment(request)
         session = EnrollmentSession(
             enrollment_id=response.enrollment_id,
@@ -233,11 +259,15 @@ def enroll_worker(
                 "Enrollment exchange succeeded but the credential could not be installed; "
                 f"run 'comex-worker register' again and revoke any orphan worker in {active_client.management_url}"
             ) from exc
-        config_updated, warning = update_registration_worker_id(
-            config, record.worker_id, store_path=credential_store.path
-        )
+        if len(config.workers) == 1:
+            config_updated, warning = update_registration_worker_id(
+                config, record.worker_id, store_path=credential_store.path
+            )
+        else:
+            config_updated, warning = False, None
         result: dict[str, Any] = {
             "enrolled": True,
+            "slot": slot.id,
             "name": exchange.name,
             "worker_id": record.worker_id,
             "credential_version": record.credential_version,

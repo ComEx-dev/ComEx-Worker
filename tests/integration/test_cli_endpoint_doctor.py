@@ -12,7 +12,13 @@ import pytest
 from typer.testing import CliRunner
 
 from comex_worker.cli.app import app
-from tests.helpers import env_for_config, free_port, write_credential, write_project
+from tests.helpers import (
+    env_for_config,
+    free_port,
+    slot_credential_path,
+    write_credential,
+    write_project,
+)
 
 runner = CliRunner()
 
@@ -95,14 +101,15 @@ def gateway() -> Any:
 
 
 def _project(tmp_path: Path, gateway: FakeGateway) -> tuple[Path, Path]:
-    credential_path = (tmp_path / "credentials" / "credential.json").resolve()
+    base_credential_path = (tmp_path / "credentials" / "credential.json").resolve()
+    credential_path = slot_credential_path(base_credential_path)
 
     def mutate(raw: dict[str, Any]) -> None:
         conductor = raw["conductor"]
         conductor.pop("auth_mode")
         conductor.pop("username")
         conductor.pop("password_ref")
-        conductor["credential_ref"] = f"file:{credential_path}"
+        conductor["credential_ref"] = f"file:{base_credential_path}"
         raw["registration"] = {"worker_id": WORKER_ID}
 
     config_path = write_project(tmp_path, conductor_url=f"{gateway.origin}/api", mutate=mutate)
@@ -335,14 +342,15 @@ def test_doctor_preflight_failure_fails_tls_check(
 
 def test_doctor_preflight_unreachable_fails_tls_check(tmp_path: Path) -> None:
     port = free_port()
-    credential_path = (tmp_path / "credentials" / "credential.json").resolve()
+    base_credential_path = (tmp_path / "credentials" / "credential.json").resolve()
+    credential_path = slot_credential_path(base_credential_path)
 
     def mutate(raw: dict[str, Any]) -> None:
         conductor = raw["conductor"]
         conductor.pop("auth_mode")
         conductor.pop("username")
         conductor.pop("password_ref")
-        conductor["credential_ref"] = f"file:{credential_path}"
+        conductor["credential_ref"] = f"file:{base_credential_path}"
         conductor["connect_timeout_seconds"] = 0.5
         raw["registration"] = {"worker_id": WORKER_ID}
 

@@ -16,7 +16,7 @@ from comex_worker.security.credentials import default_credential_path
 from comex_worker.services import manager as service_manager
 from comex_worker.services.instances import instance_unit_name, preflight_instance
 from comex_worker.services.linux import systemd
-from tests.helpers import write_credential, write_project
+from tests.helpers import slot_credential_path, write_credential, write_project
 
 
 def _copy_instance_config(
@@ -342,7 +342,8 @@ async def test_doctor_validates_credential_permissions_and_ca_bundle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     account = os.environ.get("USER") or "root"
-    credential_path = tmp_path / "credentials" / "credential.json"
+    base_credential_path = tmp_path / "credentials" / "credential.json"
+    credential_path = slot_credential_path(base_credential_path)
     ca_path = tmp_path / "invalid-ca.pem"
     ca_path.write_text("not a certificate\n", encoding="utf-8")
     path, config = _copy_instance_config(
@@ -351,7 +352,7 @@ async def test_doctor_validates_credential_permissions_and_ca_bundle(
         control_port=8813,
         mutate=lambda raw: (
             raw["host"].__setitem__("service_account", account),
-            raw["conductor"].__setitem__("credential_ref", f"file:{credential_path}"),
+            raw["conductor"].__setitem__("credential_ref", f"file:{base_credential_path}"),
             raw["conductor"].__setitem__("ca_bundle", str(ca_path)),
         ),
     )

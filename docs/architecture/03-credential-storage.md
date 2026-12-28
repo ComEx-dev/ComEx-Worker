@@ -29,7 +29,7 @@ reconciliation (ComEx-Conductor), generic SQL/S3 secret references (existing
 ## 4. Responsibilities
 
 - Define the `CredentialRecord` model and file/blob representation. [P]
-- Resolve credentials by instance (file path, DPAPI blob, systemd credential,
+- Resolve credentials by worker slot (file path, DPAPI blob, systemd credential,
   Docker secret) and return key + metadata to the runtime in memory. [P]
 - Atomic install (new enrollment) and atomic replace (rotation) with permission
   enforcement and validation. [P]
@@ -146,24 +146,23 @@ is also accepted. No literal key syntax is accepted in YAML. [P]
 
 | Platform | Default path | Protection |
 |---|---|---|
-| POSIX (user default) | `~/.comex/credentials/credential.json`; non-default instance: `~/.comex/credentials/<instance>/credential.json` | dir 0700, file 0600, owner of the running user |
-| Windows (user default) | `%USERPROFILE%\.comex\credentials\credential.json.dpapi`; non-default instance: `...\credentials\<instance>\credential.json.dpapi` | DPAPI user-scope + ACL |
-| Linux service (HOME = state dir) | `/var/lib/comex-worker/<instance>/.comex/credentials/credential.json` | dir 0700, file 0600, owner `comex-worker` or `comex-worker-<instance>` |
+| POSIX (user default) | `~/.comex/credentials/<instance>/workers/<slot>/credential.json` | dir 0700, file 0600, owner of the running user |
+| Windows (user default) | `%USERPROFILE%\.comex\credentials\<instance>\workers\<slot>\credential.json.dpapi` | DPAPI user-scope + ACL |
+| Linux service (HOME = state dir) | `/var/lib/comex-worker/<instance>/.comex/credentials/<instance>/workers/<slot>/credential.json` | dir 0700, file 0600, owner `comex-worker` or `comex-worker-<instance>` |
 | Linux (systemd credential) | `$CREDENTIALS_DIRECTORY/<name>` (read-only) | systemd-managed; initial/static key only |
-| Docker | `/var/lib/comex-worker/credentials/credential.json` on writable volume (via `COMEX_WORKER_CREDENTIAL_PATH`) | 0600 UID/GID 10001, volume owned by service |
+| Docker | `/var/lib/comex-worker/credentials/workers/<slot>/credential.json` under the writable volume (`COMEX_WORKER_CREDENTIAL_PATH` base) | 0600 UID/GID 10001, volume owned by service |
 | Docker (mounted secret) | `/run/secrets/comex-worker-credential` (read-only) | orchestrator-managed; restart to rotate |
 
 All per-user defaults resolve through `comex_home()` (`Path.home() / ".comex"`,
 Windows `USERPROFILE` or POSIX `HOME`). `<instance>` is the local supervisor
-instance identifier from config; the server-issued `worker_id` is stored inside
-the record and in config. One
-enrolled worker identity + one API key belongs to one supervisor instance
-(OS service or container); multiple local `workers[]` entries under that
-supervisor are task-execution entries and share this single record. Multiple
-independent identities on one host require multiple instances/services/
-containers, each with its own enrollment, state dir, control port, service
-name, credential and limits; sharing one credential/worker ID across separate
-instances is rejected at config load. [P]
+instance identifier from config and `<slot>` is the `workers[].id` entry. Each
+configured slot enrolls through the existing registration endpoint and stores
+its own server-issued `worker_id` + API key; each slot process polls and
+heartbeats as that identity. The supervisor rollup heartbeat still reads the
+legacy instance-level store path (`~/.comex/credentials/credential.json`, or
+`<instance>/credential.json`) when present. Existing instance credentials are
+not read for slot processes; move a single-slot credential to its slot path
+(preserving 0600/owner, DPAPI account on Windows) or re-enroll each slot.
 
 ### 8.4 Atomic operations
 
@@ -360,12 +359,11 @@ Current tests to keep passing: `tests/unit/test_errors_redaction_secrets.py`,
 - Use OS-native protection (DPAPI/service-owned file/systemd credential/Docker
   secret) instead of a bundled vault or custom encryption: no new secret store
   infrastructure, matches v3 §6 and existing `dpapi:`/`systemd:` schemes. [V]/[P]
-- Store one record per supervisor instance (not one shared host credential and
-  not one per local `workers[]` entry): the instance is the enrolled worker
-  identity with server-issued unique worker ID and independent revocation;
-  multiple local `workers[]` entries are task-execution entries sharing that
-  instance credential; multiple independent identities require multiple
-  instances/services/containers. [V] (v3 §10) / [P]
+- Store one record per configured worker slot: each slot is an independently
+  enrolled Conductor worker identity with its own server-issued worker ID,
+  API key and revocation; multiple slots on one instance therefore map to
+  multiple Conductor workers. The supervisor aggregate heartbeat path remains
+  for the legacy instance-level credential. [V] (v3 §10) / [P]
 - Two-phase rotation with short local overlap; alternative of deleting old key
   immediately was rejected because a post-commit failure would strand the worker.
   [P]
