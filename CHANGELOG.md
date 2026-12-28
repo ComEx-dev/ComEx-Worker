@@ -7,6 +7,9 @@ a Changelog and the project uses semantic versioning.
 
 ### Fixed
 
+- `comex-worker init` now uses the default supervisor capacity limits: eight
+  configured workers, 32 concurrent tasks, and 32 SQL connections.
+
 - Commands invoked with the global `--json` flag now return a JSON validation
   error for invalid CLI arguments, without echoing submitted values.
 - `worker start` and `worker restart` now tell operators to restart a running
