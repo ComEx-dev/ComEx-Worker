@@ -1,5 +1,8 @@
+"""Exercise the register wire and install contract in docs/architecture/02-registration-client.md."""
+
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,8 +21,9 @@ from comex_worker.core.constants import (
     CANONICAL_REGISTRATION_URL,
     CANONICAL_SERVER_URL,
 )
-from comex_worker.credentials.store import CredentialStore, fingerprint_for
+from comex_worker.credentials.store import CredentialStore
 from comex_worker.registration.client import RegistrationClient
+from tests.fakes import make_task
 from tests.helpers import env_for_config, slot_credential_path, write_project
 
 runner = CliRunner()
@@ -62,8 +66,7 @@ class FakeGateway:
                 record = {
                     "method": method,
                     "path": parts.path,
-                    "raw_query": parts.query,
-                    "query": parse_qs(parts.query),
+                    "query": parse_qs(parts.query, keep_blank_values=True),
                     "headers": headers,
                     "body": body,
                 }
@@ -171,6 +174,7 @@ def _status_payload(
     return {
         "enrollment_id": ENROLLMENT_ID,
         "state": state,
+        "user_code": USER_CODE,
         "expires_in": expires_in,
         "interval": interval,
     }
@@ -224,6 +228,7 @@ def _assert_enrollment_request(call: dict[str, Any], config: Any) -> None:
     assert "authorization" not in call["headers"]
     assert "apikey" not in call["headers"]
     assert "x-enrollment-secret" not in call["headers"]
+    assert call["headers"]["content-type"] == "application/json"
     body = call["body"]
     assert isinstance(body, dict)
     assert set(body) == {
@@ -247,6 +252,7 @@ def _assert_enrollment_secret_call(call: dict[str, Any], operation: str) -> None
     assert call["path"] == f"/registration/v1/{operation}"
     assert call["query"] == {}
     assert call["headers"]["x-enrollment-secret"] == DEVICE_SECRET
+    assert call["headers"]["content-type"] == "application/json"
     assert "authorization" not in call["headers"]
     assert "apikey" not in call["headers"]
     assert call["body"] == {"enrollment_id": ENROLLMENT_ID}
@@ -257,6 +263,7 @@ def _assert_poll_call(call: dict[str, Any]) -> None:
     assert call["path"] == f"/api/tasks/poll/batch/{TASK_TYPE}"
     assert call["query"] == {"workerid": [WORKER_ID], "count": ["0"], "timeout": ["0"]}
     assert call["headers"]["apikey"] == API_KEY
+    assert "authorization" not in call["headers"]
     assert "x-enrollment-secret" not in call["headers"]
     assert call["body"] is None
 
@@ -270,6 +277,14 @@ def test_register_happy_path_request_status_exchange_probe(
     config_path, credential_path = _project(tmp_path, gateway)
     config = load_config(config_path)
     states = iter(["pending", "approved", "provisioning", "ready"])
+    probe_state: list[tuple[bool, str | None]] = []
+
+    def probe(_request: dict[str, Any]) -> tuple[int, list[object], dict[str, str]]:
+        probe_state.append(
+            (credential_path.exists(), load_config(config_path).registration.worker_id)
+        )
+        return 200, [], {}
+
     gateway.handlers = {
         ("POST", "/registration/v1/request"): lambda request: (201, _request_payload(), {}),
         ("POST", "/registration/v1/status"): lambda request: (
@@ -278,7 +293,7 @@ def test_register_happy_path_request_status_exchange_probe(
             {},
         ),
         ("POST", "/registration/v1/exchange"): lambda request: (200, _exchange_payload(), {}),
-        ("GET", f"/api/tasks/poll/batch/{TASK_TYPE}"): lambda request: (200, [], {}),
+        ("GET", f"/api/tasks/poll/batch/{TASK_TYPE}"): probe,
     }
 
     result = _invoke(config_path)
@@ -289,7 +304,8 @@ def test_register_happy_path_request_status_exchange_probe(
     data = payload["data"]
     assert data["worker_id"] == WORKER_ID
     assert data["credential_version"] == 1
-    assert data["fingerprint"] == fingerprint_for(API_KEY)
+    assert data["fingerprint"] == f"sha256:{hashlib.sha256(API_KEY.encode()).hexdigest()}"
+    assert probe_state == [(False, None)]
     assert data["consumer_name"] == f"worker-{WORKER_ID}-v1"
     assert data["enrolled"] is True
     combined = result.stdout + result.stderr
@@ -304,7 +320,7 @@ def test_register_happy_path_request_status_exchange_probe(
     assert stored.worker_id == WORKER_ID
     assert stored.api_key == API_KEY
     assert stored.credential_version == 1
-    assert stored.fingerprint == fingerprint_for(API_KEY)
+    assert stored.fingerprint == data["fingerprint"]
     assert stored.consumer_name == f"worker-{WORKER_ID}-v1"
     assert stored.server_url == CANONICAL_SERVER_URL
     assert stored.heartbeat_url == CANONICAL_HEARTBEAT_URL
@@ -336,12 +352,15 @@ def test_register_happy_path_request_status_exchange_probe(
     _assert_poll_call(poll_calls[0])
 
 
-def _error_handler(status: int, code: str, retry_after: str | None = None) -> Any:
+def _error_handler(status: int, code: str | None, retry_after: str | None = None) -> Any:
     extra = {"Retry-After": retry_after} if retry_after is not None else {}
+    if code is None:
+        payload = {"message": "Invalid API key"}
+    else:
+        payload = {"error": {"code": code, "message": f"{code} response"}}
 
-    def handler(request: dict[str, Any]) -> tuple[int, dict[str, Any], dict[str, str]]:
-        del request
-        return status, {"error": {"code": code, "message": f"{code} response"}}, extra
+    def handler(_request: dict[str, Any]) -> tuple[int, dict[str, Any], dict[str, str]]:
+        return status, payload, extra
 
     return handler
 
@@ -358,7 +377,7 @@ def _case(
     case_id: str,
     stage: str,
     status: int,
-    error_code: str,
+    error_code: str | None,
     expected_code: str,
     expected_exit: int,
     *,
@@ -448,7 +467,7 @@ ERROR_CASES = [
         "ENROLLMENT_LOCKED",
         "E_NETWORK",
         7,
-        retry_after="300",
+        retry_after="120",
     ),
     _case(
         "w2-503-service-unavailable",
@@ -568,7 +587,7 @@ ERROR_CASES = [
         "E_VALIDATION",
         2,
     ),
-    _case("w7-401-unauthenticated", "poll", 401, "UNAUTHENTICATED", "E_AUTH", 6),
+    _case("w7-401-apisix-native", "poll", 401, None, "E_AUTH", 6),
     _case(
         "w7-403-task-type-not-allowed",
         "poll",
@@ -605,11 +624,12 @@ ERROR_CASES = [
         7,
     ),
     _case("w7-504-upstream-timeout", "poll", 504, "UPSTREAM_TIMEOUT", "E_NETWORK", 7),
+    _case("w7-200-unexpected-task", "poll", 200, None, "E_NETWORK", 7),
 ]
 
 
 @pytest.mark.parametrize("case", ERROR_CASES, ids=[item["id"] for item in ERROR_CASES])
-def test_register_endpoint_error_mapping(
+def test_register_rejects_endpoint_failures(
     case: dict[str, Any],
     tmp_path: Path,
     gateway: FakeGateway,
@@ -640,9 +660,20 @@ def test_register_endpoint_error_mapping(
             {},
         )
     method, path = STAGE_CALLS[stage]
-    gateway.handlers[(method, path)] = _error_handler(
-        int(case["status"]), str(case["error_code"]), case["retry_after"]
-    )
+    if case["id"] == "w7-200-unexpected-task":
+        gateway.handlers[(method, path)] = lambda _request: (
+            200,
+            [
+                make_task(
+                    TASK_TYPE, {"resource_id": "demo-sales", "sql": "SELECT order_id FROM sales"}
+                )
+            ],
+            {},
+        )
+    else:
+        gateway.handlers[(method, path)] = _error_handler(
+            case["status"], case["error_code"], case["retry_after"]
+        )
 
     result = _invoke(config_path)
 
@@ -663,7 +694,11 @@ def test_register_endpoint_error_mapping(
     poll_calls = gateway.calls(f"/api/tasks/poll/batch/{TASK_TYPE}")
 
     if stage == "request":
-        assert len(request_calls) >= 1
+        if case["status"] in {429, 503}:
+            assert len(request_calls) == 3
+            assert fake_clock["sleeps"] == [1.0, 1.0]
+        else:
+            assert len(request_calls) == 1
         for call in request_calls:
             _assert_enrollment_request(call, config)
         assert len(gateway.requests) == len(request_calls)
@@ -676,8 +711,7 @@ def test_register_endpoint_error_mapping(
         assert len(status_calls) >= 1
         for call in status_calls:
             _assert_enrollment_secret_call(call, "status")
-        assert exchange_calls == []
-        assert poll_calls == []
+        assert gateway.requests == request_calls + status_calls
         if case["id"] in {
             "w2-400-invalid-input",
             "w2-401-invalid-enrollment-secret",
@@ -686,6 +720,7 @@ def test_register_endpoint_error_mapping(
             assert len(status_calls) == 1
         if case["id"] == "w2-429-enrollment-locked":
             assert fake_clock["sleeps"] == []
+            assert "wait 120s" in payload["error"]["message"]
         if case["id"] == "w2-429-rate-limited":
             assert len(status_calls) >= 2
             assert fake_clock["sleeps"]
@@ -702,7 +737,7 @@ def test_register_endpoint_error_mapping(
         assert len(exchange_calls) >= 1
         for call in exchange_calls:
             _assert_enrollment_secret_call(call, "exchange")
-        assert poll_calls == []
+        assert gateway.requests == request_calls + status_calls + exchange_calls
         if case["id"] == "w3-409-enrollment-not-ready":
             assert len(exchange_calls) == 2
             assert fake_clock["sleeps"] == [5.0]
