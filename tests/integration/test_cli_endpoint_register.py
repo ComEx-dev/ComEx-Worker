@@ -233,7 +233,7 @@ def _assert_enrollment_request(call: dict[str, Any], config: Any) -> None:
         "worker_version",
         "requested_task_types",
     }
-    assert body["name"] == HOST_NAME
+    assert body["name"] == (config.workers[0].name or config.workers[0].id)
     assert body["hostname"] == HOSTNAME
     assert body["platform"] in {"linux", "windows", "darwin", "docker"}
     assert body["worker_version"] == __version__

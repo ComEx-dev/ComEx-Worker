@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from typer.testing import CliRunner
 
 from comex_worker.cli.app import app
@@ -48,7 +49,7 @@ def test_version_json_and_human() -> None:
     payload = _json_output(result)
     assert payload["ok"] is True
     assert payload["data"]["name"] == "comex-worker"
-    assert payload["data"]["version"] == "0.4.0"
+    assert payload["data"]["version"] == "0.4.1"
     assert payload["data"]["contract_version"] == "1.0.0"
     assert payload["data"]["supported_worker_versions"] == {
         "minimum": "0.2.0",
@@ -56,7 +57,7 @@ def test_version_json_and_human() -> None:
     }
     human = _invoke(None, "version", json_output=False)
     assert human.exit_code == 0
-    assert "comex-worker 0.4.0 (contract 1.0.0" in human.output
+    assert "comex-worker 0.4.1 (contract 1.0.0" in human.output
 
 
 def test_init_scaffold_and_config_validate(tmp_path: Path) -> None:
@@ -79,6 +80,20 @@ def test_init_scaffold_and_config_validate(tmp_path: Path) -> None:
     assert _json_output(again)["error"]["code"] == "E_CONFLICT"
     forced = _invoke(None, "init", "--force", home=tmp_path)
     assert forced.exit_code == 0
+
+
+def test_init_scaffold_uses_current_user_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("comex_worker.core.scaffold.getpass.getuser", lambda: "Alice Admin")
+    result = _invoke(None, "init", home=tmp_path)
+    assert result.exit_code == 0, result.output
+    config_path = Path(_json_output(result)["data"]["config"])
+    raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert raw["workers"][0]["id"] == "alice-admin"
+    assert raw["workers"][0]["name"] == "Alice Admin"
+    assert raw["conductor"]["username"] == "alice-admin"
+    assert "dev-worker-1" not in config_path.read_text(encoding="utf-8")
 
 
 def test_config_show_never_resolves_or_leaks_secrets(

@@ -51,8 +51,18 @@ def detect_platform() -> Platform:
     return "linux"
 
 
-def _safe_worker_name(config: AppConfig, hostname: str) -> str:
-    raw = config.host.name or f"comex-worker-{hostname}"
+def _safe_worker_name(
+    config: AppConfig,
+    hostname: str,
+    worker: WorkerConfig | None = None,
+    name: str | None = None,
+) -> str:
+    if name is not None:
+        raw = name
+    elif worker is not None:
+        raw = worker.name or worker.id
+    else:
+        raw = config.host.name or f"comex-worker-{hostname}"
     cleaned = _NAME_CLEAN_RE.sub("-", raw).strip()[:128]
     if not cleaned or not _NAME_VALID_RE.fullmatch(cleaned):
         return "comex-worker"
@@ -79,22 +89,27 @@ def resolve_worker_slot(config: AppConfig, slot_id: str | None) -> WorkerConfig:
 
 
 def build_enrollment_request(
-    config: AppConfig, *, worker: WorkerConfig | None = None
+    config: AppConfig, *, worker: WorkerConfig | None = None, name: str | None = None
 ) -> EnrollmentRequest:
     hostname = _safe_hostname()
     if worker is not None:
         task_types = sorted(set(worker.task_types))
     else:
         task_types = sorted({task for item in config.workers for task in item.task_types})
-    name = _safe_worker_name(config, hostname)
-    if worker is not None and len(config.workers) > 1:
+    resolved_name = _safe_worker_name(config, hostname, worker, name)
+    if (
+        name is None
+        and worker is not None
+        and len(config.workers) > 1
+        and resolved_name != worker.id
+    ):
         suffix = f"-{worker.id}"
-        name = name[: 128 - len(suffix)].rstrip() + suffix
-        if not _NAME_VALID_RE.fullmatch(name):
-            name = "comex-worker"
+        resolved_name = resolved_name[: 128 - len(suffix)].rstrip() + suffix
+        if not _NAME_VALID_RE.fullmatch(resolved_name):
+            resolved_name = "comex-worker"
     try:
         return EnrollmentRequest(
-            name=name,
+            name=resolved_name,
             hostname=hostname,
             platform=detect_platform(),
             worker_version=__version__,
@@ -202,6 +217,7 @@ def enroll_worker(
     config: AppConfig,
     *,
     slot_id: str | None = None,
+    name: str | None = None,
     headless: bool = False,
     timeout_seconds: float | None = None,
     client: RegistrationClient | None = None,
@@ -227,7 +243,7 @@ def enroll_worker(
                 f"A credential is already installed for worker {slot.id!r}; "
                 "run 'comex-worker unregister' before registering again"
             )
-        request = build_enrollment_request(config, worker=slot)
+        request = build_enrollment_request(config, worker=slot, name=name)
         response = active_client.request_enrollment(request)
         session = EnrollmentSession(
             enrollment_id=response.enrollment_id,

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import getpass
+import re
+import socket
 from pathlib import Path
 from typing import Any
 
@@ -10,13 +13,44 @@ from comex_worker.core.errors import ConflictError
 from comex_worker.core.identity import load_or_create_host_identity
 from comex_worker.core.paths import comex_home
 
+_WORKER_NAME_INVALID_RE = re.compile(r"[^A-Za-z0-9._ -]+")
+_WORKER_ID_INVALID_RE = re.compile(r"[^a-z0-9._-]+")
 
-def dev_config(root: Path, *, environment: str = "development") -> dict[str, Any]:
+
+def default_worker_identity() -> tuple[str, str]:
+    """Derive the scaffold worker slot from the current OS user.
+
+    Assumption: when no worker name is configured, the OS user account is the
+    worker identity and one worker slot is enough for that user.
+    """
+    raw = getpass.getuser() or socket.gethostname() or "worker"
+    name = _WORKER_NAME_INVALID_RE.sub("-", raw).strip()[:128] or "worker"
+    if not name[0].isalnum():
+        name = "worker"
+    slug = _WORKER_ID_INVALID_RE.sub("-", name.lower()).strip("._-")
+    if len(slug) < 2:
+        slug = "worker" if not slug else f"{slug}-worker"
+    worker_id = slug[:32].rstrip("._-")
+    if len(worker_id) < 2:
+        worker_id = "worker"
+    return worker_id, name
+
+
+def dev_config(
+    root: Path,
+    *,
+    environment: str = "development",
+    worker_id: str | None = None,
+    worker_name: str | None = None,
+) -> dict[str, Any]:
     state_dir = (root / "state").resolve()
     queries_dir = (root / "queries").resolve()
     artifacts_root = (root / "artifacts").resolve()
     log_dir = (root / "logs").resolve()
     identity = load_or_create_host_identity(state_dir)
+    default_id, default_name = default_worker_identity()
+    slot_id = worker_id or default_id
+    slot_name = worker_name or (slot_id if worker_id else default_name)
     return {
         "schema_version": 1,
         "host": {
@@ -53,7 +87,7 @@ def dev_config(root: Path, *, environment: str = "development") -> dict[str, Any
         "conductor": {
             "base_url": CANONICAL_SERVER_URL,
             "auth_mode": "basic",
-            "username": "dev-worker-1",
+            "username": slot_id,
             "password_ref": "env:COMEX_WORKER_PASSWORD",
             "verify": True,
             "http2": False,
@@ -110,8 +144,8 @@ def dev_config(root: Path, *, environment: str = "development") -> dict[str, Any
         },
         "workers": [
             {
-                "id": "dev-worker-1",
-                "name": "Development Worker",
+                "id": slot_id,
+                "name": slot_name,
                 "task_types": [
                     "comex.sql.query",
                     "comex.sql.extract",

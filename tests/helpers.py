@@ -31,6 +31,9 @@ def write_project(
 ) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     raw = dev_config(root)
+    raw["conductor"]["username"] = "dev-worker-1"
+    raw["workers"][0]["id"] = "dev-worker-1"
+    raw["workers"][0]["name"] = "Development Worker"
     raw["conductor"].update(
         {
             "base_url": conductor_url,

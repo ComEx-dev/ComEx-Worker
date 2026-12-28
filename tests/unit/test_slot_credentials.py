@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
 
 from comex_worker.core.config import load_config
+from comex_worker.credentials.store import CredentialStore
 from comex_worker.runtime.worker import WorkerRuntime
 from comex_worker.supervisor.heartbeat import HeartbeatStateStore, read_heartbeat_state
 from tests.helpers import slot_credential_path, write_credential, write_project
@@ -15,7 +17,7 @@ from tests.helpers import slot_credential_path, write_credential, write_project
 def _two_slot_config(tmp_path: Path) -> tuple[Path, Path]:
     base = (tmp_path / "credentials" / "credential.json").resolve()
 
-    def mutate(raw: dict) -> None:
+    def mutate(raw: dict[str, Any]) -> None:
         raw["conductor"]["auth_mode"] = "api_key"
         raw["conductor"]["credential_ref"] = f"file:{base}"
         second = dict(raw["workers"][0])
@@ -37,6 +39,27 @@ def _two_slot_config(tmp_path: Path) -> tuple[Path, Path]:
     raw["conductor"]["auth_mode"] = "api_key"
     config_path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
     return config_path, base
+
+
+def test_existing_slot_credential_directory_still_resolves(tmp_path: Path) -> None:
+    base = (tmp_path / "credentials" / "credential.json").resolve()
+
+    def mutate(raw: dict) -> None:
+        raw["conductor"]["auth_mode"] = "api_key"
+        raw["conductor"]["credential_ref"] = f"file:{base}"
+        for key in ("username", "password_ref"):
+            raw["conductor"].pop(key, None)
+
+    config_path = write_project(tmp_path, mutate=mutate)
+    config = load_config(config_path)
+    slot = config.workers[0]
+    assert slot.id == "dev-worker-1"
+    expected = slot_credential_path(base, slot.id)
+    write_credential(expected, worker_id="11111111-1111-4111-8111-111111111111")
+    store = CredentialStore.default(config, worker_id=slot.id)
+    assert store.path == expected
+    record = store.read()
+    assert record is not None and record.worker_id == "11111111-1111-4111-8111-111111111111"
 
 
 @pytest.mark.asyncio

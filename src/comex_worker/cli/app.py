@@ -475,6 +475,9 @@ def register(
     worker: str | None = typer.Option(
         None, "--worker", help="Configured worker slot to enroll or rotate."
     ),
+    name: str | None = typer.Option(
+        None, "--name", help="Worker name to report on enrollment (prompted if omitted)."
+    ),
     rotate: bool = typer.Option(
         False,
         "--rotate",
@@ -527,16 +530,34 @@ def register(
             slots = [config.workers[0].id]
         else:
             slots = [item.id for item in config.workers]
-        results = [
-            enroll_worker(
-                config,
-                slot_id=slot,
-                headless=headless,
-                timeout_seconds=timeout,
-                display=display,
+        name = name.strip() if name and name.strip() else None
+        if name is not None and len(slots) > 1:
+            raise RequestValidationError(
+                "--name requires a single worker; select one with --worker WORKER_ID"
             )
-            for slot in slots
-        ]
+        results = []
+        for slot in slots:
+            slot_name = name
+            if slot_name is None and not headless:
+                slot_config = config.worker(slot)
+                label = "Worker name" if len(slots) == 1 else f"Worker name for {slot}"
+                slot_name = typer.prompt(
+                    label,
+                    default=slot_config.name or slot_config.id,
+                    err=json_mode,
+                ).strip()
+                if not slot_name:
+                    slot_name = slot_config.name or slot_config.id
+            results.append(
+                enroll_worker(
+                    config,
+                    slot_id=slot,
+                    name=slot_name,
+                    headless=headless,
+                    timeout_seconds=timeout,
+                    display=display,
+                )
+            )
         data = results[0] if len(results) == 1 else {"enrolled": True, "workers": results}
 
         def render(payload: dict[str, Any]) -> None:

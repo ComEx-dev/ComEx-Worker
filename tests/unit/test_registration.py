@@ -204,8 +204,41 @@ def test_enrollment_request_reports_package_version_and_pinned_contract(
     config_path, _credential_path = project_config(tmp_path)
     config = load_config(config_path)
     request = build_enrollment_request(config)
-    assert request.worker_version == VERSION == "0.4.0"
+    assert request.worker_version == VERSION == "0.4.1"
     assert CONTRACT_VERSION == "1.0.0"
+
+
+def test_enrollment_request_uses_worker_name_not_host_name(tmp_path: Path) -> None:
+    def mutate(raw: dict[str, Any]) -> None:
+        raw["host"]["name"] = "machine-host"
+        raw["workers"][0]["name"] = "sales-worker"
+
+    config_path = write_project(tmp_path, mutate=mutate)
+    config = load_config(config_path)
+    request = build_enrollment_request(config, worker=config.workers[0])
+    assert request.name == "sales-worker"
+    config.workers[0].name = None
+    request = build_enrollment_request(config, worker=config.workers[0])
+    assert request.name == config.workers[0].id
+
+
+def test_scaffold_worker_default_uses_current_user_not_constant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from comex_worker.core.scaffold import dev_config
+
+    monkeypatch.setattr("comex_worker.core.scaffold.getpass.getuser", lambda: "Alice Admin")
+    raw = dev_config(tmp_path)
+    assert raw["workers"][0]["id"] == "alice-admin"
+    assert raw["workers"][0]["name"] == "Alice Admin"
+    assert raw["conductor"]["username"] == "alice-admin"
+
+
+def test_enrollment_request_explicit_name_overrides_slot_config(tmp_path: Path) -> None:
+    config_path = write_project(tmp_path)
+    config = load_config(config_path)
+    request = build_enrollment_request(config, worker=config.workers[0], name="Explicit Worker")
+    assert request.name == "Explicit Worker"
 
 
 def test_enrollment_contract_flow_and_secret_headers(

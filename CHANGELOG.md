@@ -3,6 +3,25 @@
 All notable changes to ComEx-Worker are recorded here. The format follows Keep
 a Changelog and the project uses semantic versioning.
 
+## [0.4.1] - 2026-12-28
+
+### Added
+
+- `comex-worker register --name WORKER_NAME` sets the worker name reported on
+  enrollment. If omitted in interactive mode, `register` prompts for the name
+  before opening the browser; `--headless` skips the prompt and browser and
+  uses the configured slot name.
+- Conductor Worker Management records the self-reported worker name separately
+  from the display name and instance hostname.
+
+### Changed
+
+- Enrollment requests now use the configured worker slot name
+  (`workers[].name`), falling back to the slot id, instead of the host name.
+- `comex-worker init` derives the default worker slot id and name from the
+  current OS user instead of hardcoding `dev-worker-1`; existing per-slot
+  credential directories keep their existing layout.
+
 ## [0.4.0] - 2026-12-28
 
 ### Changed

@@ -36,11 +36,12 @@ USER_CODE = "ABCD-EFGH"
 VERIFICATION_URI = f"https://conductor.hecvncomex.com/workers/register?code={USER_CODE}"
 
 
-def _invoke(config_path: Path, *args: str) -> Any:
+def _invoke(config_path: Path, *args: str, stdin: str | None = None) -> Any:
     return runner.invoke(
         app,
         ["--json", *args],
         env=env_for_config(config_path),
+        input=stdin,
     )
 
 
@@ -245,6 +246,57 @@ def test_cli_register_headless_installs_credential_and_shows_metadata(
     for call in fake_registration.operations("status") + fake_registration.operations("exchange"):
         assert call["headers"]["x-enrollment-secret"] == DEVICE_SECRET
         assert call["body"] == {"enrollment_id": ENROLLMENT_ID}
+
+
+def test_cli_register_prompts_for_worker_name_then_opens_browser(
+    tmp_path: Path,
+    fake_registration: FakeRegistrationServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path, _credential_path = _project(tmp_path, fake_registration)
+    _install_happy(fake_registration)
+    browser_calls: list[str] = []
+    monkeypatch.setattr("webbrowser.open", lambda url: browser_calls.append(url) or True)
+
+    def fake_verify(
+        self: RegistrationClient,
+        worker_id: str,
+        api_key: str,
+        *,
+        task_type: str | None = None,
+    ) -> None:
+        return None
+
+    monkeypatch.setattr(RegistrationClient, "verify_api_key", fake_verify)
+    result = _invoke(config_path, "register", stdin="Prompted Worker\n")
+    assert result.exit_code == 0, result.output
+    request_call = fake_registration.operations("request")[0]
+    assert request_call["body"]["name"] == "Prompted Worker"
+    assert browser_calls == [VERIFICATION_URI]
+
+
+def test_cli_register_name_argument_skips_prompt(
+    tmp_path: Path,
+    fake_registration: FakeRegistrationServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path, _credential_path = _project(tmp_path, fake_registration)
+    _install_happy(fake_registration)
+
+    def fake_verify(
+        self: RegistrationClient,
+        worker_id: str,
+        api_key: str,
+        *,
+        task_type: str | None = None,
+    ) -> None:
+        return None
+
+    monkeypatch.setattr(RegistrationClient, "verify_api_key", fake_verify)
+    result = _invoke(config_path, "register", "--name", "Argument Worker", "--headless")
+    assert result.exit_code == 0, result.output
+    request_call = fake_registration.operations("request")[0]
+    assert request_call["body"]["name"] == "Argument Worker"
 
 
 def test_cli_register_probe_failure_installs_no_credential(
