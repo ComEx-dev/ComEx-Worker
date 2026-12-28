@@ -31,7 +31,7 @@ idempotency and metrics store, never a task queue.
 | Artifact governance | Per-destination allowed resources/formats, explicit egress approval, local atomic rename and S3-approved upload, TTL expiry cleanup; large results never go into Conductor task output |
 | Transformation | Streaming filter/select/rename/limit operations on local artifacts with typed filters, followed by export/re-encode |
 | Observability | JSON logs with redaction and rotation, colored traceable terminal view for interactive runs, per-worker log files, journald/Docker stdout capture, Windows Event Log handler, Prometheus text metrics, latency quantiles from execution timings, optional OpenTelemetry OTLP/HTTP spans |
-| CLI | `comex-worker` includes `init`, `doctor`, `version`, `config validate/show/--allow-cert`, `host status/inspect`, `worker list/start/stop/restart/drain/scale/inspect/add`, `server register/switch`, `service install/uninstall/status/start/stop/restart` (Windows/systemd Linux) and Windows-only `service preflight/upgrade/rollback`, `logs`, `metrics`, `sql validate/probe`, `task validate`, `benchmark`, and `supervisor run/restart` (run or gracefully reload the host supervisor). Top-level `register` enrolls configured workers (and supports `--rotate`); `rotate` and `unregister` support interactive multi-select without `--worker`; `status` shows credential metadata and `list` shows local or registered workers. Top-level `start`/`stop`/`restart` are reserved and not usable. |
+| CLI | `comex-worker` includes `init`, `doctor`, `version`, `config validate/show/--allow-cert`, `host status/inspect`, `worker list/start/stop/restart/drain/scale/inspect/add`, `server register/switch`, `service install/uninstall/status/start/stop/restart` (Windows/systemd Linux) and Windows-only `service preflight/upgrade/rollback`, `logs`, `metrics`, `sql --enable true|false`, `sql config`, `sql validate/probe`, `task validate`, `benchmark`, and `supervisor run/restart` (run or gracefully reload the host supervisor). Top-level `register` enrolls configured workers (and supports `--rotate`); `rotate` and `unregister` support interactive multi-select without `--worker`; `status` shows credential metadata and `list` shows local or registered workers. Top-level `start`/`stop`/`restart` are reserved and not usable. |
 | Deployment | Windows PowerShell install/service scripts + pywin32 service, Linux systemd unit generation/install scripts, production Dockerfile with ODBC Driver 18, single- and multi-worker Compose examples |
 | CI/CD | Linux and Windows test jobs, Ruff, mypy, schema/metadata drift checks, pip-audit, gitleaks, Docker build, Trivy scan, release artifacts and GHCR image workflow |
 
@@ -184,6 +184,22 @@ export COMEX_WORKER_QUERIES_DIR=/etc/comex-worker/queries
 comex-worker config validate --check-files
 comex-worker doctor
 ```
+
+Operators can create or update a SQL resource in the saved `config.yaml` and
+validate the result without restarting live workers:
+
+```bash
+comex-worker sql config --resource-id sales-reporting \
+  --server sql.corp.example --database Reporting \
+  --authentication sql --username comex_worker_ro \
+  --password-ref env:COMEX_SQL_PASSWORD
+comex-worker sql --enable true --resource-id sales-reporting
+comex-worker sql --enable false --resource-id sales-reporting
+```
+
+`sql config` creates a missing SQL resource, accepts secret references only,
+and validates the whole configuration atomically; `sql --enable` toggles the
+resource's `enabled` flag. Neither command changes running workers.
 
 `doctor` distinguishes:
 

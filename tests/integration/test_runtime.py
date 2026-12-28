@@ -5,6 +5,8 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from comex_worker.conductor.models import serialized_output_bytes
 from comex_worker.connectors.base import PoolStats, QueryBatch, QueryTimings, SqlConnector
 from comex_worker.core.config import load_config
@@ -15,7 +17,7 @@ from comex_worker.core.constants import (
     TASK_SQL_QUERY,
     TASK_WORKER_HEALTHCHECK,
 )
-from comex_worker.core.errors import DatabaseConnectionError
+from comex_worker.core.errors import AuthorizationError, DatabaseConnectionError
 from comex_worker.observability.diagnostics import run_doctor
 from comex_worker.observability.metrics import compute_metrics, render_prometheus
 from comex_worker.processing.artifacts import iter_artifact_batches
@@ -94,6 +96,27 @@ async def _start_runtime(
 async def _stop_runtime(runtime: WorkerRuntime, task: asyncio.Task[None]) -> None:
     runtime.request_drain()
     await asyncio.wait_for(task, timeout=12)
+
+
+def test_disabled_resource_is_not_instantiated_or_executed(
+    tmp_path: Path, fake_conductor: FakeConductor
+) -> None:
+    def mutate(raw: dict[str, Any]) -> None:
+        raw["resources"]["demo-sales"]["enabled"] = False
+
+    config, registry, parts = _setup(tmp_path, fake_conductor, mutate=mutate)
+    executor = TaskExecutor(
+        config,
+        config.workers[0],
+        config.host.id or "test-host",
+        registry,
+        parts["templates"],
+        StorageManager(config, SecretResolver()),
+        secrets=SecretResolver(),
+    )
+    assert "demo-sales" not in executor.connectors
+    with pytest.raises(AuthorizationError, match="not enabled"):
+        executor._connector("demo-sales")
 
 
 def _query_payload(request_id: str, idem: str, **extra: Any) -> dict[str, Any]:

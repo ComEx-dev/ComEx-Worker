@@ -45,6 +45,10 @@ def _pick_worker(
     resource_id: str | None = None,
     worker_id: str | None = None,
 ) -> WorkerConfig:
+    if resource_id is not None:
+        resource = config.resources.get(resource_id)
+        if resource is None or not resource.enabled:
+            raise AuthorizationError("Resource is not enabled")
     if worker_id is not None:
         worker = config.worker(worker_id)
         if task_type not in worker.task_types:

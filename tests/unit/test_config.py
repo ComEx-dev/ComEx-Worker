@@ -97,6 +97,13 @@ def test_production_requires_https_and_keeps_verification(tmp_path: Path) -> Non
         load_config(_write_raw(tmp_path, raw))
 
 
+def test_resource_enabled_defaults_true_and_accepts_false(tmp_path: Path) -> None:
+    raw = dev_config(tmp_path)
+    assert load_config(_write_raw(tmp_path, raw)).resources["demo-sales"].enabled is True
+    raw["resources"]["demo-sales"]["enabled"] = False
+    assert load_config(_write_raw(tmp_path, raw)).resources["demo-sales"].enabled is False
+
+
 def test_synthetic_resource_rejected_outside_development(tmp_path: Path) -> None:
     raw = dev_config(tmp_path)
     raw["host"]["environment"] = "production"

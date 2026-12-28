@@ -400,6 +400,7 @@ class ResourceConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     type: Literal["mssql", "synthetic"] = "mssql"
+    enabled: bool = True
     driver: str = "ODBC Driver 18 for SQL Server"
     server: str | None = None
     port: int = Field(default=1433, ge=1, le=65535)

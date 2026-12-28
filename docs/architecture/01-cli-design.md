@@ -127,7 +127,9 @@ Usable commands:
 | `service install/uninstall/status/start/stop/restart` | OS service management (Windows and systemd Linux) | [V] |
 | `service preflight/upgrade/rollback` | Windows service preflight, upgrade backup/restart, rollback | [V] |
 | `logs [-n N] [-f] [--worker ID] [--level LEVEL] [--request-id ID]`, `metrics` | Log tail and Prometheus/JSON metrics | [V] |
-| `sql validate`, `sql probe` | SQL policy validation and read-only probe | [V] |
+| `sql --enable true|false [--resource-id ID]` | Enable or disable a configured SQL resource in `config.yaml`; validates the saved result and does not change live workers | [V] |
+| `sql config [--resource-id ID] [--server] [--port] [--database] [--driver] [--authentication integrated|sql] [--username] [--password-ref] [--enable BOOL]` | Create or update a SQL resource in `config.yaml` with secret references only and validate the saved result; creates a missing resource and does not change live workers | [V] |
+| `sql validate`, `sql probe` | SQL policy validation and read-only probe (disabled resources are not probed) | [V] |
 | `task validate` | Validate a task request offline | [V] |
 | `benchmark [--profile]` | Synthetic benchmark | [V] |
 
