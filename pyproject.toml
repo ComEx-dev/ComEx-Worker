@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "comex-worker"
-version = "0.4.1"
+version = "0.4.2"
 description = "Secure distributed execution runtime between Conductor OSS and private corporate resources"
 readme = "README.md"
 requires-python = ">=3.12"

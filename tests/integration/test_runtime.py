@@ -722,7 +722,7 @@ async def test_poll_426_stops_claiming_without_restart(
         assert marker["present"] is True
         assert marker["operation"] == "poll"
         assert marker["error_code"] == "E_CONFIG"
-        assert "0.4.1" in marker["reason"]
+        assert "0.4.2" in marker["reason"]
         status = build_host_status(config, registry, identity=None, supervisor_running=False)
         assert status["compatibility"]["runtime_denied"] is True
         assert status["compatibility"]["claiming_allowed"] is False

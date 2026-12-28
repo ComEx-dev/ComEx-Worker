@@ -3,7 +3,7 @@
 All notable changes to ComEx-Worker are recorded here. The format follows Keep
 a Changelog and the project uses semantic versioning.
 
-## [Unreleased]
+## [0.4.2] - 2026-12-28
 
 ### Fixed
 
