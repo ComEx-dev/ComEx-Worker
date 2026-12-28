@@ -148,7 +148,7 @@ flowchart LR
 | Event Log handler unavailable | Warning `windows_event_log_unavailable`; service continues with stdout/file | `[V]` `logging.py` |
 | DPAPI decrypt failure / non-Windows use | `ConfigError` (DPAPI secrets only on Windows; decryption failed) -> service start failure | `[V]` `secrets.py` |
 | ACL misconfiguration | Install applies and verifies restrictive ACLs on config/state/credential/log/queries/trust paths; doctor fails closed on missing/inherited/unexpected entries | `[V]` `scm.py` `apply_acls`, `verify_acls`; live `icacls` review `[O]` |
-| Upgrade failure | `service upgrade` stops, backs up config/state (credentials excluded; optional artifact snapshot with `--artifact-dir`), restarts and runs doctor; `--no-start` leaves stopped for artifact/config replacement; `service rollback --backup-dir` restores config/state/optional artifact and restarts with doctor gate | `[V]` local backup/restore tests; live SCM/artifact validation `[O]` |
+| Upgrade failure | `service upgrade` stops, backs up config/state (credentials excluded; optional artifact snapshot with `--artifact-dir`), restarts and runs doctor. `service rollback --backup-dir` restores config/state/optional artifact and restarts with a doctor gate. `--no-start` keeps the service stopped for either operation; dry runs report follow-up actions separately in `manual_steps`. | `[V]` local backup/restore tests; live SCM/artifact validation `[O]` |
 | Two instances on one host | Per-instance service names, pointers, state/credential/log paths and preflight uniqueness checks; removing one leaves peers healthy | `[V]` `scm.py`; live two-service validation `[O]` |
 
 ## 13. Logging, monitoring and audit requirements

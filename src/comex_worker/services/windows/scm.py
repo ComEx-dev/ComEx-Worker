@@ -1077,14 +1077,6 @@ def upgrade_service(
         steps.insert(2, "back up the installed artifact directory")
     if start:
         steps.extend(["start service", "run doctor under the service account"])
-    else:
-        steps.extend(
-            [
-                "replace the installed artifact and configuration",
-                "run doctor under the service account",
-                "start service",
-            ]
-        )
     plan: dict[str, Any] = {
         "platform": "windows",
         "dry_run": dry_run,
@@ -1099,6 +1091,12 @@ def upgrade_service(
         "steps": steps,
         "start_after_upgrade": start,
     }
+    if not start:
+        plan["manual_steps"] = [
+            "replace the installed artifact and configuration",
+            "run doctor under the service account",
+            "start service",
+        ]
     if dry_run:
         return plan
     _require_windows()
@@ -1135,8 +1133,6 @@ def rollback_service(
     ]
     if start:
         steps.extend(["start service", "run doctor under the service account"])
-    else:
-        steps.extend(["run doctor under the service account", "start service"])
     plan: dict[str, Any] = {
         "platform": "windows",
         "dry_run": dry_run,
@@ -1149,6 +1145,8 @@ def rollback_service(
         "steps": steps,
         "start_after_rollback": start,
     }
+    if not start:
+        plan["manual_steps"] = ["run doctor under the service account", "start service"]
     if dry_run:
         return plan
     _require_windows()
