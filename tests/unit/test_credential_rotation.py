@@ -16,7 +16,7 @@ from comex_worker.credentials.store import CredentialStore, fingerprint_for
 from comex_worker.observability.diagnostics import run_doctor
 from comex_worker.security.secrets import SecretResolver
 from comex_worker.supervisor.heartbeat import HeartbeatClient, HeartbeatPayload
-from tests.helpers import slot_credential_path, write_credential, write_project
+from tests.helpers import worker_credential_path, write_credential, write_project
 
 WORKER_ID = "11111111-1111-4111-8111-111111111111"
 OLD_KEY = "cw_" + "A" * 43
@@ -270,7 +270,7 @@ async def test_heartbeat_client_reverts_to_previous_on_overlap_auth_failure(
 async def test_doctor_includes_credential_metadata_without_raw_key(tmp_path: Path) -> None:
     base_path = tmp_path / "credential.json"
     write_credential(
-        slot_credential_path(base_path),
+        worker_credential_path(base_path),
         worker_id=WORKER_ID,
         api_key=NEW_KEY,
         credential_version=2,

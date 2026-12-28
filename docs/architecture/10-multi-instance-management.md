@@ -17,22 +17,22 @@
 ## 3. Scope and explicit non-scope
 
 **In scope:** multi-instance naming and paths; per-instance config/state/log/credential/control-port/service names; common `host_id`; per-instance registration, rotation and deregistration; CLI inventory and lifecycle; per-instance upgrade/rollback; failure isolation; Windows/Linux/Docker mapping.
-**Non-scope:** the internal lifecycle of multiple worker entries under one instance (existing supervisor-managed multi-worker mode, W-05/W-07; each slot has its own credential as of v0.4.0+ per-worker identity); Docker orchestration and image contents (W-13); enrollment/WM server state machine and API contracts (ComEx-Conductor); Windows service mechanics (W-11), systemd unit rendering (W-12), Zscaler connectivity (W-14).
+**Non-scope:** the internal lifecycle of multiple worker entries under one instance (existing supervisor-managed multi-worker mode, W-05/W-07; each worker has its own credential as of v0.4.0+ per-worker identity); Docker orchestration and image contents (W-13); enrollment/WM server state machine and API contracts (ComEx-Conductor); Windows service mechanics (W-11), systemd unit rendering (W-12), Zscaler connectivity (W-14).
 
-**Terminology.** **Instance** = one supervisor process with one config, one state dir, one local control port and its configured `workers[]` slots `[P]`. **Worker slot** = one `workers[]` element; the supervisor spawns one Python worker process per slot, and each slot has its own local `worker.id`, task types, concurrency, server-issued `worker_id` and API key/credential record `[V]` `supervisor/supervisor.py`, `core/config.py` `WorkerConfig` / `[P]` identity unit. A host can run multiple instances/services/containers as well as multiple worker slots inside an instance; each slot's credential is isolated.
+**Terminology.** **Instance** = one supervisor process with one config, one state dir, one local control port and its configured `workers[]` entries `[P]`. **Worker** = one `workers[]` element; the supervisor spawns one Python worker process per worker, and each worker has its own local `worker.id`, task types, concurrency, server-issued `worker_id` and API key/credential record `[V]` `supervisor/supervisor.py`, `core/config.py` `WorkerConfig` / `[P]` identity unit. A host can run multiple instances/services/containers as well as multiple workers inside an instance; each worker's credential is isolated.
 
 ## 4. Responsibilities
 
 | Area | Responsibility | Current / target |
 |---|---|---|
 | Instance identity | Unique instance key per host; common `host_id` metadata | Target `host.instance_id` plus explicit `host.id` `[P]` |
-| Config | One config file per instance with distinct state/log/control paths; per-slot credential paths | Current config is per file; no instance key `[V]` |
+| Config | One config file per instance with distinct state/log/control paths; per-worker credential paths | Current config is per file; no instance key `[V]` |
 | State | Separate `state_dir` (registry, host identity, token, temp artifacts, lock) | Current one supervisor per `state_dir` via lock `[V]` |
 | Service | Unique unit/service/container name per instance | Current service names hard-coded `[V]` `services/linux/systemd.py`, `services/windows/scm.py` |
 | Control listener | Unique loopback port per instance | Current configurable `supervisor.control_port` default 8765, no uniqueness check `[V]` |
-| Credential | Own API key + server-issued worker ID per worker slot; rotation/revocation independent per slot | Current API-key slot credential store `[V]`; target APISIX key per slot `[P]` |
+| Credential | Own API key + server-issued worker ID per worker; rotation/revocation independent per worker | Current API-key worker credential store `[V]`; target APISIX key per worker `[P]` |
 | Capacity | Per-instance concurrency and connection limits; documented host total | Current per-instance checks only `[V]`; host total advisory `[O]` |
-| Registration | Each worker slot enrolls and rotates its own credential | `comex-worker register [--worker SLOT]`, `unregister --worker`, `register --rotate --worker` `[V]` |
+| Registration | Each worker enrolls and rotates its own credential | `comex-worker register [--worker WORKER_ID]`, `unregister --worker`, `register --rotate --worker` `[V]` |
 | Inventory | List instances, versions, state, service, ports, worker IDs (no secrets) | Not implemented `[P]` |
 | Upgrade/rollback | Drain, stop, replace artifact/config, doctor, roll back on failure per instance | No automated procedure `[P]` |
 
@@ -76,14 +76,14 @@ flowchart LR
 
 - OS service manager: Windows SCM (one service per instance registration), systemd (template or per-instance unit), or Docker Compose service per instance `[V]` `services/`, `deploy/docker/`; target naming `[P]`.
 - Filesystem and local TCP loopback: separate state directories with restrictive permissions; unique loopback control ports on a host; containers each have their own network namespace so port 8765 can repeat inside containers `[V]` `supervisor/control.py`, `deploy/docker/*.yml` `[P]`.
-- Worker Management and APISIX (target): enrollment, heartbeat, runtime adapter and API keys; one credential per worker slot `[P]` ComEx-Conductor contracts.
+- Worker Management and APISIX (target): enrollment, heartbeat, runtime adapter and API keys; one credential per worker `[P]` ComEx-Conductor contracts.
 - Conductor OSS worker routes and SQL Server resources (shared or per-instance) `[V]` `docs/architecture/architecture.md`.
 
 ## 8. Interfaces and integration contracts
 
 **Current config fields used for isolation.** `host.id`, `host.state_dir`, `host.service_account`, `host.service_group`, `supervisor.control_enabled`, `supervisor.control_port`, `supervisor.max_workers`, `supervisor.max_concurrent_tasks`, `supervisor.max_sql_connections`, `logging.file`, `conductor.username`, `conductor.password_ref`, `workers[].id` `[V]` `core/config.py`, `config/examples/*.yaml`.
 
-**Target config additions (proposed).** `host.instance_id` matching `^[a-z0-9][a-z0-9-]{1,31}$`, used for service name, paths and logs; `host.id` set explicitly to one stable host identity shared by all instances; per-instance credential stored outside YAML (W-03); `credential_ref` resolves per worker slot from the credential store `[P]`. Target `conductor` config moves from Basic `username`/`password_ref` to API-key credential + fixed base URL (W-04; contract).
+**Target config additions (proposed).** `host.instance_id` matching `^[a-z0-9][a-z0-9-]{1,31}$`, used for service name, paths and logs; `host.id` set explicitly to one stable host identity shared by all instances; per-instance credential stored outside YAML (W-03); `credential_ref` resolves per worker from the credential store `[P]`. Target `conductor` config moves from Basic `username`/`password_ref` to API-key credential + fixed base URL (W-04; contract).
 
 **Current vs target CLI.**
 
@@ -99,9 +99,9 @@ flowchart LR
 
 **Service/unit names (proposed).** Linux `comex-worker@<instance>.service` (template) with config at the service user's `~/.comex/config.yaml`; Windows service `ComExWorker-<instance>` with per-instance config pointer; Docker service `comex-worker-<instance>` (one container each) `[P]`. The existing installers must not create a second unit/service with the same name; today `service install` always writes `comex-worker.service` / installs `ComExWorker`, so a second `service install` overwrites/collides `[V]` `services/linux/systemd.py` `UNIT_NAME`, `services/windows/scm.py` `SERVICE_NAME` `[O]`.
 
-**Registration per worker slot.** Each configured `workers[]` slot enrolls separately: `comex-worker register [--worker SLOT]` (with `--rotate`, `unregister --worker`) returns that slot's `worker_id`, `api_key`, `server_url`, `credential_version` and stores it at `~/.comex/credentials/<instance>/workers/<slot>/credential.json`. Each slot must use a distinct API key and worker ID; keys are never copied between slots or instances. Each worker process polls/heartbeats with its own key and server-issued `worker_id`; the adapter derives the canonical worker from the authenticated consumer `[V]` / ComEx-Conductor architecture §§10-13, runtime contract.
+**Registration per worker.** Each configured `workers[]` entry enrolls separately: `comex-worker register [--worker WORKER_ID]` (with `--rotate`, `unregister --worker`) returns that worker's `worker_id`, `api_key`, `server_url`, `credential_version` and stores it at `~/.comex/credentials/<instance>/workers/<worker_id>/credential.json`. Each worker must use a distinct API key and worker ID; keys are never copied between workers or instances. Each worker process polls/heartbeats with its own key and server-issued `worker_id`; the adapter derives the canonical worker from the authenticated consumer `[V]` / ComEx-Conductor architecture §§10-13, runtime contract.
 
-**Heartbeat metadata.** Each worker process runs its own heartbeat loop using its own credential; the heartbeat body carries `worker_version`, `platform`, `state`, `active_tasks` and `capacity` for that worker, plus optional `instance_id`, `host_id`, `service_name` (the slot id), with strict schema (no `hostname`/`entry_count`). Responses carry `worker_id`, `server_time`, `heartbeat_interval_seconds`, `offline_after_seconds`, `rotation_requested`, `min_worker_version`, `contract_version` and `upgrade_required` `[V]` heartbeat contract / `[P]` brief §17. Host identity is self-reported metadata, not proof of host. Platform enum `docker` is reported explicitly for Docker containers (not host-detected `linux`). `[V]` contract / `[P]`
+**Heartbeat metadata.** Each worker process runs its own heartbeat loop using its own credential; the heartbeat body carries `worker_version`, `platform`, `state`, `active_tasks` and `capacity` for that worker, plus optional `instance_id`, `host_id`, `service_name` (the worker id), with strict schema (no `hostname`/`entry_count`). Responses carry `worker_id`, `server_time`, `heartbeat_interval_seconds`, `offline_after_seconds`, `rotation_requested`, `min_worker_version`, `contract_version` and `upgrade_required` `[V]` heartbeat contract / `[P]` brief §17. Host identity is self-reported metadata, not proof of host. Platform enum `docker` is reported explicitly for Docker containers (not host-detected `linux`). `[V]` contract / `[P]`
 
 ## 9. Data models and state transitions
 
@@ -119,11 +119,11 @@ flowchart LR
 | Windows host | `C:\ProgramData\ComEx\Worker\instances\<instance>\comex-worker.yaml` | `...\instances\<instance>\state` | `...\instances\<instance>\logs\comex-worker.log` and Event Log | `ComExWorker-<instance>` |
 | Docker | each container mounts `/var/lib/comex-worker/.comex/config.yaml` read-only | named volume per container `/var/lib/comex-worker` | Docker stdout/logs plus optional volume `/var/log/comex-worker` | compose service `comex-worker-<instance>` |
 
-**Constraints (must hold per host):** unique `instance_id` per instance; unique `state_dir`; unique loopback `control_port` for host processes (default 8765, choose e.g. 8765+offset; containers may each use 8765 internally); unique service/unit/container name; distinct log files; one worker ID/API key per worker slot; separate credential store path per slot; only one supervisor per state dir (OS lock). `host.id` must be the same explicit value for all instances and must match each persisted `host.json`; a mismatch fails closed (`refusing to fork identity`) `[V]` `core/identity.py`, `supervisor/lock.py`.
+**Constraints (must hold per host):** unique `instance_id` per instance; unique `state_dir`; unique loopback `control_port` for host processes (default 8765, choose e.g. 8765+offset; containers may each use 8765 internally); unique service/unit/container name; distinct log files; one worker ID/API key per worker; separate credential store path per worker; only one supervisor per state dir (OS lock). `host.id` must be the same explicit value for all instances and must match each persisted `host.json`; a mismatch fails closed (`refusing to fork identity`) `[V]` `core/identity.py`, `supervisor/lock.py`.
 
 **Capacity:** each instance enforces `len(workers) <= supervisor.max_workers`, `sum(concurrency) <= supervisor.max_concurrent_tasks`, and `sum(pool maxima per worker/resource) <= supervisor.max_sql_connections` at load, scale and startup `[V]` `core/config.py`, `supervisor/status.py`. There is no cross-instance semaphore; the operator must allocate host CPU/memory/disk/SQL connections so the sum across instances fits the host and DBA limits `[V]` `docs/architecture/architecture.md` Known architectural limits `[O]` for an enforced host total.
 
-**Environment:** configuration is fixed at each user's `~/.comex/config.yaml`; Windows service config pointer is internal service metadata. Target API key comes from per-slot credential store (file/systemd credential/DPAPI/Docker secret mount); proxy/CA env (`HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`) may be shared at host level; never put keys in shared host environment `[P]` (W-03, W-14).
+**Environment:** configuration is fixed at each user's `~/.comex/config.yaml`; Windows service config pointer is internal service metadata. Target API key comes from per-worker credential store (file/systemd credential/DPAPI/Docker secret mount); proxy/CA env (`HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`) may be shared at host level; never put keys in shared host environment `[P]` (W-03, W-14).
 
 **Example per-instance config shape (target; full example in config examples):**
 ```yaml
@@ -144,8 +144,8 @@ workers:
 
 ## 11. Authentication and authorization
 
-- **Per-worker identity unit:** one issued API key + canonical server-issued worker ID per worker slot; enrollment is per slot and human-approved via Cloudflare Access; each key has an independent APISIX consumer `worker-<uuid>-v<N>` and independent rotation/revocation `[P]` ComEx-Conductor architecture §§6, 8-11; ADR-0002/0005/0006/0007. Instances/services/containers remain isolated deployment units.
-- **No shared credential:** every worker slot has its own API key; keys are never shared between slots or instances `[V]` `core/config.py`, `docs/adr/0007-authorization-and-trust.md` `[P]`.
+- **Per-worker identity unit:** one issued API key + canonical server-issued worker ID per worker; enrollment is per worker and human-approved via Cloudflare Access; each key has an independent APISIX consumer `worker-<uuid>-v<N>` and independent rotation/revocation `[P]` ComEx-Conductor architecture §§6, 8-11; ADR-0002/0005/0006/0007. Instances/services/containers remain isolated deployment units.
+- **No shared credential:** every worker has its own API key; keys are never shared between workers or instances `[V]` `core/config.py`, `docs/adr/0007-authorization-and-trust.md` `[P]`.
 - **Local authorization:** loopback control requires `X-Comex-Token` (`state_dir/control.token`, 0600, rotated each supervisor start); worker actions via loopback only; state/credential files protected by OS ACLs/service account `[V]` `supervisor/control.py`, `docs/security/threat-model.md`.
 - **Registration authorization:** top-level `register` is unauthenticated at request; approval happens in the authenticated browser; rotation/unregister present the current API key `[P]` enrollment contract. `comex-worker` never sends keys in query strings or URLs `[P]`.
 - **Separation:** an instance's API key cannot poll another instance's worker ID; the WM adapter enforces consumer→worker mapping and task ownership `[P]` C-10; local duplicate `worker.id` across instances is prevented by distinct configs and canonical IDs but not currently enforced by a host-wide check `[O]`.
@@ -158,7 +158,7 @@ workers:
 | Two host instances same `control_port` | Second fails to bind; startup error; current message from control server | `[V]` code; add preflight check `[P]` |
 | `host.id` differs from persisted `host.json` | Config error, refuses to start | `[V]` `core/identity.py` |
 | One instance crashes | Its supervisor restarts its worker entries with backoff; other instances unaffected (separate processes/state); shared host resources still shared | `[V]` supervisor code `[O]` multi-instance host validation |
-| One credential revoked | Only that worker slot enters auth failure/DEGRADED; re-enroll or rotate that slot; sibling slots/instances keep polling | `[P]` target behavior, `[O]` |
+| One credential revoked | Only that worker enters auth failure/DEGRADED; re-enroll or rotate that worker; sibling workers/instances keep polling | `[P]` target behavior, `[O]` |
 | Disk full on shared volume | All instances on that volume can fail staging/registry writes; per-destination/min-free checks only per worker | `[V]` `storage/manager.py` `[O]` host-level guard |
 | Config/version mismatch | Parse/validation error exits 2; service manager restart loop; fix config | `[V]` `core/config.py`, `core/errors.py` |
 | Failed upgrade of one instance | Drain/stop, replace artifact, doctor fails -> rollback previous artifact and restore config; state schema must match | `[P]`; no automation yet |
@@ -168,7 +168,7 @@ workers:
 
 - Per-instance log destination and per-instance service identifier; log records include `worker_id` and (target) `host_id`, `instance_id` context `[V]` `runtime/worker.py` binds `host_id`, `worker_id`; `[P]` add `instance_id` `[O]`.
 - Metrics are served per instance on its loopback control port `/metrics`; CLI `comex-worker metrics` reads one instance. No aggregated host metrics exist `[V]` `supervisor/control.py`, `cli/app.py` `[P]` inventory aggregation.
-- Target WM heartbeat is per worker slot; liveness and capacity are visible per worker in the WM registry; local supervisor health remains instance-local `[P]` heartbeat contract.
+- Target WM heartbeat is per worker; liveness and capacity are visible per worker in the WM registry; local supervisor health remains instance-local `[P]` heartbeat contract.
 - Inventory/audit events (install, upgrade, rollback, unregister) should be recorded in the local registry or operator log without secrets; no current audit command `[P]`.
 - Operator inspection: `comex-worker host status`, `worker list`, `service status`, `logs`; target `instance list/status` `[V]` runbook §8 `[P]`.
 
@@ -178,13 +178,13 @@ workers:
 - Windows: `supervisor.memory_max_mb` is currently rendered only into systemd `MemoryMax`; Windows service has no equivalent worker limit `[V]` `services/linux/systemd.py`, `services/windows/scm.py` `[O]`.
 - Linux: one `MemoryMax` per instance (from `memory_max_mb`) in the unit; Docker: `mem_limit`/`cpus` per container `[V]` `deploy/docker/*.yml` `[P]` per-instance systemd.
 - Host total capacity is operator-allocated, not enforced centrally; recommend a documented budget: sum of instance concurrency <= host CPU-derived target, sum of pool maxima <= DBA-approved connections, sum of artifact limits/staging <= shared disk free minus reserve `[P]` `[O]`.
-- Each instance has its own Python processes, SQLite registry and control listener; overhead scales per instance; prefer one instance with multiple worker slots when shared config and one supervisor lifecycle are acceptable; each slot still has its own enrolled identity and credential `[A]`.
+- Each instance has its own Python processes, SQLite registry and control listener; overhead scales per instance; prefer one instance with multiple workers when shared config and one supervisor lifecycle are acceptable; each worker still has its own enrolled identity and credential `[A]`.
 - Startup/detach: `ensure_supervisor` spawns a detached process for the fixed `~/.comex/config.yaml`; multi-instance host selection uses `--instance` `[V]` `supervisor/launcher.py`.
 
 ## 15. Security considerations
 
-- **Least privilege per instance:** each service account/container UID reads its own config/state and its slots' credentials; shared directories must not allow cross-instance credential reads; Windows ACLs and Linux 0700 service dirs `[P]` `[O]` W-11/W-12.
-- **Credential isolation:** API keys stored per worker slot; never in config YAML, shared environment, inventory, logs or CLI output; rotation swaps only that slot; revocation removes only that consumer `[P]` W-03.
+- **Least privilege per instance:** each service account/container UID reads its own config/state and its workers' credentials; shared directories must not allow cross-instance credential reads; Windows ACLs and Linux 0700 service dirs `[P]` `[O]` W-11/W-12.
+- **Credential isolation:** API keys stored per worker; never in config YAML, shared environment, inventory, logs or CLI output; rotation swaps only that worker; revocation removes only that consumer `[P]` W-03.
 - **Host identity is metadata only:** `host_id`/`instance_id` are self-reported and do not authenticate the host; worker identity is the issued API key `[V]` brief §42, ADR-0006 `[P]`.
 - **Local control:** loopback bind `127.0.0.1` only, token per start, 0600; no CORS; no secrets in responses `[V]` `supervisor/control.py`, `docs/security/threat-model.md`.
 - **State/outbox sensitivity:** `registry.sqlite3` holds pending updates (which may contain inline task output) and execution metadata; protect as sensitive; backups encrypted/access-controlled `[V]` `docs/adr/0003-local-registry-idempotency-outbox.md` `[P]` retention/backup policy.
@@ -200,8 +200,8 @@ workers:
 ## 17. Architecture decisions and alternatives
 
 - ADR-0005 establishes per-host supervisor, singleton lock, per-worker subprocesses and loopback control; this doc extends the unit of isolation to separate supervisors/instances for separate identities `[V]` `docs/adr/0005-supervision-and-services.md`.
-- **Decision [P]:** the worker slot (`workers[].id`) is the unit of enrolled identity, credential, rotation and revocation; the instance (one supervisor, one OS service or container) remains the unit of state, service name and control port isolation, and each slot process has its own task types/concurrency. This lets several workers share one host/config while keeping one key per identity.
-- **Alternatives:** (a) one supervisor with many worker slots each separately enrolled (chosen); (b) one container/service per worker slot (maximum isolation, more overhead; not required); (c) one instance per independent identity (still supported); (d) VM/separate host per identity (stronger host isolation, not required).
+- **Decision [P]:** the worker (`workers[].id`) is the unit of enrolled identity, credential, rotation and revocation; the instance (one supervisor, one OS service or container) remains the unit of state, service name and control port isolation, and each worker process has its own task types/concurrency. This lets several workers share one host/config while keeping one key per identity.
+- **Alternatives:** (a) one supervisor with many workers each separately enrolled (chosen); (b) one container/service per worker (maximum isolation, more overhead; not required); (c) one instance per independent identity (still supported); (d) VM/separate host per identity (stronger host isolation, not required).
 - **Alternative service naming:** fixed names with manual duplication (unsafe, overwrites) vs instance-parameterized/host-template units (chosen target) `[P]`.
 - **Host identity sharing:** independent `host.json` in each state dir creates distinct `host-*` IDs when `host.id` is null; target requires explicit shared `host.id` for multi-instance hosts `[P]` `[O]` or a shared host identity file (more coupling).
 
@@ -216,7 +216,7 @@ workers:
 7. **Resolved by ADR-0010:** keep per-instance config invariants plus a documented host CPU/memory/disk/SQL budget with `doctor` advisory sum; no cross-instance semaphore or enforced host quota in v1. [V]
 8. **Resolved in issue #6:** `worker register` is retired; `worker add` is the local-list command and top-level `register` is reserved for enrollment. [V]
 
-Resolved (canonical identity unit): one enrolled worker identity + one API key per worker slot; each `workers[]` entry enrolls separately; instances/services/containers remain separate deployment and state boundaries. `[P]`
+Resolved (canonical identity unit): one enrolled worker identity + one API key per worker; each `workers[]` entry enrolls separately; instances/services/containers remain separate deployment and state boundaries. `[P]`
 
 ## 19. Dependencies on other architecture documents
 

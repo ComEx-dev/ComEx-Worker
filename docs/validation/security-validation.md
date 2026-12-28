@@ -14,7 +14,7 @@ document does not claim live corporate or production validation.
 | API-key runtime auth / enrollment / rotation | Not implemented | [P] |
 | WM heartbeat | Not implemented (local supervisor heartbeat only) | [P] |
 | Credential storage (DPAPI/file/systemd/Docker) for API key | Generic secret refs exist; credential store not implemented | [P] |
-| Worker identity unit | Canonical: one enrolled worker identity + one API key per worker slot; each `workers[]` entry enrolls separately; instances/services/containers add independent state boundaries | [P] |
+| Worker identity unit | Canonical: one enrolled worker identity + one API key per worker; each `workers[]` entry enrolls separately; instances/services/containers add independent state boundaries | [P] |
 | Live Zscaler / SQL Server / Windows SCM / systemd / APISIX+WM gateway | Pending corporate/platform environment (evidence open) | [O] |
 
 ## 1. Current verified evidence (worker side)

@@ -11,10 +11,10 @@ from comex_worker.core.config import load_config
 from comex_worker.credentials.store import CredentialStore
 from comex_worker.runtime.worker import WorkerRuntime
 from comex_worker.supervisor.heartbeat import HeartbeatStateStore, read_heartbeat_state
-from tests.helpers import slot_credential_path, write_credential, write_project
+from tests.helpers import worker_credential_path, write_credential, write_project
 
 
-def _two_slot_config(tmp_path: Path) -> tuple[Path, Path]:
+def _two_worker_config(tmp_path: Path) -> tuple[Path, Path]:
     base = (tmp_path / "credentials" / "credential.json").resolve()
 
     def mutate(raw: dict[str, Any]) -> None:
@@ -41,7 +41,7 @@ def _two_slot_config(tmp_path: Path) -> tuple[Path, Path]:
     return config_path, base
 
 
-def test_existing_slot_credential_directory_still_resolves(tmp_path: Path) -> None:
+def test_existing_worker_credential_directory_still_resolves(tmp_path: Path) -> None:
     base = (tmp_path / "credentials" / "credential.json").resolve()
 
     def mutate(raw: dict) -> None:
@@ -52,40 +52,44 @@ def test_existing_slot_credential_directory_still_resolves(tmp_path: Path) -> No
 
     config_path = write_project(tmp_path, mutate=mutate)
     config = load_config(config_path)
-    slot = config.workers[0]
-    assert slot.id == "dev-worker-1"
-    expected = slot_credential_path(base, slot.id)
+    worker = config.workers[0]
+    assert worker.id == "dev-worker-1"
+    expected = worker_credential_path(base, worker.id)
     write_credential(expected, worker_id="11111111-1111-4111-8111-111111111111")
-    store = CredentialStore.default(config, worker_id=slot.id)
+    store = CredentialStore.default(config, worker_id=worker.id)
     assert store.path == expected
     record = store.read()
     assert record is not None and record.worker_id == "11111111-1111-4111-8111-111111111111"
 
 
 @pytest.mark.asyncio
-async def test_slot_workers_load_own_credentials_and_heartbeat_identity(
+async def test_workers_load_own_credentials_and_heartbeat_identity(
     tmp_path: Path,
 ) -> None:
-    config_path, base = _two_slot_config(tmp_path)
+    config_path, base = _two_worker_config(tmp_path)
     config = load_config(config_path)
     identities = {
         "dev-worker-1": ("11111111-1111-4111-8111-111111111111", "cw_" + "A" * 43),
         "dev-worker-2": ("22222222-2222-4222-8222-222222222222", "cw_" + "B" * 43),
     }
-    for slot, (worker_id, api_key) in identities.items():
-        write_credential(slot_credential_path(base, slot), worker_id=worker_id, api_key=api_key)
+    for worker_id, (server_worker_id, api_key) in identities.items():
+        write_credential(
+            worker_credential_path(base, worker_id),
+            worker_id=server_worker_id,
+            api_key=api_key,
+        )
 
-    for slot, (worker_id, _api_key) in identities.items():
-        runtime = WorkerRuntime(config, slot, "test-host")
+    for worker_id, (server_worker_id, _api_key) in identities.items():
+        runtime = WorkerRuntime(config, worker_id, "test-host")
         try:
-            assert runtime.conductor.worker_id == worker_id
+            assert runtime.conductor.worker_id == server_worker_id
             runtime._start_conductor_heartbeat()
             loop = runtime._conductor_heartbeat_loop
             assert loop is not None
-            assert loop._client.current_credential().worker_id == worker_id
+            assert loop._client.current_credential().worker_id == server_worker_id
             snapshot = runtime._heartbeat_snapshot()
-            assert snapshot.service_name == slot
-            assert snapshot.capacity == config.worker(slot).concurrency
+            assert snapshot.service_name == worker_id
+            assert snapshot.capacity == config.worker(worker_id).concurrency
         finally:
             task = runtime._conductor_heartbeat_task
             if task is not None:

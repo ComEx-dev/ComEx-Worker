@@ -18,10 +18,10 @@ _WORKER_ID_INVALID_RE = re.compile(r"[^a-z0-9._-]+")
 
 
 def default_worker_identity() -> tuple[str, str]:
-    """Derive the scaffold worker slot from the current OS user.
+    """Derive the scaffold worker identity from the current OS user.
 
     Assumption: when no worker name is configured, the OS user account is the
-    worker identity and one worker slot is enough for that user.
+    worker identity and one configured worker is enough for that user.
     """
     raw = getpass.getuser() or socket.gethostname() or "worker"
     name = _WORKER_NAME_INVALID_RE.sub("-", raw).strip()[:128] or "worker"
@@ -49,8 +49,8 @@ def dev_config(
     log_dir = (root / "logs").resolve()
     identity = load_or_create_host_identity(state_dir)
     default_id, default_name = default_worker_identity()
-    slot_id = worker_id or default_id
-    slot_name = worker_name or (slot_id if worker_id else default_name)
+    configured_worker_id = worker_id or default_id
+    configured_worker_name = worker_name or (configured_worker_id if worker_id else default_name)
     return {
         "schema_version": 1,
         "host": {
@@ -87,7 +87,7 @@ def dev_config(
         "conductor": {
             "base_url": CANONICAL_SERVER_URL,
             "auth_mode": "basic",
-            "username": slot_id,
+            "username": configured_worker_id,
             "password_ref": "env:COMEX_WORKER_PASSWORD",
             "verify": True,
             "http2": False,
@@ -144,8 +144,8 @@ def dev_config(
         },
         "workers": [
             {
-                "id": slot_id,
-                "name": slot_name,
+                "id": configured_worker_id,
+                "name": configured_worker_name,
                 "task_types": [
                     "comex.sql.query",
                     "comex.sql.extract",

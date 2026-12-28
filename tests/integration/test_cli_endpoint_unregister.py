@@ -16,7 +16,7 @@ from comex_worker.core.config import load_config
 from comex_worker.registration.client import RegistrationClient
 from tests.helpers import (
     env_for_config,
-    slot_credential_path,
+    worker_credential_path,
     write_credential,
     write_project,
 )
@@ -135,7 +135,7 @@ def fake_clock(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 def _project(tmp_path: Path, gateway: FakeGateway) -> tuple[Path, Path]:
     base_credential_path = (tmp_path / "credentials" / "credential.json").resolve()
-    credential_path = slot_credential_path(base_credential_path)
+    credential_path = worker_credential_path(base_credential_path)
 
     def mutate(raw: dict[str, Any]) -> None:
         raw["conductor"]["credential_ref"] = f"file:{base_credential_path}"

@@ -235,7 +235,7 @@ client instance. [P]
   `hide_credentials: true`; APISIX validates key and consumer restriction, strips
   credentials, injects trusted consumer identity (`X-Consumer-Username`) upstream.
   [V] brief §7, §39, §40; [P] deployment.
-- One API key/consumer per enrolled worker slot; each worker process sends its
+- One API key/consumer per enrolled worker; each worker process sends its
   own key on poll/heartbeat/update. Route `consumer-restriction` whitelists
   equal all rendered worker consumer names (pending, active, superseded) so
   both pending activation verification and overlap use are routed. [P]
@@ -289,7 +289,7 @@ client instance. [P]
 ## 14. Performance and resource constraints
 
 - HTTP/1.1 only; long-poll timeout up to 5 s; one outstanding poll per worker
-  slot budget; heartbeat every 30 s; registration polling every 5 s for up to
+  budget; heartbeat every 30 s; registration polling every 5 s for up to
   600 s. [V]/[P] brief §49, §57.
 - Connection pool shared per client; HTTPX default limits bounded; no per-task
   client creation. [V] existing client per worker; [P] share for heartbeat.

@@ -15,7 +15,7 @@ import pytest
 from typer.testing import CliRunner
 
 from comex_worker.cli.app import app
-from tests.helpers import env_for_config, slot_credential_path, write_credential, write_project
+from tests.helpers import env_for_config, worker_credential_path, write_credential, write_project
 
 runner = CliRunner()
 
@@ -99,7 +99,7 @@ def gateway() -> Any:
 
 def _project(tmp_path: Path, gateway: FakeGateway) -> tuple[Path, Path]:
     base_credential_path = (tmp_path / "credentials" / "credential.json").resolve()
-    credential_path = slot_credential_path(base_credential_path)
+    credential_path = worker_credential_path(base_credential_path)
 
     def mutate(raw: dict[str, Any]) -> None:
         conductor = raw["conductor"]
@@ -357,7 +357,7 @@ def test_doctor_preflight_unreachable_fails_tls_check(
     # Refuse the dial shared by the raw TCP check and HTTP probes, before the OS can time out.
     monkeypatch.setattr(asyncio.BaseEventLoop, "create_connection", refuse_gateway_connection)
     base_credential_path = (tmp_path / "credentials" / "credential.json").resolve()
-    credential_path = slot_credential_path(base_credential_path)
+    credential_path = worker_credential_path(base_credential_path)
 
     def mutate(raw: dict[str, Any]) -> None:
         conductor = raw["conductor"]

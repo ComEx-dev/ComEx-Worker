@@ -269,7 +269,7 @@ docker compose -f deploy/docker/docker-compose.single-worker.yml up -d
 ```
 
 One container is one supervisor instance with its own config/state/volumes;
-each `workers[]` slot enrolls separately with its own identity/API key. Run
+each `workers[]` entry enrolls separately with its own identity/API key. Run
 another Compose project with a distinct `COMEX_INSTANCE` for a separate state
 boundary. Use the multi-worker Compose example when several local `workers[]`
 entries run in one container. The image contains Microsoft ODBC Driver 18, runs as UID/GID

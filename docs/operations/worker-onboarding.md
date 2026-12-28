@@ -168,20 +168,21 @@ atomically replaced, so missing or invalid fields leave `config.yaml` untouched.
 
 ### Enroll or replace workers
 
-`comex-worker register` enrolls each configured `workers[]` slot (or one with
-`--worker SLOT`). In interactive mode it prompts for the enrollment display
-name; the prompt and `--name` only set the reported display name. The
-configured slot id (`workers[].id`) selects the identity and credential.
+`comex-worker register` enrolls each configured `workers[]` entry (or one with
+`--worker WORKER_ID`). In interactive mode it prompts for the worker name; the
+prompt and `--name` set only the name reported on enrollment for that configured
+worker. The configured worker id (`workers[].id`) selects the identity and
+credential.
 
-- Replace or rename the worker in an existing slot: run
-  `comex-worker unregister --worker SLOT`, then
-  `comex-worker register --worker SLOT --name NEW_NAME`. `register` refuses
-  with `E_CONFLICT` while that slot still has an installed credential; to keep
+- Replace or rename an existing configured worker: run
+  `comex-worker unregister --worker WORKER_ID`, then
+  `comex-worker register --worker WORKER_ID --name NEW_NAME`. `register` refuses
+  with `E_CONFLICT` while that worker still has an installed credential; to keep
   the identity and rotate the key instead, use
-  `comex-worker register --rotate --worker SLOT`.
+  `comex-worker register --rotate --worker WORKER_ID`.
 - Add a second worker: add a new `workers[]` entry with a unique `id` (for
   example with `comex-worker update worker add`), then run
-  `comex-worker register --worker NEW_SLOT`.
+  `comex-worker register --worker NEW_WORKER_ID`.
 
 ## 7. Validate gateway connectivity
 

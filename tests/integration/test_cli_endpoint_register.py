@@ -24,7 +24,7 @@ from comex_worker.core.constants import (
 from comex_worker.credentials.store import CredentialStore
 from comex_worker.registration.client import RegistrationClient
 from tests.fakes import make_task
-from tests.helpers import env_for_config, slot_credential_path, write_project
+from tests.helpers import env_for_config, worker_credential_path, write_project
 
 runner = CliRunner()
 
@@ -197,7 +197,7 @@ def _project(
     tmp_path: Path, gateway: FakeGateway, *, task_types: tuple[str, ...] | None = None
 ) -> tuple[Path, Path]:
     base_credential_path = (tmp_path / "credentials" / "credential.json").resolve()
-    credential_path = slot_credential_path(base_credential_path)
+    credential_path = worker_credential_path(base_credential_path)
 
     def mutate(raw: dict[str, Any]) -> None:
         raw["host"]["name"] = HOST_NAME

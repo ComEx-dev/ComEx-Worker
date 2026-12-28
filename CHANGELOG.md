@@ -3,6 +3,17 @@
 All notable changes to ComEx-Worker are recorded here. The format follows Keep
 a Changelog and the project uses semantic versioning.
 
+## [0.4.3] - 2026-12-28
+
+### Changed
+
+- Removed the `worker slot` wording from the CLI, registration output, tests and
+  docs. `comex-worker register` now prompts `Worker name for configured worker
+  <worker id>`, reports the configured worker as `worker` instead of `slot`, and
+  the existing-credential `E_CONFLICT` names the worker and uses the
+  `--worker WORKER_ID` placeholder. The fail-closed guard and recovery commands
+  are unchanged.
+
 ## [0.4.2] - 2026-12-28
 
 ### Fixed

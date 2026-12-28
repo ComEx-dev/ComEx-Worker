@@ -482,12 +482,12 @@ def _reserved(ctx: typer.Context, name: str, replacement: str) -> None:
 def register(
     ctx: typer.Context,
     worker: str | None = typer.Option(
-        None, "--worker", help="Configured worker slot to enroll or rotate."
+        None, "--worker", help="Configured worker (workers[].id) to enroll or rotate."
     ),
     name: str | None = typer.Option(
         None,
         "--name",
-        help="Enrollment display name for the selected slot (prompted if omitted).",
+        help="Worker name reported on enrollment (prompted if omitted).",
     ),
     rotate: bool = typer.Option(
         False,
@@ -509,7 +509,7 @@ def register(
         config = load_app_config(ctx)
         json_mode = state_from(ctx).json_output
         if rotate:
-            rotated = rotate_worker(config, slot_id=worker, timeout_seconds=timeout)
+            rotated = rotate_worker(config, worker_id=worker, timeout_seconds=timeout)
 
             def render_rotation(payload: dict[str, Any]) -> None:
                 console = Console()
@@ -536,34 +536,34 @@ def register(
             console.print(f"User code: {session.user_code}")
 
         if worker is not None:
-            slots = [worker]
+            worker_ids = [worker]
         elif len(config.workers) == 1:
-            slots = [config.workers[0].id]
+            worker_ids = [config.workers[0].id]
         else:
-            slots = [item.id for item in config.workers]
+            worker_ids = [item.id for item in config.workers]
         name = name.strip() if name and name.strip() else None
-        if name is not None and len(slots) > 1:
+        if name is not None and len(worker_ids) > 1:
             raise RequestValidationError(
                 "--name requires a single worker; select one with --worker WORKER_ID"
             )
         results = []
-        for slot in slots:
-            slot_name = name
-            if slot_name is None and not headless:
-                slot_config = config.worker(slot)
-                label = f"Enrollment display name for slot {slot}"
-                slot_name = typer.prompt(
+        for worker_id in worker_ids:
+            worker_name = name
+            if worker_name is None and not headless:
+                worker_config = config.worker(worker_id)
+                label = f"Worker name for configured worker {worker_id}"
+                worker_name = typer.prompt(
                     label,
-                    default=slot_config.name or slot_config.id,
+                    default=worker_config.name or worker_config.id,
                     err=json_mode,
                 ).strip()
-                if not slot_name:
-                    slot_name = slot_config.name or slot_config.id
+                if not worker_name:
+                    worker_name = worker_config.name or worker_config.id
             results.append(
                 enroll_worker(
                     config,
-                    slot_id=slot,
-                    name=slot_name,
+                    worker_id=worker_id,
+                    name=worker_name,
                     headless=headless,
                     timeout_seconds=timeout,
                     display=display,
@@ -578,7 +578,7 @@ def register(
                     f"Enrolled worker {item['worker_id']} "
                     f"(credential version {item['credential_version']})"
                 )
-                console.print(f"  slot: {item.get('slot', '-')}")
+                console.print(f"  worker: {item.get('worker', '-')}")
                 console.print(f"  fingerprint: {item['fingerprint']}")
                 console.print(f"  consumer: {item['consumer_name']}")
                 console.print(f"  credential store: {item['store_path']}")
@@ -592,7 +592,7 @@ def register(
 def unregister(
     ctx: typer.Context,
     worker: str | None = typer.Option(
-        None, "--worker", help="Configured worker slot to unregister."
+        None, "--worker", help="Configured worker (workers[].id) to unregister."
     ),
     reason: str | None = typer.Option(
         None, "--reason", help="Optional unregister reason (max 256 characters)."
@@ -601,7 +601,7 @@ def unregister(
     """Revoke the credential on the server and wipe local state only after acceptance."""
     with error_boundary(ctx):
         config = load_app_config(ctx)
-        data = unregister_worker(config, slot_id=worker, reason=reason)
+        data = unregister_worker(config, worker_id=worker, reason=reason)
 
         def render(payload: dict[str, Any]) -> None:
             console = Console()
@@ -670,7 +670,7 @@ def command_status(
         config = load_app_config(ctx)
         worker_credentials = [
             {
-                "slot": worker.id,
+                "worker": worker.id,
                 **CredentialStore.default(config, worker_id=worker.id).metadata(),
             }
             for worker in config.workers
@@ -706,7 +706,7 @@ def command_status(
             if guidance:
                 console.print(f"Upgrade required: {guidance}")
             for cred in payload["worker_credentials"]:
-                console.print(f"Worker slot {cred['slot']}:")
+                console.print(f"Worker {cred['worker']}:")
                 if not cred["present"]:
                     console.print("  not installed (run 'comex-worker register')")
                     continue
@@ -789,7 +789,7 @@ def command_list(
         config = load_app_config(ctx)
         worker_credentials = [
             {
-                "slot": worker.id,
+                "worker": worker.id,
                 **CredentialStore.default(config, worker_id=worker.id).metadata(),
             }
             for worker in config.workers

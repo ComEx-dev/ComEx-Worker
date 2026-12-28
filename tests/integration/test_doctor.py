@@ -12,7 +12,7 @@ import pytest
 from comex_worker.core.config import load_config
 from comex_worker.observability.diagnostics import run_doctor
 from tests.fakes import FakeConductor
-from tests.helpers import slot_credential_path, write_credential, write_project
+from tests.helpers import worker_credential_path, write_credential, write_project
 
 
 async def test_doctor_network_checks_against_fake_gateway(
@@ -93,7 +93,7 @@ async def test_doctor_api_key_mode_uses_key_auth_probe_and_clock(tmp_path: Path)
     api_key = "cw_" + "E" * 43
     worker_id = "11111111-1111-4111-8111-111111111111"
     base_credential_path = tmp_path / "credential.json"
-    credential_path = slot_credential_path(base_credential_path)
+    credential_path = worker_credential_path(base_credential_path)
     write_credential(credential_path, worker_id=worker_id, api_key=api_key)
     with FakeConductor(api_key=api_key) as fake:
 

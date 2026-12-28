@@ -22,7 +22,7 @@ from comex_worker.core.errors import AuthenticationError
 from comex_worker.credentials.store import CredentialRecord, CredentialStore, fingerprint_for
 from comex_worker.registration.client import RegistrationClient
 from comex_worker.supervisor.lock import InstanceLock
-from tests.helpers import env_for_config, slot_credential_path, write_project
+from tests.helpers import env_for_config, worker_credential_path, write_project
 
 runner = CliRunner()
 
@@ -152,7 +152,7 @@ def fake_registration():
 
 def _project(tmp_path: Path, fake: FakeRegistrationServer) -> tuple[Path, Path]:
     base_credential_path = (tmp_path / "credentials" / "credential.json").resolve()
-    credential_path = slot_credential_path(base_credential_path)
+    credential_path = worker_credential_path(base_credential_path)
 
     def mutate(raw: dict[str, Any]) -> None:
         raw["conductor"]["credential_ref"] = f"file:{base_credential_path}"
@@ -302,7 +302,7 @@ def test_cli_register_name_argument_skips_prompt(
     assert request_call["body"]["name"] == "Argument Worker"
 
 
-def test_cli_register_existing_slot_credential_conflicts_before_enrollment(
+def test_cli_register_existing_worker_credential_conflicts_before_enrollment(
     tmp_path: Path, fake_registration: FakeRegistrationServer
 ) -> None:
     config_path, credential_path = _project(tmp_path, fake_registration)
@@ -317,7 +317,7 @@ def test_cli_register_existing_slot_credential_conflicts_before_enrollment(
     error = payload["error"]
     assert error["code"] == "E_CONFLICT"
     assert error["retryable"] is False
-    assert "worker slot 'dev-worker-1'" in error["message"]
+    assert "worker 'dev-worker-1'" in error["message"]
     assert "comex-worker unregister" in error["message"]
     assert "comex-worker register --rotate" in error["message"]
     assert "--worker" in error["message"]
@@ -328,7 +328,7 @@ def test_cli_register_existing_slot_credential_conflicts_before_enrollment(
     assert API_KEY not in result.output
 
 
-def test_cli_register_prompt_names_slot_and_display_name(
+def test_cli_register_prompt_names_worker_and_worker_name(
     tmp_path: Path, fake_registration: FakeRegistrationServer
 ) -> None:
     config_path, credential_path = _project(tmp_path, fake_registration)
@@ -343,10 +343,10 @@ def test_cli_register_prompt_names_slot_and_display_name(
 
     assert result.exit_code == 5
     output = result.stdout + result.stderr
-    assert "Enrollment display name for slot dev-worker-1" in output
+    assert "Worker name for configured worker dev-worker-1" in output
     assert "[Development Worker]" in output
     assert "E_CONFLICT" in output
-    assert "worker slot 'dev-worker-1'" in output
+    assert "worker 'dev-worker-1'" in output
     assert fake_registration.operations("request") == []
     assert API_KEY not in output
 
@@ -709,12 +709,12 @@ def test_cli_register_rotate_lost_response_keeps_old_credential(
     assert API_KEY not in result.output
 
 
-def test_cli_enrolls_two_slots_as_distinct_workers_and_re_enroll_is_isolated(
+def test_cli_enrolls_two_workers_and_re_enroll_is_isolated(
     tmp_path: Path,
     fake_registration: FakeRegistrationServer,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    config_path, _slot_one = _project(tmp_path, fake_registration)
+    config_path, _worker_one = _project(tmp_path, fake_registration)
     raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     second = dict(raw["workers"][0])
     second.update(
@@ -730,8 +730,8 @@ def test_cli_enrolls_two_slots_as_distinct_workers_and_re_enroll_is_isolated(
     config_path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
 
     base_path = (tmp_path / "credentials" / "credential.json").resolve()
-    slot_one = slot_credential_path(base_path, "dev-worker-1")
-    slot_two = slot_credential_path(base_path, "dev-worker-2")
+    worker_one = worker_credential_path(base_path, "dev-worker-1")
+    worker_two = worker_credential_path(base_path, "dev-worker-2")
     second_worker_id = "33333333-3333-4333-8333-333333333333"
     second_key = "cw_" + "E" * 43
     third_worker_id = "44444444-4444-4444-8444-444444444444"
@@ -777,7 +777,7 @@ def test_cli_enrolls_two_slots_as_distinct_workers_and_re_enroll_is_isolated(
     data = json.loads(result.stdout)["data"]
     assert data["enrolled"] is True
     enrolled = data["workers"]
-    assert [item["slot"] for item in enrolled] == ["dev-worker-1", "dev-worker-2"]
+    assert [item["worker"] for item in enrolled] == ["dev-worker-1", "dev-worker-2"]
     assert len(fake_registration.operations("request")) == 2
     request_bodies = [call["body"] for call in fake_registration.operations("request")]
     assert all(
@@ -794,8 +794,8 @@ def test_cli_enrolls_two_slots_as_distinct_workers_and_re_enroll_is_isolated(
     assert len({body["name"] for body in request_bodies}) == 2
     assert request_bodies[1]["requested_task_types"] == ["comex.sql.query"]
 
-    first = CredentialStore(slot_one).read()
-    second_credential = CredentialStore(slot_two).read()
+    first = CredentialStore(worker_one).read()
+    second_credential = CredentialStore(worker_two).read()
     assert first is not None and second_credential is not None
     assert first.worker_id == WORKER_ID
     assert second_credential.worker_id == second_worker_id
@@ -803,18 +803,18 @@ def test_cli_enrolls_two_slots_as_distinct_workers_and_re_enroll_is_isolated(
     assert not base_path.exists()
     assert load_config(config_path).registration.worker_id is None
 
-    untouched = slot_two.read_bytes()
+    untouched = worker_two.read_bytes()
     unregistered = _invoke(config_path, "unregister", "--worker", "dev-worker-1")
     assert unregistered.exit_code == 0, unregistered.output
-    assert not slot_one.exists()
-    assert slot_two.read_bytes() == untouched
+    assert not worker_one.exists()
+    assert worker_two.read_bytes() == untouched
 
     re_enrolled = _invoke(config_path, "register", "--worker", "dev-worker-1", "--headless")
     assert re_enrolled.exit_code == 0, re_enrolled.output
     re_data = json.loads(re_enrolled.stdout)["data"]
-    assert re_data["slot"] == "dev-worker-1"
+    assert re_data["worker"] == "dev-worker-1"
     assert re_data["worker_id"] == third_worker_id
-    replaced = CredentialStore(slot_one).read()
+    replaced = CredentialStore(worker_one).read()
     assert replaced is not None
     assert replaced.worker_id == third_worker_id
-    assert slot_two.read_bytes() == untouched
+    assert worker_two.read_bytes() == untouched

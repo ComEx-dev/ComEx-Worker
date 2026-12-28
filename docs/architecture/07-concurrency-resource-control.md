@@ -107,7 +107,7 @@ architecture.md; unit tests:
 4. Runtime scale override is persisted and revalidated on startup; if config
    lowers capacity the worker fails closed.
 
-### 8.2 Worker slot/task admission
+### 8.2 Worker/task admission
 
 - Available slots = `concurrency - len(active)`. Poll uses `count=available`
   (min 0) and long-poll `timeout`. [V] `runtime/worker.py:314-422`.
@@ -221,7 +221,7 @@ Target: `heartbeat.interval_seconds` 30 (per supervisor instance, server-adverti
   adapter/policy controls which task types a worker may poll. [P]
 - SQL connection pools use approved least-privilege credentials per resource. [V]
 - Credential/identity unit: one enrolled worker identity + one API key per
-  worker slot; each slot process has its own worker identity while the
+  worker; each worker process has its own worker identity while the
   supervisor still enforces the shared host concurrency budget. Multiple
   instances/services/containers remain isolated by config, state dir, control
   port, service name and limits. [P] W-05/W-10.
@@ -356,6 +356,6 @@ Target tests: [P]
 ## 20. Component owner and implementation boundary
 
 Owner: Worker Runtime / SQL Server Integration Agent. Boundary: config
-validators, supervisor scale/validation, worker slot logic, pool/streaming
+validators, supervisor scale/validation, worker concurrency logic, pool/streaming
 limits, heartbeat fields. No gateway/adapter cap implementation; cap values are
 agreed with ComEx-Conductor and then enforced client-side. [P]

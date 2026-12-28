@@ -42,7 +42,7 @@ internals (W-08); artifact writer/storage (W-09); heartbeat (W-05).
 
 ```mermaid
 sequenceDiagram
-  participant W as Worker slot
+  participant W as Worker
   participant C as Conductor client (W-04)
   participant A as WM adapter
   participant R as SQLite registry (idempotency/outbox)
@@ -332,7 +332,7 @@ execution rows; report statuses as above. [V]
 - Database grants remain final SQL boundary. [V] W-08.
 - Cross-worker, stale, revoked and unassigned updates rejected by adapter;
   worker must handle 403/401 as terminal/degraded. [V] brief §50 / [P]
-- Identity unit: one enrolled worker identity + one API key per worker slot.
+- Identity unit: one enrolled worker identity + one API key per worker.
   Every worker process polls, heartbeats and reports TaskResult with its own
   server-issued `worker_id`; `domain` is omitted or equal to the server policy
   domain. [P] canonical identity decision; W-05/W-10.

@@ -18,7 +18,7 @@ evidence is recorded. Evidence markers: `[V]` verified source, `[A]` assumption,
 
 - Offer a portable Linux worker runtime for hosts where Docker is the approved packaging model, without host-level Python/ODBC installation `[V]` v3 §10, `Dockerfile`.
 - Run with least privilege and bounded resources: non-root UID/GID 10001, read-only rootfs, dropped caps, no-new-privileges, memory/CPU limits, no published ports `[V]` `Dockerfile`, `deploy/docker/*.yml`.
-- Support either isolated one-worker-per-container deployments or a supervisor-managed multi-worker container for density; each `workers[]` slot inside the container enrolls separately with its own worker identity and credential file under the shared credential volume. Additional containers remain separate deployment and volume boundaries `[V]` `deploy/docker/`, `[P]` W-10.
+- Support either isolated one-worker-per-container deployments or a supervisor-managed multi-worker container for density; each `workers[]` entry inside the container enrolls separately with its own worker identity and credential file under the shared credential volume. Additional containers remain separate deployment and volume boundaries `[V]` `deploy/docker/`, `[P]` W-10.
 - Keep config, CA trust, secrets, state and logs explicit mounts so upgrades and rollback preserve state `[V]` `deploy/docker/*.yml` `[P]` upgrade procedure.
 
 ## 3. Scope and explicit non-scope
@@ -68,7 +68,7 @@ flowchart LR
 | `Dockerfile` | Digest-pinned multi-stage build: uv builder (`uv sync --frozen --no-dev --no-editable`) and runtime image with Microsoft ODBC Driver 18, unixODBC, tini; curl/gnupg removed after driver install; creates `comex` 10001, dirs `/etc/comex-worker`, `/etc/comex-worker/queries`, `/var/lib/comex-worker`, `/var/lib/comex-worker/.comex`, `/var/lib/comex-worker/credentials`, `/var/log/comex-worker`, config mountpoint; CA/credential env; `HEALTHCHECK`; `ENTRYPOINT`/`CMD` `[V]` |
 | `.dockerignore` | Bounded build context: excludes VCS, tests, docs, deploy/config/scripts, caches and secrets `[V]` |
 | `deploy/docker/docker-compose.single-worker.yml` | One supervisor/container/identity; required instance/image/config/CA/secret paths, file SQL secret, credential/state/log volumes, read-only rootfs, tmpfs, limits, log rotation, healthcheck `[V]` |
-| `deploy/docker/docker-compose.multi-worker.yml` | Same shape with multiple `workers:` entries; each slot has its own credential under the shared credential volume/state `[V]` |
+| `deploy/docker/docker-compose.multi-worker.yml` | Same shape with multiple `workers:` entries; each worker has its own credential under the shared credential volume/state `[V]` |
 | `config/examples/production.yaml`, `production-multi-worker.yaml` | Configs mounted at `/var/lib/comex-worker/.comex/config.yaml` `[V]` |
 | `src/comex_worker/services/linux/systemd.py` | Not used in Docker; `service status` reports `systemctl` unavailable `[V]` |
 | `src/comex_worker/observability/logging.py` | JSON stdout to Docker log driver; optional rotating file on log volume; file mode 0600 `[V]` |
@@ -100,7 +100,7 @@ flowchart LR
 **Container lifecycle:** created -> running (supervisor starts workers) -> healthy/unhealthy (Docker health status) -> stopping (SIGTERM) -> stopped/removed; `restart: unless-stopped` restarts an exited container except deliberate stop; Docker health status does not automatically restart unhealthy containers `[V]`/`[A]`.
 **State files inside container:** `/var/lib/comex-worker/host.json`, `registry.sqlite3` (+ WAL), `supervisor.lock`, `control.token`, `tmp/artifacts/`; config `/var/lib/comex-worker/.comex/config.yaml`; logs `/var/log/comex-worker/*.log`; artifacts under configured destination root (default `/var/lib/comex-worker/artifacts`) `[V]` `core/identity.py`, `registry/store.py`, `storage/manager.py`, `config/examples/production.yaml`.
 **Persistence rule:** named state and log volumes must survive container recreate/upgrade; deleting them loses idempotency/outbox/host identity and may cause re-execution; artifact destinations outside volumes must be mounted separately `[V]` `docs/adr/0003-local-registry-idempotency-outbox.md` `[P]` backup guidance.
-**Credentials:** one API key + one server-issued worker ID per worker slot live in the writable credential volume under `/var/lib/comex-worker/credentials/<instance>/workers/<slot>/credential.json` (`0600`, UID/GID 10001) for hot-reload rotation, or in a read-only mounted secret via `file:` ref (static-only, recreate to rotate); not in Compose environment or image layers `[V]` W-03/ADR-0010.
+**Credentials:** one API key + one server-issued worker ID per worker live in the writable credential volume under `/var/lib/comex-worker/credentials/<instance>/workers/<worker_id>/credential.json` (`0600`, UID/GID 10001) for hot-reload rotation, or in a read-only mounted secret via `file:` ref (static-only, recreate to rotate); not in Compose environment or image layers `[V]` W-03/ADR-0010.
 
 ## 10. Configuration and environment variables
 
@@ -125,7 +125,7 @@ flowchart LR
 ## 11. Authentication and authorization
 
 - **Container identity:** non-root `comex` UID/GID 10001; read-only rootfs; no capabilities; no-new-privileges `[V]` `Dockerfile`, Compose; no Docker socket/host PID/privileged flags in examples `[V]`.
-- **Worker identity:** one enrolled worker identity + one API key per worker slot, sent as the `apikey` header, issued by WM enrollment and stored in the credential volume or mounted secret; each slot process uses its own server-issued worker ID as canonical `workerid`/`workerId` `[V]` W-03/W-04, ADR-0006/0007, ADR-0010.
+- **Worker identity:** one enrolled worker identity + one API key per worker, sent as the `apikey` header, issued by WM enrollment and stored in the credential volume or mounted secret; each worker process uses its own server-issued worker ID as canonical `workerid`/`workerId` `[V]` W-03/W-04, ADR-0006/0007, ADR-0010.
 - **Secrets:** credential volume default or read-only mounted secret; SQL secret file mount; no secret values in Compose env/image/config YAML/command line/labels/logs `[V]` `deploy/docker/*.yml`; config refs `file:` syntax.
 - **Network exposure:** no published ports; control only loopback inside container; corporate firewall/Zscaler egress only; no inbound port or VPN `[V]` compose, `docs/architecture/architecture.md`, v3 §10.
 - **CA trust:** combined approved CA mounted read-only over `/etc/ssl/certs/ca-certificates.crt`; TLS verification never disabled (`verify: Literal[True]`, `http2: Literal[False]`); ODBC uses the OS trust path replaced by that bundle `[V]` `Dockerfile`, `core/config.py`, `security/tls.py`; live ODBC/S3 check `[O]`.
@@ -163,7 +163,7 @@ flowchart LR
 
 - Compose limits: single-container 2 GiB / 2 CPU; multi-worker container 4 GiB / 4 CPU; tmpfs `/tmp` 256 MiB or 512 MiB; named volumes on host disk `[V]` `deploy/docker/*.yml`.
 - Worker concurrency/SQL pools bounded by config invariants (`max_workers`, `max_concurrent_tasks`, `max_sql_connections`) per container `[V]` `core/config.py`.
-- A multi-worker container reduces per-process overhead by sharing one Python image, volume and supervisor/state domain while each `workers[]` slot keeps its own credential/identity `[V]` `deploy/docker/docker-compose.multi-worker.yml`; an additional container/service provides a separate state and volume boundary `[P]`.
+- A multi-worker container reduces per-process overhead by sharing one Python image, volume and supervisor/state domain while each `workers[]` entry keeps its own credential/identity `[V]` `deploy/docker/docker-compose.multi-worker.yml`; an additional container/service provides a separate state and volume boundary `[P]`.
 - Artifact limits/disk per W-09; state volume must hold SQLite registry, WAL, outbox and S3 temp staging; log volume bounded by rotation `[V]` `storage/manager.py` `[P]` volume sizing.
 - Container startup includes Python/ODBC import; healthcheck start_period 20 s; heavy artifacts/ODBC work scales with CPU/memory limits; benchmark evidence is Linux synthetic, not container/Zscaler `[V]` `docs/operations/benchmarks.md` `[O]`.
 
@@ -187,7 +187,7 @@ flowchart LR
 
 ## 17. Architecture decisions and alternatives
 
-- Single-worker-per-container vs supervisor-managed multi-worker container: examples document both. Decision: the worker slot is the identity and credential unit; multiple local `workers[]` entries under one supervisor each enroll separately, so the multi-worker example runs several identities. Separate containers/services remain separate state/volume boundaries `[V]` `deploy/docker/` / `[P]` W-10 identity unit.
+- Single-worker-per-container vs supervisor-managed multi-worker container: examples document both. Decision: the worker is the identity and credential unit; multiple local `workers[]` entries under one supervisor each enroll separately, so the multi-worker example runs several identities. Separate containers/services remain separate state/volume boundaries `[V]` `deploy/docker/` / `[P]` W-10 identity unit.
 - Non-root UID 10001, read-only rootfs, cap drop, tini: chosen for least privilege and clean signal handling `[V]` `Dockerfile`, Compose.
 - ODBC Driver 18 inside image: avoids host dependency drift, but image build requires Microsoft repository and EULA acceptance; alternative is host ODBC + bind mount (not chosen) `[V]` `Dockerfile`.
 - CA via read-only mount to HTTPX bundle: simple, but ODBC/S3 trust stores need separate CA handling; alternatives: custom image with corporate CA in system store, or entrypoint CA injection (needs writable root or wrapper) `[P]` `[O]`.
@@ -207,7 +207,7 @@ flowchart LR
 8. **Resolved by ADR-0010 (upgrade/rollback):** operator switches the pinned image digest, drains/stops, backs up state/credential volumes, starts and runs doctor; rollback restores previous digest/volumes when state schema is compatible; never `docker compose down -v`. [V]
 9. **Resolved by ADR-0010 (logs/metrics):** Compose uses Docker log driver with rotation limits (`max-size: 10m`, `max-file: 5` in examples); no Prometheus sidecar/stack in v1; loopback metrics via `docker exec`; WM heartbeat provides platform liveness. [V]
 
-Resolved (canonical identity unit): one API key/credential covers one `workers[]` slot; each slot in a container enrolls separately; separate containers/services remain separate state/volume boundaries. `[P]` W-10.
+Resolved (canonical identity unit): one API key/credential covers one `workers[]` entry; each worker in a container enrolls separately; separate containers/services remain separate state/volume boundaries. `[P]` W-10.
 
 ## 19. Dependencies on other architecture documents
 

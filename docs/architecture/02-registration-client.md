@@ -141,7 +141,7 @@ contract §2, §10. User code is a lookup handle, not an authorization secret. [
 Docker containers must report `platform: docker` explicitly (platform enum maps
 Docker containers to `docker`, not host-detected `linux`). [V] contract / [P]
 Each local `workers[]` entry enrolls separately (request `name` distinguishes
-display when multiple slots exist), yielding its own server-issued worker
+display when multiple workers exist), yielding its own server-issued worker
 ID/credential; multiple instances/services/containers remain isolated by their
 own config and state dir. [P]
 
@@ -191,7 +191,7 @@ own config and state dir. [P]
 4. Install atomically via W-03: record includes `worker_id`, `api_key`, `credential_version`,
    `fingerprint: sha256:<hex>`, `server_url`, `consumer_name`
    (`worker-<uuid>-v<N>`), `heartbeat_url`, `registration_url`, `contract_version`,
-   `installed_at`. Exactly one credential record per configured worker slot;
+   `installed_at`. Exactly one credential record per configured worker;
    each worker process reads only its own record. [V]
    contract §5, authentication-contract §5.1 / [P] W-03
 5. Update config (`registration.worker_id`, credential reference) using the

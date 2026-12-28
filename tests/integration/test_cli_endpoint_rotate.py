@@ -24,7 +24,7 @@ from comex_worker.credentials.store import CredentialStore, fingerprint_for
 from comex_worker.registration.client import RegistrationClient
 from tests.helpers import (
     env_for_config,
-    slot_credential_path,
+    worker_credential_path,
     write_credential,
     write_project,
 )
@@ -195,7 +195,9 @@ def _exchange_payload() -> dict[str, Any]:
 
 
 def _project(tmp_path: Path, gateway: FakeGateway) -> tuple[Path, Path]:
-    credential_path = slot_credential_path((tmp_path / "credentials" / "credential.json").resolve())
+    credential_path = worker_credential_path(
+        (tmp_path / "credentials" / "credential.json").resolve()
+    )
 
     def mutate(raw: dict[str, Any]) -> None:
         raw["host"]["name"] = HOST_NAME

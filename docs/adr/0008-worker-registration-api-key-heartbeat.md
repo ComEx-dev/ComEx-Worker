@@ -1,6 +1,6 @@
 # ADR-0008 - Worker Registration via Device Secret, API-Key Runtime Auth and WM Heartbeat
 
-- **Status:** Proposed (amended 2026-12-28: enrollment/credential identity is per `workers[]` slot, not per instance)
+- **Status:** Proposed (amended 2026-12-28: enrollment/credential identity is per `workers[]` entry, not per instance)
 - **Date:** 2026-12-26
 - **Related:** platform ADRs 0002/0004/0005/0006/0015; worker [ADR-0007](0007-authorization-and-trust.md),
   [ADR-0009](0009-worker-credential-storage-and-rotation.md); architecture v3
@@ -60,14 +60,14 @@ with update-v2 + v1 fallback and no ack. [V] v3 §1, §5-§6; brief §33, §39-�
    routes; the key comes from the W-03 credential store, not a normal process
    env variable; keep a migration-only `auth_mode: basic` behind explicit config
    until all workers migrate. One API key belongs to one enrolled `workers[]`
-   entry (one worker slot); every local worker entry enrolls separately and
+   entry (one worker); every local worker entry enrolls separately and
    receives its own server-issued `worker_id` and credential. Multiple workers
    under one supervisor therefore appear as separate Conductor workers, each
    with independent rotation/revocation. The supervisor process still owns one
    config/state dir/control port/service; legacy single-credential files are
    not read by worker processes. [V] auth contract §5 / [P] (W-03, W-04, W-10)
 3. **Worker identity**: the server issues one `worker_id` UUID and credential
-   version N per enrolled worker slot; each worker process stores and loads its
+   version N per enrolled worker; each worker process stores and loads its
    own record (ADR-0009) and sends that server-issued UUID as `workerid` on
    poll and `workerId` in TaskResult. The adapter rejects mismatches 403
    `WORKER_ID_MISMATCH` and
@@ -129,7 +129,7 @@ with update-v2 + v1 fallback and no ack. [V] v3 §1, §5-§6; brief §33, §39-�
 ## Consequences
 
 Positive:
-- One credential and identity per enrolled worker slot; independent revocation
+- One credential and identity per enrolled worker; independent revocation
   and rotation per worker; no shared gateway username. [P]
 - Server-visible worker registry, health, version and platform-side audit. [P]
 - Machine auth aligned with v3/APISIX key-auth; no Cloudflare Access/service

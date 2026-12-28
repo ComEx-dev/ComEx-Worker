@@ -77,17 +77,17 @@ def _safe_hostname() -> str:
     return cleaned or "localhost"
 
 
-def resolve_worker_slot(config: AppConfig, slot_id: str | None) -> WorkerConfig:
-    if slot_id is None:
+def resolve_worker(config: AppConfig, worker_id: str | None) -> WorkerConfig:
+    if worker_id is None:
         if len(config.workers) == 1:
             return config.workers[0]
         raise RequestValidationError(
             "Configuration defines multiple workers; select one with --worker WORKER_ID"
         )
     for worker in config.workers:
-        if worker.id == slot_id:
+        if worker.id == worker_id:
             return worker
-    raise RequestValidationError(f"Unknown worker {slot_id!r}")
+    raise RequestValidationError(f"Unknown worker {worker_id!r}")
 
 
 def build_enrollment_request(
@@ -227,7 +227,7 @@ def verification_uri_with_name(uri: str, name: str | None) -> str:
 def enroll_worker(
     config: AppConfig,
     *,
-    slot_id: str | None = None,
+    worker_id: str | None = None,
     name: str | None = None,
     headless: bool = False,
     timeout_seconds: float | None = None,
@@ -238,8 +238,8 @@ def enroll_worker(
 ) -> dict[str, Any]:
     if timeout_seconds is not None and timeout_seconds <= 0:
         raise RequestValidationError("--timeout must be a positive number of seconds")
-    slot = resolve_worker_slot(config, slot_id)
-    credential_store = store or CredentialStore.default(config, worker_id=slot.id)
+    worker = resolve_worker(config, worker_id)
+    credential_store = store or CredentialStore.default(config, worker_id=worker.id)
     lock = InstanceLock(config.host.state_dir / "registration.lock")
     if not lock.acquire():
         raise ConflictError(
@@ -251,13 +251,13 @@ def enroll_worker(
     try:
         if credential_store.read() is not None:
             raise ConflictError(
-                f"A credential is already installed for worker slot {slot.id!r}; "
-                f"run 'comex-worker unregister --worker {slot.id}' then "
-                f"'comex-worker register --worker {slot.id}', run "
-                f"'comex-worker register --rotate --worker {slot.id}' to rotate it, or select "
-                "another slot with '--worker SLOT'"
+                f"A credential is already installed for worker {worker.id!r}; "
+                f"run 'comex-worker unregister --worker {worker.id}' then "
+                f"'comex-worker register --worker {worker.id}', run "
+                f"'comex-worker register --rotate --worker {worker.id}' to rotate it, or select "
+                "another configured worker with '--worker WORKER_ID'"
             )
-        request = build_enrollment_request(config, worker=slot, name=name)
+        request = build_enrollment_request(config, worker=worker, name=name)
         response = active_client.request_enrollment(request)
         session = EnrollmentSession(
             enrollment_id=response.enrollment_id,
@@ -310,7 +310,7 @@ def enroll_worker(
             config_updated, warning = False, None
         result: dict[str, Any] = {
             "enrolled": True,
-            "slot": slot.id,
+            "worker": worker.id,
             "name": exchange.name,
             "worker_id": record.worker_id,
             "credential_version": record.credential_version,

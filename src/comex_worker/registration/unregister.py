@@ -15,7 +15,7 @@ from comex_worker.core.errors import (
 from comex_worker.credentials.store import CredentialStore
 from comex_worker.registration.client import RegistrationClient
 from comex_worker.registration.enroll import (
-    resolve_worker_slot,
+    resolve_worker,
     update_registration_worker_id,
 )
 from comex_worker.supervisor.control import control_request, supervisor_health
@@ -46,7 +46,7 @@ def stop_runtime_if_running(config: AppConfig, *, timeout: float | None = None) 
 def unregister_worker(
     config: AppConfig,
     *,
-    slot_id: str | None = None,
+    worker_id: str | None = None,
     reason: str | None = None,
     client: RegistrationClient | None = None,
     store: CredentialStore | None = None,
@@ -54,8 +54,8 @@ def unregister_worker(
 ) -> dict[str, Any]:
     if reason is not None and len(reason) > 256:
         raise RequestValidationError("--reason must be at most 256 characters")
-    slot = resolve_worker_slot(config, slot_id)
-    credential_store = store or CredentialStore.default(config, worker_id=slot.id)
+    worker = resolve_worker(config, worker_id)
+    credential_store = store or CredentialStore.default(config, worker_id=worker.id)
     lock = InstanceLock(config.host.state_dir / "registration.lock")
     if not lock.acquire():
         raise ConflictError(
@@ -67,7 +67,7 @@ def unregister_worker(
         record = credential_store.read()
         if record is None:
             raise NotFoundError(
-                f"No installed credential was found for worker {slot.id!r} to unregister"
+                f"No installed credential was found for worker {worker.id!r} to unregister"
             )
         runtime_stopped = (stop_runtime or stop_runtime_if_running)(config)
         outcome = active_client.unregister(
@@ -85,7 +85,7 @@ def unregister_worker(
         response = outcome.response
         result: dict[str, Any] = {
             "unregistered": True,
-            "slot": slot.id,
+            "worker": worker.id,
             "already_unregistered": outcome.already_unregistered,
             "worker_id": response.worker_id if response is not None else record.worker_id,
             "operation_id": response.operation_id if response is not None else None,

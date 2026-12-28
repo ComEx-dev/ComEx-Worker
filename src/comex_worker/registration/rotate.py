@@ -24,7 +24,7 @@ from comex_worker.registration.enroll import (
     _safe_hostname,
     build_credential_record,
     detect_platform,
-    resolve_worker_slot,
+    resolve_worker,
     update_registration_worker_id,
 )
 from comex_worker.registration.models import EnrollmentSession
@@ -40,7 +40,7 @@ def _iso_time(epoch: float) -> str:
 def rotate_worker(
     config: AppConfig,
     *,
-    slot_id: str | None = None,
+    worker_id: str | None = None,
     timeout_seconds: float | None = None,
     client: RegistrationClient | None = None,
     store: CredentialStore | None = None,
@@ -52,8 +52,8 @@ def rotate_worker(
         raise RequestValidationError("--timeout must be a positive number of seconds")
     if overlap_seconds < 30.0:
         raise RequestValidationError("rotation overlap must be at least 30 seconds")
-    slot = resolve_worker_slot(config, slot_id)
-    credential_store = store or CredentialStore.default(config, worker_id=slot.id)
+    worker = resolve_worker(config, worker_id)
+    credential_store = store or CredentialStore.default(config, worker_id=worker.id)
     if credential_store.read_only:
         raise ConfigError(
             "The configured credential store is read-only and cannot be rotated in place; "
@@ -149,7 +149,7 @@ def rotate_worker(
             )
         result: dict[str, Any] = {
             "rotated": True,
-            "slot": slot.id,
+            "worker": worker.id,
             "worker_id": new_record.worker_id,
             "credential_version": new_record.credential_version,
             "previous_credential_version": previous.credential_version,

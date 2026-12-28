@@ -21,7 +21,7 @@ Platform-side evidence is in
 | Windows tests | Windows CI job | [V] configured; real Windows run pending |
 | Benchmarks | `tests/performance/test_benchmark.py`; `docs/operations/benchmarks.md`; `benchmark-results-latest.json` | [V] synthetic Linux only |
 | Conductor `/workers` route collision | Inspected Conductor v3.34.12 UI/source: no `/workers` route, so APISIX can route `/workers*` to WM; worker host never calls the human route | [V] |
-| Target identity/env alignment | One enrolled identity + API key per worker slot; fixed worker endpoint config `CONDUCTOR_SERVER_URL=https://worker.hecvncomex.com/api`, `WORKER_MANAGEMENT_URL=https://conductor.hecvncomex.com/workers`, `WORKER_REGISTRATION_URL=https://worker.hecvncomex.com/registration`, `WORKER_HEARTBEAT_URL=https://worker.hecvncomex.com/heartbeat/v1` validated against canonical endpoints; platform env names per C-16 (`WM_WORKER_BASE_URL`, `WM_PUBLIC_BASE_URL`, `WM_MIN_WORKER_VERSION`, `WM_OVERLAP_SECONDS`) are Worker Management server config, not worker env; `WM_WORKER_BASE_URL`/`WM_PUBLIC_BASE_URL` generate exchange response URLs/`verification_uri` and must agree with fixed worker endpoints; min worker version `0.2.0` proposed delivered via responses | [V] canonical decisions / [P] impl |
+| Target identity/env alignment | One enrolled identity + API key per worker; fixed worker endpoint config `CONDUCTOR_SERVER_URL=https://worker.hecvncomex.com/api`, `WORKER_MANAGEMENT_URL=https://conductor.hecvncomex.com/workers`, `WORKER_REGISTRATION_URL=https://worker.hecvncomex.com/registration`, `WORKER_HEARTBEAT_URL=https://worker.hecvncomex.com/heartbeat/v1` validated against canonical endpoints; platform env names per C-16 (`WM_WORKER_BASE_URL`, `WM_PUBLIC_BASE_URL`, `WM_MIN_WORKER_VERSION`, `WM_OVERLAP_SECONDS`) are Worker Management server config, not worker env; `WM_WORKER_BASE_URL`/`WM_PUBLIC_BASE_URL` generate exchange response URLs/`verification_uri` and must agree with fixed worker endpoints; min worker version `0.2.0` proposed delivered via responses | [V] canonical decisions / [P] impl |
 
 Acceptance matrix items 1, 2, 4, 5, 8, 9, 13, 14, 16-18 summarise status; live
 gateway, SQL, Zscaler and OS service checks remain pending. [V]
@@ -63,7 +63,7 @@ tested against those contracts; exact fields are authoritative in
    `WORKER_REGISTRATION_URL`) and are validated before install; credential
    installed; runtime heartbeat online. APISIX consumer-restriction whitelists equal all rendered worker
    consumer names (pending, active, superseded). One enrollment per worker
-   slot; each slot has its own credential and worker identity. [V] contract / [P] impl / [O] live
+   worker; each worker has its own credential and worker identity. [V] contract / [P] impl / [O] live
 2. Reject/expire/replay paths: 409/410, no credential; expired unexchanged
    enrollment triggers provisioned-credential revocation (platform). [P]
 3. Rotation: admin rotate → worker `register --rotate` → replacement enrollment →
@@ -131,7 +131,7 @@ tested against those contracts; exact fields are authoritative in
 
 19. Windows/Linux/Docker workers enroll and poll through approved Zscaler with
     verified TLS; proxy env/CA bundle works; no inbound port. [O]
-20. Multiple worker slots and instances per host independently poll/heartbeat
+20. Multiple workers and instances per host independently poll/heartbeat
     with their own identities/credentials; service/containers restart gracefully;
     drain works during deployment. [P]/[O]
 

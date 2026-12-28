@@ -33,7 +33,7 @@ from comex_worker.registration.enroll import (
     verification_uri_with_name,
 )
 from comex_worker.registration.models import EnrollmentRequest, EnrollmentSession
-from tests.helpers import slot_credential_path, write_project
+from tests.helpers import worker_credential_path, write_project
 
 ENROLLMENT_ID = "11111111-1111-4111-8111-111111111111"
 WORKER_ID = "22222222-2222-4222-8222-222222222222"
@@ -108,7 +108,7 @@ def project_config(
     tmp_path: Path, *, base_url: str = CANONICAL_REGISTRATION_URL
 ) -> tuple[Path, Path]:
     base_credential_path = (tmp_path / "credentials" / "credential.json").resolve()
-    credential_path = slot_credential_path(base_credential_path)
+    credential_path = worker_credential_path(base_credential_path)
 
     def mutate(raw: dict[str, Any]) -> None:
         raw["conductor"]["credential_ref"] = f"file:{base_credential_path}"
@@ -223,7 +223,7 @@ def test_enrollment_request_reports_package_version_and_pinned_contract(
     config_path, _credential_path = project_config(tmp_path)
     config = load_config(config_path)
     request = build_enrollment_request(config)
-    assert request.worker_version == VERSION == "0.4.2"
+    assert request.worker_version == VERSION == "0.4.3"
     assert CONTRACT_VERSION == "1.0.0"
 
 
@@ -253,7 +253,7 @@ def test_scaffold_worker_default_uses_current_user_not_constant(
     assert raw["conductor"]["username"] == "alice-admin"
 
 
-def test_enrollment_request_explicit_name_overrides_slot_config(tmp_path: Path) -> None:
+def test_enrollment_request_explicit_name_overrides_worker_config(tmp_path: Path) -> None:
     config_path = write_project(tmp_path)
     config = load_config(config_path)
     request = build_enrollment_request(config, worker=config.workers[0], name="Explicit Worker")

@@ -1,6 +1,6 @@
 # ADR-0009 - Worker Credential Storage and Rotation Adoption
 
-- **Status:** Proposed (amended 2026-12-28: one credential record per `workers[]` slot)
+- **Status:** Proposed (amended 2026-12-28: one credential record per `workers[]` entry)
 - **Date:** 2026-12-26
 - **Related:** platform ADRs 0006/0007/0015; worker [ADR-0007](0007-authorization-and-trust.md),
   [ADR-0008](0008-worker-registration-api-key-heartbeat.md); v3 §6, §10; W-02, W-03.
@@ -43,7 +43,7 @@ worker credential does not exist today; the Basic identity is shared per host.
 
 ## Decision
 
-1. **Model**: one `CredentialRecord` per enrolled worker slot (`workers[].id`);
+1. **Model**: one `CredentialRecord` per enrolled worker (`workers[].id`);
    each worker process loads its own record and Conductor heartbeat/poll
    identity. A supervisor instance can host several independently enrolled
    workers; multiple instances/services/containers remain isolated by their own
@@ -56,10 +56,10 @@ worker credential does not exist today; the Basic identity is shared per host.
    No raw key in config/logs/args. [V] auth/enrollment contracts / [P]
 2. **Platform storage** (default; explicit refs supported): [P]
    - Windows: DPAPI-protected blob under
-     `%USERPROFILE%\.comex\credentials\<instance>\workers\<slot>\credential.json.dpapi`,
+     `%USERPROFILE%\.comex\credentials\<instance>\workers\<worker_id>\credential.json.dpapi`,
      scoped to the running/service account, NTFS ACL restricted to that account
      and Administrators; existing `dpapi:` user-scope resolver protects/unprotects.
-   - Linux: `$HOME/.comex/credentials/<instance>/workers/<slot>/credential.json`
+   - Linux: `$HOME/.comex/credentials/<instance>/workers/<worker_id>/credential.json`
      (service `HOME` is `/var/lib/comex-worker/<instance>`), directory 0700,
      file 0600, owned by the `comex-worker` service user; optionally systemd
      `LoadCredential` (`systemd:<name>`) with per-worker suffix for
@@ -109,7 +109,7 @@ Positive:
   [V] v3 / [P]
 - Atomic install/rotate prevents truncated records; rotation has rollback until
   adoption confirmed. [P]
-- Every worker slot keeps an independent credential and lifecycle; revocation
+- Every worker keeps an independent credential and lifecycle; revocation
   or rotation of one worker does not affect sibling workers. [P]
 
 Negative / costs:
