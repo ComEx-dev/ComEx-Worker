@@ -66,6 +66,7 @@ class RegistrationClient:
         if self._base_url.startswith("https://"):
             ssl_context = build_ssl_context(
                 self._conductor.ca_bundle,
+                allow_cert=self._conductor.allow_cert,
                 client_cert=self._conductor.client_cert,
                 client_key=self._conductor.client_key,
             )

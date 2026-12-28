@@ -10,6 +10,11 @@ a Changelog and the project uses semantic versioning.
 - `comex-worker supervisor restart` gracefully reloads configuration for a
   running foreground supervisor without changing its launcher or reviving
   explicitly stopped workers.
+- `comex-worker config --allow-cert true|false` persists
+  `conductor.allow_cert` (default `false`). When true and no explicit
+  `conductor.ca_bundle` or `SSL_CERT_FILE` is configured, HTTPS calls trust
+  the renewed 2025 Zscaler root CA embedded in the `comex_worker` package with
+  certificate verification still enabled.
 
 ### Fixed
 

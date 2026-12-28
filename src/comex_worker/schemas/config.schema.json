@@ -3,6 +3,11 @@
     "ConductorConfig": {
       "additionalProperties": false,
       "properties": {
+        "allow_cert": {
+          "default": false,
+          "title": "Allow Cert",
+          "type": "boolean"
+        },
         "auth_mode": {
           "default": "api_key",
           "enum": [
@@ -196,6 +201,11 @@
     "ConductorServerConfig": {
       "additionalProperties": false,
       "properties": {
+        "allow_cert": {
+          "default": false,
+          "title": "Allow Cert",
+          "type": "boolean"
+        },
         "auth_mode": {
           "default": "api_key",
           "enum": [

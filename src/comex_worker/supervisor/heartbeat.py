@@ -360,6 +360,7 @@ class HeartbeatClient:
         if parts.scheme == "https":
             ssl_context = build_ssl_context(
                 config.conductor.ca_bundle,
+                allow_cert=config.conductor.allow_cert,
                 client_cert=config.conductor.client_cert,
                 client_key=config.conductor.client_key,
             )

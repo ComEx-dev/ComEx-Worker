@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import os
 import ssl
+from importlib import resources
 from pathlib import Path
 
 from comex_worker.core.errors import TlsError
+
+_ZSCALER_ROOT_CA_RESOURCE = "zscaler_root_ca.pem"
 
 
 def resolve_ca_bundle(ca_bundle: Path | None) -> Path | None:
@@ -19,6 +22,7 @@ def resolve_ca_bundle(ca_bundle: Path | None) -> Path | None:
 def build_ssl_context(
     ca_bundle: Path | None,
     *,
+    allow_cert: bool = False,
     client_cert: Path | None = None,
     client_key: Path | None = None,
 ) -> ssl.SSLContext:
@@ -26,6 +30,8 @@ def build_ssl_context(
 
     Verification is never disabled. Corporate CA bundles add trust on top of the
     platform trust store; the OS store remains active for Windows and Linux.
+    An explicit conductor.ca_bundle or SSL_CERT_FILE takes precedence; when neither
+    is set, allow_cert trusts the embedded renewed Zscaler root CA.
     """
     context = ssl.create_default_context(purpose=ssl.Purpose.SERVER_AUTH)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -41,6 +47,19 @@ def build_ssl_context(
             context.load_verify_locations(cafile=str(bundle))
         except (ssl.SSLError, OSError) as exc:
             raise TlsError("Failed to load the configured CA bundle") from exc
+    elif allow_cert:
+        try:
+            pem = (
+                resources.files("comex_worker.security")
+                .joinpath(_ZSCALER_ROOT_CA_RESOURCE)
+                .read_text(encoding="ascii")
+            )
+        except OSError as exc:
+            raise TlsError("Embedded renewed Zscaler root CA resource is unavailable") from exc
+        try:
+            context.load_verify_locations(cadata=pem)
+        except ssl.SSLError as exc:
+            raise TlsError("Failed to load the embedded renewed Zscaler root CA") from exc
     if (client_cert is None) != (client_key is None):
         raise TlsError("Both client_cert and client_key must be configured together")
     if client_cert is not None and client_key is not None:

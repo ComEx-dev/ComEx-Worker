@@ -39,6 +39,7 @@ conductor:
   credential_ref: credential:default
   heartbeat_url: https://worker.hecvncomex.com/heartbeat/v1
   ca_bundle: /etc/ssl/certs/ca-certificates.crt
+  allow_cert: false
   verify: true
   http2: false
   proxy: null
