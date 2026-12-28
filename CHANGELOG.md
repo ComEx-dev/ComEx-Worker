@@ -126,6 +126,10 @@ a Changelog and the project uses semantic versioning.
 
 ### Added
 
+- `comex-worker list --registered` queries the Worker Management registry with
+  a human Cloudflare Access token and `worker.read` permission. It supports an
+  exact hostname filter and bounded cursor pagination in table or JSON output.
+  Plain `comex-worker list` still shows the configured local instance.
 - Linux per-instance systemd packaging per ADR-0010: `comex-worker@<instance>.service`
   units with dedicated per-instance service accounts/groups, per-instance
   config/env/state/credential/log paths, `StateDirectory`/`LogsDirectory`,

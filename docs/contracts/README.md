@@ -151,7 +151,7 @@ fixed worker endpoints; exchange response URLs must match them. [V] C-16 / v3 §
 | Enrollment exchange | none | `POST https://worker.hecvncomex.com/registration/v1/exchange` | `X-Enrollment-Secret` + body `enrollment_id` | 200 `{worker_id, api_key, credential_version, server_url, heartbeat_url, registration_url, name, contract_version}`; `Cache-Control: no-store`; 409 `ENROLLMENT_CONSUMED` on replay; response loss -> new enrollment |
 | Rotate | none | `POST https://worker.hecvncomex.com/registration/v1/rotate` | `apikey` (current key) | 202 `{enrollment_id, device_secret, kind:rotation, expires_in:900, interval:5, credential_version_expected}`; body <=16 KiB; requires admin rotation request; then status/exchange; overlap 300 s default, min grace 30 s |
 | Unregister | none | `POST https://worker.hecvncomex.com/registration/v1/unregister` | `apikey` | 202 `{operation_id, worker_id, state:revoking}`; body <=16 KiB; local wipe after 202 or 401/403 `WORKER_NOT_ACTIVE` |
-| Human management API/UI | none | not called by worker | Cloudflare Access JWT | Only humans/CLI operator browser; worker never calls `/workers/api/v1/*` |
+| Human management API/UI | `GET /workers/api/v1/workers` for `list --registered`; UI for enrollment approval | One page per CLI invocation (`host`, `limit`, `cursor`); no runtime calls | Human Cloudflare Access application JWT via `CF-Access-Token` to the edge; `worker.read` for listing | Never uses a worker key or falls back to local inventory |
 
 Everything else on the worker host is denied by APISIX (default 404). [V]
 brief §64 / [P] gateway config. The human host `conductor.hecvncomex.com` is

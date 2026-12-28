@@ -116,6 +116,43 @@ uv run python scripts/validate_conductor_metadata.py
 uv run comex-worker benchmark --profile all
 ```
 
+## List registered Worker Management workers
+
+`comex-worker list` shows the configured local instance. Add `--registered` to
+query the Worker Management registry from the same machine, without enrolling
+that machine or using its worker API key. You need a human Cloudflare Access
+session for the management application and the Worker Management `worker.read`
+permission. Use a worker configuration that points to the approved HTTPS
+management address (`registration.management_url`).
+
+For example, with `cloudflared` installed, sign in and capture the short-lived
+application token in the current PowerShell session without printing it:
+
+```powershell
+$env:COMEX_WORKER_ACCESS_TOKEN = cloudflared access login --app https://conductor.hecvncomex.com
+try {
+    comex-worker list --registered
+} finally {
+    Remove-Item Env:COMEX_WORKER_ACCESS_TOKEN
+}
+```
+
+Run additional list commands inside the same session before clearing the token.
+Do not put it in a config file or on the command line. Use `--host <hostname>`
+to restrict the listing to the exact registered hostname. With no host filter,
+the listing includes all hostnames and lifecycle states visible to your account.
+Each command returns one page (50 workers by default; `--limit` accepts 1–200).
+Use `--cursor <next-cursor>` with the same filters to read the next page. Keep
+paging until there is no next cursor. For scripts, put `--json` before `list`:
+
+```powershell
+comex-worker --json list --registered --limit 50
+```
+
+The JSON success envelope contains `data.items` and `data.next_cursor` (`null`
+on the last page). A login failure needs a fresh Access token; a permission
+failure needs `worker.read` from a Worker Management administrator.
+
 ## Production configuration
 
 Step-by-step server/worker registration, connection validation and tracking are in
