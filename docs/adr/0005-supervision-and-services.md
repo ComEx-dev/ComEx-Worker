@@ -16,6 +16,10 @@
     token; `/health` and `/metrics` remain unauthenticated for local
     healthchecks/Prometheus; restart/stop/drain/scale go through the supervisor;
   - drains active tasks on shutdown and force-cancels only after grace timeout;
+  - accepts an authenticated restart request when launched with `supervisor run`:
+    validates the updated configuration before draining, then starts a fresh
+    supervisor in the same process with the same host identity and preserved
+    worker desired states. Windows SCM services use their service restart control;
   - streams logs through inherited stdout to Docker/journald plus per-worker
     rotating files and optional Windows Event Log.
   Windows uses a pywin32 SCM service; Linux uses generated systemd units.

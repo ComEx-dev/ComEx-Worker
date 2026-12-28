@@ -64,7 +64,7 @@ flowchart LR
 | Config | `src/comex_worker/core/config.py` | `host.id`, `host.state_dir`, `host.service_account/group`, `supervisor.control_port`, workers/capacity invariants; target `host.instance_id` |
 | Host identity | `src/comex_worker/core/identity.py` | `state_dir/host.json`; configured `host.id` must match persisted; generates `host-<16 hex>` otherwise |
 | Supervisor | `src/comex_worker/supervisor/supervisor.py` | Per-instance singleton lock `supervisor.lock`, child processes, control server, worker-level restarts |
-| Control | `src/comex_worker/supervisor/control.py` | Loopback listener, per-start token `state_dir/control.token`, `/health`, `/metrics`, `/status`, `/workers/<id>/<action>`, `/shutdown` |
+| Control | `src/comex_worker/supervisor/control.py` | Loopback listener, per-start token `state_dir/control.token`, `/health`, `/metrics`, `/status`, `/workers/<id>/<action>`, `/shutdown`, `/restart` |
 | Launcher | `src/comex_worker/supervisor/launcher.py` | `ensure_supervisor` starts a detached supervisor for the given config when no supervisor answers |
 | Registry | `src/comex_worker/registry/store.py` | `state_dir/registry.sqlite3` (WAL), host/worker rows, executions, idempotency, outbox, artifacts |
 | Services | `src/comex_worker/services/manager.py`, `linux/systemd.py`, `windows/scm.py`, `windows/service.py` | OS registration, status, uninstall; fixed names today |

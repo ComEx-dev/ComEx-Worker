@@ -7,9 +7,11 @@ import signal
 import subprocess
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
+import httpx
 import psutil
 import pytest
 
@@ -18,6 +20,7 @@ from comex_worker.core.constants import (
     TASK_SQL_QUERY,
     TASK_WORKER_HEALTHCHECK,
 )
+from comex_worker.core.errors import ComexError
 from comex_worker.supervisor.control import control_request
 from tests.fakes import FakeConductor
 from tests.helpers import env_for_config, free_port, write_project
@@ -81,6 +84,97 @@ def _wait_worker_ready(config_path: Path, worker_id: str, timeout: float = 10.0)
                 return worker
         time.sleep(0.25)
     raise AssertionError(f"Worker {worker_id} did not become ready")
+
+
+@pytest.mark.e2e
+@pytest.mark.integration
+def test_supervisor_restart_loads_new_worker_without_reviving_stopped_worker(
+    tmp_path: Path,
+) -> None:
+    """Operators need restart to load added workers without undoing worker stop."""
+
+    def configure_two_workers(raw: dict[str, Any]) -> None:
+        raw["supervisor"].update(max_workers=8, max_concurrent_tasks=32, max_sql_connections=32)
+        raw["workers"].append(
+            {**raw["workers"][0], "id": "dev-worker-2", "name": "Development Worker 2"}
+        )
+
+    with FakeConductor() as fake:
+        config_path = write_project(
+            tmp_path,
+            conductor_url=fake.base_url,
+            control_port=free_port(),
+            mutate=configure_two_workers,
+        )
+        config = load_config(config_path)
+        with (tmp_path / "supervisor-restart.log").open("wb") as log:
+            process = subprocess.Popen(
+                [sys.executable, "-m", "comex_worker", "supervisor", "run"],
+                env=env_for_config(config_path),
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+            )
+            try:
+                _wait_cli_healthy(config_path)
+                with httpx.Client(trust_env=False, timeout=5) as client:
+                    response = client.post(
+                        f"http://127.0.0.1:{config.supervisor.control_port}/restart"
+                    )
+                assert response.status_code == 401
+
+                added = _run_cli(
+                    config_path,
+                    "worker",
+                    "add",
+                    "--id",
+                    "dev-worker-3",
+                    "--task",
+                    "comex.worker.healthcheck",
+                    "--resource",
+                    "demo-sales",
+                    "--policy",
+                    "demo-sales=demo-read",
+                )
+                assert added.returncode == 0, added.stdout + added.stderr
+
+                stopped = _run_cli_text(config_path, "worker", "stop")
+                assert stopped.returncode == 0, stopped.stdout + stopped.stderr
+                assert "Action stop applied" in stopped.stdout
+                assert "STOPPED" in stopped.stdout
+
+                started = _run_cli(config_path, "worker", "start", "dev-worker-1")
+                assert started.returncode == 0, started.stdout + started.stderr
+                old_worker = _wait_worker_ready(config_path, "dev-worker-1")
+                fake.hold_updates = True
+                task = fake.enqueue(TASK_WORKER_HEALTHCHECK, {"request_id": "e2e-during-reload"})
+                assert fake.update_held.wait(timeout=10)
+
+                restart = _run_cli(config_path, "supervisor", "restart")
+                assert restart.returncode == 0, restart.stdout + restart.stderr
+                assert _cli_data(restart) == {"restarting": True}
+                fake.release_update.set()
+                assert fake.wait_for_result(task["taskId"])["status"] == "COMPLETED"
+                after = _wait_cli_healthy(config_path)
+                workers = {worker["worker_id"]: worker for worker in after["workers"]}
+                assert workers["dev-worker-3"]["ready"] is True
+                assert workers["dev-worker-1"]["pid"] != old_worker["pid"]
+                assert workers["dev-worker-2"]["desired_state"] == "stopped"
+                assert workers["dev-worker-2"]["process_alive"] is False
+                assert process.poll() is None, "Restart must keep the original launcher's process"
+            finally:
+                fake.release_update.set()
+                if process.poll() is None:
+                    try:
+                        control_request(config, "POST", "/shutdown")
+                        process.wait(timeout=15)
+                    except (ComexError, subprocess.TimeoutExpired):
+                        with suppress(psutil.NoSuchProcess):
+                            for child in psutil.Process(process.pid).children(recursive=True):
+                                with suppress(psutil.NoSuchProcess):
+                                    child.kill()
+                        process.kill()
+                        process.wait(timeout=5)
 
 
 @pytest.mark.e2e

@@ -48,6 +48,8 @@ class ControlBackend(Protocol):
 
     async def shutdown(self) -> None: ...
 
+    async def restart(self) -> None: ...
+
 
 def token_path(state_dir: Path) -> Path:
     return state_dir / TOKEN_FILENAME
@@ -282,6 +284,12 @@ class ControlServer:
                     raise RequestValidationError("shutdown takes no request body")
                 await self._backend.shutdown()
                 await self._send_json(writer, 200, {"ok": True, "data": {"stopping": True}})
+                return
+            if method == "POST" and path == "/restart":
+                if content_length:
+                    raise RequestValidationError("restart takes no request body")
+                await self._backend.restart()
+                await self._send_json(writer, 200, {"ok": True, "data": {"restarting": True}})
                 return
             if method == "POST":
                 match = _WORKER_ACTION_RE.fullmatch(path)

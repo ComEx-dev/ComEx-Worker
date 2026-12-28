@@ -5,8 +5,17 @@ a Changelog and the project uses semantic versioning.
 
 ## [Unreleased]
 
+### Added
+
+- `comex-worker supervisor restart` gracefully reloads configuration for a
+  running foreground supervisor without changing its launcher or reviving
+  explicitly stopped workers.
+
 ### Fixed
 
+- `worker stop` without a name stops the workers loaded by the running
+  supervisor even if more workers have since been added to the config.
+  Human-readable worker action results now display the worker table.
 - `comex-worker init` now uses the default supervisor capacity limits: eight
   configured workers, 32 concurrent tasks, and 32 SQL connections.
 

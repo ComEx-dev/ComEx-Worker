@@ -179,7 +179,8 @@ heartbeat, live process, `IDLE`/`BUSY` state and Conductor connectivity.
   stale live processes and does not report readiness.
 - **Control API**: loopback `127.0.0.1`; `/health` and `/metrics` are
   unauthenticated on loopback; all status/mutation routes require per-start
-  random `X-Comex-Token` (mode 0600 token file). `/shutdown` is authenticated.
+  random `X-Comex-Token` (mode 0600 token file). `/shutdown` and `/restart` are
+authenticated.
 - **Registry schema**: hosts, workers, controls, executions, idempotency,
   artifacts, pending_updates; WAL mode and busy timeout for multi-process
   access. `executions` stores stage timings for metrics.
