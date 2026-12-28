@@ -306,8 +306,9 @@ diagnostic reference and request/correlation/worker context when available.
   probe and TLS trust classification. Evidence statuses are `pass`/`fail`/
   `skip` with remediation and owner hints.
 
-Optional centralized log export: JSON logs are emitted to stdout and local
-files; Docker logging drivers, journald/rsyslog forwarders, or a file collector
+Optional centralized log export: JSON logs are emitted to non-interactive
+stdout and local files (an interactive terminal receives a colored view);
+Docker logging drivers, journald/rsyslog forwarders, or a file collector
 can ship them centrally without adding a worker-side network dependency. Log
 shipping is a deployment-layer choice and is not enabled by default.
 

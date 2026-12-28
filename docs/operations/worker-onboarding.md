@@ -343,9 +343,11 @@ uv run comex-worker metrics
 uv run comex-worker --json metrics
 ```
 
-Logs are structured JSON and redacted. `logs` reads the configured rotating
-files; use `journalctl -u comex-worker` or `docker logs` when logging is
-stdout-only. `metrics` prints Prometheus text by default, or JSON with `--json`,
+Log files and non-TTY/piped output are structured JSON and redacted; an
+interactive `supervisor run` terminal shows a colored, traceable human-readable
+view (`NO_COLOR=1` or `TERM=dumb` disables colors). `logs` reads the configured
+rotating files; use `journalctl -u comex-worker` or `docker logs` when logging
+is stdout-only. `metrics` prints Prometheus text by default, or JSON with `--json`,
 including worker counts, task rates, heartbeat age and pending updates.
 
 ### Lifecycle controls
