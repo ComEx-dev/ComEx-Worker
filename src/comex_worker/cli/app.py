@@ -485,7 +485,9 @@ def register(
         None, "--worker", help="Configured worker slot to enroll or rotate."
     ),
     name: str | None = typer.Option(
-        None, "--name", help="Worker name to report on enrollment (prompted if omitted)."
+        None,
+        "--name",
+        help="Enrollment display name for the selected slot (prompted if omitted).",
     ),
     rotate: bool = typer.Option(
         False,
@@ -549,7 +551,7 @@ def register(
             slot_name = name
             if slot_name is None and not headless:
                 slot_config = config.worker(slot)
-                label = "Worker name" if len(slots) == 1 else f"Worker name for {slot}"
+                label = f"Enrollment display name for slot {slot}"
                 slot_name = typer.prompt(
                     label,
                     default=slot_config.name or slot_config.id,

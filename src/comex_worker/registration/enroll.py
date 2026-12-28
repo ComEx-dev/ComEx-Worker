@@ -251,8 +251,11 @@ def enroll_worker(
     try:
         if credential_store.read() is not None:
             raise ConflictError(
-                f"A credential is already installed for worker {slot.id!r}; "
-                "run 'comex-worker unregister' before registering again"
+                f"A credential is already installed for worker slot {slot.id!r}; "
+                f"run 'comex-worker unregister --worker {slot.id}' then "
+                f"'comex-worker register --worker {slot.id}', run "
+                f"'comex-worker register --rotate --worker {slot.id}' to rotate it, or select "
+                "another slot with '--worker SLOT'"
             )
         request = build_enrollment_request(config, worker=slot, name=name)
         response = active_client.request_enrollment(request)

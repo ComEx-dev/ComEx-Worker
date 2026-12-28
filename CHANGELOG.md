@@ -16,6 +16,15 @@ a Changelog and the project uses semantic versioning.
   align local task types with approval, revoke the server-side worker, and
   enroll again without installing the new credential or changing config.
 
+### Changed
+
+- `comex-worker register` labels the interactive prompt with the selected slot
+  and asks for the enrollment display name; an existing slot credential reports
+  `E_CONFLICT` naming the worker slot and its recovery paths (`unregister`
+  then re-register, `register --rotate`, or `--worker`) without overwriting the
+  credential. The runbook and onboarding guide document replacing/renaming a
+  worker slot and adding a second worker slot.
+
 ## [0.4.1] - 2026-12-28
 
 ### Added

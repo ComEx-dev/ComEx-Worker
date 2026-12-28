@@ -302,6 +302,55 @@ def test_cli_register_name_argument_skips_prompt(
     assert request_call["body"]["name"] == "Argument Worker"
 
 
+def test_cli_register_existing_slot_credential_conflicts_before_enrollment(
+    tmp_path: Path, fake_registration: FakeRegistrationServer
+) -> None:
+    config_path, credential_path = _project(tmp_path, fake_registration)
+    _install_credential(config_path, credential_path)
+    credential_before = credential_path.read_bytes()
+    config_before = config_path.read_bytes()
+
+    result = _invoke(config_path, "register", "--name", "host-test-dev-1", "--headless")
+
+    assert result.exit_code == 5
+    payload = json.loads(result.stdout)
+    error = payload["error"]
+    assert error["code"] == "E_CONFLICT"
+    assert error["retryable"] is False
+    assert "worker slot 'dev-worker-1'" in error["message"]
+    assert "comex-worker unregister" in error["message"]
+    assert "comex-worker register --rotate" in error["message"]
+    assert "--worker" in error["message"]
+    assert "host-test-dev-1" not in error["message"]
+    assert fake_registration.operations("request") == []
+    assert credential_path.read_bytes() == credential_before
+    assert config_path.read_bytes() == config_before
+    assert API_KEY not in result.output
+
+
+def test_cli_register_prompt_names_slot_and_display_name(
+    tmp_path: Path, fake_registration: FakeRegistrationServer
+) -> None:
+    config_path, credential_path = _project(tmp_path, fake_registration)
+    _install_credential(config_path, credential_path)
+
+    result = runner.invoke(
+        app,
+        ["register"],
+        env=env_for_config(config_path),
+        input="host-test-dev-1\n",
+    )
+
+    assert result.exit_code == 5
+    output = result.stdout + result.stderr
+    assert "Enrollment display name for slot dev-worker-1" in output
+    assert "[Development Worker]" in output
+    assert "E_CONFLICT" in output
+    assert "worker slot 'dev-worker-1'" in output
+    assert fake_registration.operations("request") == []
+    assert API_KEY not in output
+
+
 def test_cli_register_probe_failure_installs_no_credential(
     tmp_path: Path,
     fake_registration: FakeRegistrationServer,
