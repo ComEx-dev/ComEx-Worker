@@ -157,7 +157,7 @@ flowchart LR
 - Health: Docker `HEALTHCHECK` uses `host status --check` (exit 5 unhealthy); `docker inspect`/Compose shows health; no Prometheus scrape by default; control metrics are loopback inside container `[V]` `Dockerfile`, `supervisor/control.py` `[O]` host-side scrape requires exec/sidecar/network.
 - Target WM heartbeat (30 s/offline 90 s, one per container/supervisor instance reporting aggregate active/capacity across its `workers[]` entries) adds server-side liveness separate from container health; worker local heartbeat remains per supervisor `[P]` heartbeat contract / identity unit; no Prometheus/cAdvisor exists in current infrastructure (Beszel only) `[V]` brief §26.
 - Audit: registry executions/idempotency/outbox on state volume; logs to Docker; no central worker audit sink; target collect via approved log driver or WM heartbeat/audit `[P]`.
-- Support: operator can run `docker compose logs`, `docker inspect --format '{{json .State.Health}}'`, `docker exec <c> comex-worker doctor --json`, `host status`; no support bundle `[P]`.
+- Support: operator can run `docker compose logs`, `docker inspect --format '{{json .State.Health}}'`, `docker exec <c> comex-worker --json doctor`, `host status`; no support bundle `[P]`.
 
 ## 14. Performance and resource constraints
 

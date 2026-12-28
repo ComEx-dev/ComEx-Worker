@@ -180,7 +180,7 @@ Verify under the **actual service account**, not the interactive user:
 ```
 
 This registers a temporary scheduled task under that account, runs
-`comex-worker doctor --json`, prints its result and unregisters the task. If the
+`comex-worker --json doctor`, prints its result and unregisters the task. If the
 account cannot log on as a batch job, grant the approved logon right or run
 doctor through the organization's approved service-account execution method.
 
@@ -436,7 +436,7 @@ Logs are structured JSON with in-process redaction. Inside the container:
 ```bash
 docker compose -f deploy/docker/docker-compose.single-worker.yml logs
 docker inspect --format '{{json .State.Health}}' comex-worker-sales-a
-docker exec comex-worker-sales-a comex-worker doctor --json
+docker exec comex-worker-sales-a comex-worker --json doctor
 docker exec comex-worker-sales-a comex-worker host status
 docker exec comex-worker-sales-a comex-worker metrics
 ```
@@ -452,9 +452,9 @@ platform liveness.
    previous digest.
 2. Back up the state and credential volumes plus config, SQL secret and CA
    bundle.
-3. Start the new digest, run `doctor --json`, confirm `host status` and task
-   execution. Roll back by restoring the previous digest and volume snapshot
-   when the state schema is compatible.
+3. Start the new digest, run `comex-worker --json doctor`, and confirm
+   `host status` and task execution. Roll back by restoring the previous digest
+   and volume snapshot when the state schema is compatible.
 4. Never delete state or credential volumes to fix an upgrade; removing them
    loses idempotency/outbox/host identity and credentials.
 
@@ -469,7 +469,7 @@ networking only (no public worker port).
 
 Order of checks:
 
-1. `comex-worker doctor --json` (or `comex-worker support-bundle --output
+1. `comex-worker --json doctor` (or `comex-worker support-bundle --output
    bundle.json`) shows each check's status, evidence, owner, cause/remediation
    and redacted `network` facts with per-stage timings. The bundle contains
    config references, platform facts and doctor output only; never credentials,
@@ -523,9 +523,9 @@ runtime: HTTPX uses the built verified SSL context (OS store +
 `conductor.ca_bundle`/`SSL_CERT_FILE`); the SDK is not used at runtime.
 
 Record the `diagnostic_ref` from failures and correlate with sanitized logs
-and gateway `X-Request-Id` values. For support, attach `support-bundle`
-JSON/doctor `--json`, never credential files, env files, registry/outbox
-databases, SQL parameters/rows or artifact data.
+and gateway `X-Request-Id` values. For support, attach JSON from `support-bundle`
+or `comex-worker --json doctor`. Never attach credential files, env files,
+registry/outbox databases, SQL parameters/rows or artifact data.
 
 ## 8. Daily operations
 
@@ -555,6 +555,11 @@ should use `systemctl`/`Start-Service`. `worker stop` and `drain` preserve
 desired-state overrides. `scale` persists the concurrency override and restarts
 the worker; capacity is checked against `max_concurrent_tasks`. Restore by
 scaling back or editing config (for persistent overrides, scale).
+
+Put the global `--json` before the command for machine-readable output (for
+example, `comex-worker --json doctor`). Invalid command-line arguments in this
+mode use the JSON error envelope with `E_VALIDATION` and exit code 2. Run the
+command with `--help` for usage.
 
 Exit codes: 0 success; 1 internal/query/SQL execution/storage/data-processing
 failure; 2 validation/config; 3 SQL policy/authorization; 4 not found;
