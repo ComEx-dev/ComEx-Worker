@@ -54,6 +54,7 @@ from comex_worker.supervisor.heartbeat import (
 )
 
 CheckStatus = Literal["pass", "fail", "skip", "warn"]
+_EMBEDDED_CA_DETAIL = "Embedded renewed Zscaler root CA enabled via conductor.allow_cert"
 
 
 @dataclass(slots=True)
@@ -751,7 +752,7 @@ def _permission_checks(config: AppConfig, collector: _Collector) -> None:
 
 def _ca_bundle_check(config: AppConfig, collector: _Collector) -> None:
     bundle = resolve_ca_bundle(config.conductor.ca_bundle)
-    if bundle is None:
+    if bundle is None and not config.conductor.allow_cert:
         collector.skip(
             "ca_bundle",
             "tls",
@@ -761,6 +762,7 @@ def _ca_bundle_check(config: AppConfig, collector: _Collector) -> None:
     try:
         build_ssl_context(
             config.conductor.ca_bundle,
+            allow_cert=config.conductor.allow_cert,
             client_cert=config.conductor.client_cert,
             client_key=config.conductor.client_key,
         )
@@ -778,10 +780,15 @@ def _ca_bundle_check(config: AppConfig, collector: _Collector) -> None:
             owner="corporate-it",
         )
     else:
+        source = (
+            f"CA bundle loaded and verified from {bundle}"
+            if bundle is not None
+            else _EMBEDDED_CA_DETAIL
+        )
         collector.pass_(
             "ca_bundle",
             "tls",
-            f"CA bundle loaded and verified from {bundle}; TLS verification stays enabled "
+            f"{source}; TLS verification stays enabled "
             "(legacy Zscaler root without critical Basic Constraints is rejected by OpenSSL)",
         )
 
@@ -1038,11 +1045,18 @@ def _windows_platform_checks(config: AppConfig, collector: _Collector) -> None:
                     remediation="Fix SSL_CERT_FILE or configure conductor.ca_bundle.",
                 )
         else:
-            collector.warn(
-                "ca_bundle",
-                "tls",
-                "No conductor.ca_bundle or SSL_CERT_FILE configured; relying on the Windows trust store",
-            )
+            if config.conductor.allow_cert:
+                collector.pass_(
+                    "ca_bundle",
+                    "tls",
+                    _EMBEDDED_CA_DETAIL,
+                )
+            else:
+                collector.warn(
+                    "ca_bundle",
+                    "tls",
+                    "No conductor.ca_bundle or SSL_CERT_FILE configured; relying on the Windows trust store",
+                )
     if config.logging.event_log:
         try:
             registered = scm.event_log_source_registered()

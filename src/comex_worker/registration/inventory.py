@@ -119,7 +119,7 @@ def list_registered_workers(
     try:
         with (
             httpx.Client(
-                verify=build_ssl_context(conductor.ca_bundle),
+                verify=build_ssl_context(conductor.ca_bundle, allow_cert=conductor.allow_cert),
                 http2=False,
                 follow_redirects=False,
                 proxy=conductor.proxy,

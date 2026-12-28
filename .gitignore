@@ -15,6 +15,7 @@ build/
 *.log
 *.bin
 *.pem
+!src/comex_worker/security/zscaler_root_ca.pem
 *.key
 var/
 state/

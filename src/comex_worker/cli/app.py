@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import platform
+import re
 import shutil
 import sys
 import tempfile
@@ -111,7 +112,9 @@ app = typer.Typer(
     pretty_exceptions_enable=False,
     help="ComEx secure outbound worker runtime for Conductor OSS and corporate resources.",
 )
-config_app = typer.Typer(help="Validate and inspect configuration.")
+config_app = typer.Typer(
+    help="Validate, inspect or update configuration.", invoke_without_command=True
+)
 host_app = typer.Typer(help="Host and supervisor state.")
 worker_app = typer.Typer(help="Manage worker processes through the host supervisor.")
 service_app = typer.Typer(help="Install and inspect the OS service.")
@@ -185,6 +188,45 @@ def init(
 
 
 # ---- Config ---------------------------------------------------------------
+@config_app.callback()
+def config_update(
+    ctx: typer.Context,
+    allow_cert: str | None = typer.Option(
+        None,
+        "--allow-cert",
+        metavar="true|false",
+        help="Persist conductor.allow_cert: trust the embedded renewed Zscaler root CA for HTTPS calls.",
+    ),
+) -> None:
+    """Validate, inspect or update configuration."""
+    if allow_cert is None:
+        if ctx.invoked_subcommand is None:
+            typer.echo(ctx.get_help())
+            raise typer.Exit(code=2)
+        return
+    parsed = allow_cert.strip().lower()
+    with error_boundary(ctx):
+        if ctx.invoked_subcommand is not None:
+            raise RequestValidationError("--allow-cert cannot be combined with a config subcommand")
+        if parsed not in {"true", "false"}:
+            raise RequestValidationError("--allow-cert must be true or false")
+        config = load_app_config(ctx)
+        path = _raw_config_path(config)
+        value = parsed == "true"
+        _set_conductor_allow_cert(path, value, active_server=config.active_server)
+        data = {"config_path": str(path), "allow_cert": value}
+
+        def render(payload: dict[str, Any]) -> None:
+            Console().print(
+                f"conductor.allow_cert = {'true' if payload['allow_cert'] else 'false'} "
+                f"({payload['config_path']})"
+            )
+
+        emit(ctx, data, render)
+    if ctx.invoked_subcommand is None:
+        raise typer.Exit()
+
+
 @config_app.command("validate")
 def config_validate(
     ctx: typer.Context,
@@ -271,17 +313,159 @@ def _read_raw_config(path: Path) -> dict[str, Any]:
     return data
 
 
-def _write_raw_config(path: Path, data: dict[str, Any]) -> None:
+def _write_config_text(path: Path, text: str, *, preserve_mode: bool = False) -> None:
     fd, temporary_name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
     temporary = Path(temporary_name)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            yaml.safe_dump(data, handle, sort_keys=False)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
         load_config(temporary)
+        if preserve_mode:
+            os.chmod(temporary, path.stat().st_mode & 0o7777)
         os.replace(temporary, path)
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise
+
+
+def _write_raw_config(path: Path, data: dict[str, Any]) -> None:
+    _write_config_text(path, yaml.safe_dump(data, sort_keys=False))
+
+
+def _line_indent(line: str) -> str:
+    return line[: len(line) - len(line.lstrip())]
+
+
+def _block_header_index(lines: list[str], key: str, *, indent: str | None = None) -> int | None:
+    escaped = re.escape(key)
+    pattern = re.compile(
+        rf"^(?P<indent>[ \t]*)(?:{escaped}|\"{escaped}\"|'{escaped}')\s*:\s*(?:#.*)?$"
+    )
+    for index, line in enumerate(lines):
+        match = pattern.match(line.rstrip("\r\n"))
+        if match and (indent is None or match.group("indent") == indent):
+            return index
+    return None
+
+
+def _block_content_indexes(lines: list[str], header_index: int) -> list[int]:
+    header_indent = _line_indent(lines[header_index].rstrip("\r\n"))
+    content: list[int] = []
+    for index in range(header_index + 1, len(lines)):
+        stripped = lines[index].rstrip("\r\n")
+        if not stripped.strip() or stripped.lstrip().startswith("#"):
+            continue
+        if len(_line_indent(stripped)) <= len(header_indent):
+            break
+        content.append(index)
+    return content
+
+
+def _upsert_mapping_bool(
+    lines: list[str],
+    header_index: int,
+    *,
+    key: str,
+    rendered: str,
+    newline: str,
+    label: str,
+) -> None:
+    content = _block_content_indexes(lines, header_index)
+    if not content:
+        raise ConfigError(f"Configuration must contain a block-style {label} mapping")
+    indent_width = min(len(_line_indent(lines[index])) for index in content)
+    indent = " " * indent_width
+    escaped = re.escape(key)
+    key_pattern = re.compile(rf"^(?P<indent>[ \t]+)(?:{escaped}|\"{escaped}\"|'{escaped}')\s*:")
+    for index in content:
+        line = lines[index].rstrip("\r\n")
+        if len(_line_indent(line)) != indent_width or key_pattern.match(line) is None:
+            continue
+        old_line = lines[index]
+        old_body = old_line.rstrip("\r\n")
+        ending = old_line[len(old_body) :]
+        comment_match = re.search(r"\s+#.*$", old_body)
+        comment = comment_match.group(0) if comment_match else ""
+        lines[index] = f"{indent}{key}: {rendered}{comment}{ending}"
+        return
+    insert_at = content[-1] + 1
+    ending = (
+        newline if insert_at < len(lines) or lines[insert_at - 1].endswith(("\n", "\r")) else ""
+    )
+    if insert_at == len(lines) and not ending:
+        lines[insert_at - 1] += newline
+    lines.insert(insert_at, f"{indent}{key}: {rendered}{ending}")
+
+
+def _set_conductor_allow_cert(path: Path, value: bool, *, active_server: str | None) -> None:
+    try:
+        original = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ConfigError(f"Cannot read configuration file: {path}") from exc
+    lines = original.splitlines(keepends=True)
+    newline = "\r\n" if "\r\n" in original else "\n"
+    rendered = "true" if value else "false"
+    conductor_index = _block_header_index(lines, "conductor", indent="")
+    if conductor_index is None:
+        raise ConfigError("Configuration must contain a block-style conductor mapping")
+    _upsert_mapping_bool(
+        lines,
+        conductor_index,
+        key="allow_cert",
+        rendered=rendered,
+        newline=newline,
+        label="conductor",
+    )
+    if active_server is not None:
+        servers_index = _block_header_index(lines, "servers", indent="")
+        if servers_index is None:
+            raise ConfigError("Configuration must contain a block-style servers mapping")
+        server_content = _block_content_indexes(lines, servers_index)
+        if not server_content:
+            raise ConfigError(
+                f"Configuration must contain a block-style servers.{active_server} mapping"
+            )
+        server_indent_width = min(len(_line_indent(lines[index])) for index in server_content)
+        escaped = re.escape(active_server)
+        server_pattern = re.compile(
+            rf"^(?P<indent>[ \t]*)(?:{escaped}|\"{escaped}\"|'{escaped}')\s*:\s*(?:#.*)?$"
+        )
+        server_index: int | None = None
+        for index in server_content:
+            line = lines[index].rstrip("\r\n")
+            if len(_line_indent(line)) != server_indent_width:
+                continue
+            if server_pattern.match(line) is not None:
+                server_index = index
+                break
+        if server_index is None:
+            raise ConfigError(
+                f"Configuration must contain a block-style servers.{active_server} mapping"
+            )
+        _upsert_mapping_bool(
+            lines,
+            server_index,
+            key="allow_cert",
+            rendered=rendered,
+            newline=newline,
+            label=f"servers.{active_server}",
+        )
+    updated = "".join(lines)
+    try:
+        parsed = yaml.safe_load(updated)
+    except yaml.YAMLError as exc:
+        raise ConfigError("Updated configuration is not valid YAML") from exc
+    conductor = parsed.get("conductor") if isinstance(parsed, dict) else None
+    if not isinstance(conductor, dict) or conductor.get("allow_cert") is not value:
+        raise ConfigError("Failed to update conductor.allow_cert in configuration")
+    if active_server is not None:
+        servers = parsed.get("servers") if isinstance(parsed, dict) else None
+        active = servers.get(active_server) if isinstance(servers, dict) else None
+        if not isinstance(active, dict) or active.get("allow_cert") is not value:
+            raise ConfigError(
+                f"Failed to update servers.{active_server}.allow_cert in configuration"
+            )
+    _write_config_text(path, updated, preserve_mode=True)
 
 
 # ---- Conductor servers ----------------------------------------------------

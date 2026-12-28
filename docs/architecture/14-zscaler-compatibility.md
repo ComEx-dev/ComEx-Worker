@@ -87,7 +87,7 @@ Current edge is Traefik -> Nginx worker-edge (Basic, exact poll/update routes); 
 
 **Connectivity state (derived, not persisted as a separate durable state):** worker runtime status moves `STARTING -> IDLE/BUSY`; poll/transport failure sets `DEGRADED` and resets `conductor_connected=false`; successful poll returns to `IDLE/BUSY`; circuit opens after threshold failures and fails fast for `reset_seconds`; update failures retry and then queue an outbox payload `[V]` `runtime/worker.py`, `core/resilience.py`.
 **Preflight states:** unauthenticated probe expects HTTP/1.1 + 401 without a Basic realm in `api_key` mode (a Basic challenge is rejected as `basic_auth_challenge`); authenticated probe uses poll with `count=0&timeout=0` and expects success without claiming tasks `[V]` `conductor/client.py`, `diagnostics.py`. Basic migration mode remains for the migration window only `[P]`. Failure categories are DNS, connect/read timeout, proxy auth, proxy, TLS trust, legacy Zscaler root, HTTP 401/403/429/5xx/426, redirect and HTTP/1.1 mismatch, each with safe operator remediation `[V]` (local/fake tests); live gateway remains `[O]`.
-**CA trust state:** legacy Zscaler root (2014) rejected by OpenSSL strict verification; renewed root (2025) accepted; `configure-corporate-ca.ps1` imports and copies; service restart/reload required for new bundle `[V]` connectivity guide.
+**CA trust state:** legacy Zscaler root (2014) rejected by OpenSSL strict verification; renewed root (2025) accepted and embedded for opt-in `conductor.allow_cert` CLI/runtime HTTPS calls when no explicit bundle is configured (ADR-0011); `configure-corporate-ca.ps1` imports and copies; service restart/reload required for new bundle `[V]` connectivity guide.
 **Proxy precedence:** explicit `conductor.proxy` overrides env for Conductor client; otherwise HTTPX `trust_env` selects env proxies with `NO_PROXY` bypass; diagnostics derives its proxy check via urllib `getproxies`/`proxy_bypass` for the Conductor host `[V]` `conductor/client.py`, `diagnostics.py`.
 
 ## 10. Configuration and environment variables
@@ -101,6 +101,7 @@ Current edge is Traefik -> Nginx worker-edge (Basic, exact poll/update routes); 
 | `conductor.expected_auth_realm` | removed | Legacy Basic-auth setting; removed from `ConductorConfig` in the API-key transport change and rejected by `extra="forbid"`; drop it from older configs. Doctor uses 401-no-realm + count=0 API-key probe `[V]`/`[P]` |
 | `conductor.ca_bundle` | `/etc/comex-worker/trust/approved-ca-bundle.pem` (Linux), `C:/ProgramData/ComEx/Worker/trust/approved-ca-bundle.pem` (Windows) | PEM file; additive to OS store `[V]` |
 | `SSL_CERT_FILE` | optional | Fallback when `ca_bundle` unset; HTTPX uses it via resolver `[V]` |
+| `conductor.allow_cert` | `false` | When true and neither `ca_bundle` nor `SSL_CERT_FILE` is set, trusts the renewed 2025 Zscaler root CA embedded in the package; set with `comex-worker config --allow-cert true\|false` `[V]` |
 | `REQUESTS_CA_BUNDLE` | optional in compose | Not read by runtime TLS resolver; legacy/SDK env; do not rely on it `[V]` `security/tls.py` |
 | `conductor.verify` | `true` (literal) | Cannot be false `[V]` |
 | `conductor.http2` | `false` (literal) | Always HTTP/1.1 `[V]` |

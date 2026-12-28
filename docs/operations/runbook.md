@@ -502,6 +502,10 @@ Order of checks:
    `AWS_CA_BUNDLE` (boto3/S3); ODBC uses that OS trust path. Restart/reload the
    service after a CA change. Never generate a replacement Zscaler CA, set
    `verify=False`, use `TrustServerCertificate=yes`, or bypass Zscaler/VPN.
+   Where no bundle is configured, `comex-worker config --allow-cert true`
+   persists `conductor.allow_cert: true` and trusts the embedded renewed
+   Zscaler root CA (verification stays enabled); explicit
+   `conductor.ca_bundle`/`SSL_CERT_FILE` remain preferred.
 5. Zscaler root: use the renewed managed root (critical Basic Constraints).
    The legacy 2014 root fails strict OpenSSL verification with
    `CERTIFICATE_VERIFY_FAILED: Basic Constraints of CA cert not marked critical`

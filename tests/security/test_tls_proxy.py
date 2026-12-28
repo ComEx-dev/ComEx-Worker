@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import hashlib
 import shutil
 import socket
 import ssl
 import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib import resources
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +18,12 @@ from comex_worker.core.config import ConductorConfig
 from comex_worker.core.errors import ProxyError, TlsError
 from comex_worker.security.secrets import SecretResolver
 from comex_worker.security.tls import build_ssl_context
+
+_ZSCALER_ROOT_SHA256 = "b5ca18b668d1d85b51e964ee06407b0d88e48df6daabd59e93f5b74c29229997"
+
+
+def _ca_fingerprints(context: ssl.SSLContext) -> set[str]:
+    return {hashlib.sha256(der).hexdigest() for der in context.get_ca_certs(binary_form=True)}
 
 
 def _generate_self_signed(tmp_path: Path) -> tuple[Path, Path] | None:
@@ -132,6 +140,47 @@ def test_tls_context_requires_existing_bundle_and_pair(tmp_path: Path) -> None:
     with pytest.raises(TlsError, match="client_cert and client_key"):
         build_ssl_context(None, client_cert=tmp_path / "cert.pem")
     assert build_ssl_context(None).verify_mode == ssl.CERT_REQUIRED
+
+
+def test_embedded_zscaler_root_is_trusted_only_when_allow_cert_true(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    pem = (
+        resources.files("comex_worker.security")
+        .joinpath("zscaler_root_ca.pem")
+        .read_text(encoding="ascii")
+    )
+    assert hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest() == _ZSCALER_ROOT_SHA256
+    baseline = _ca_fingerprints(ssl.create_default_context())
+    without_flag = build_ssl_context(None, allow_cert=False)
+    with_flag = build_ssl_context(None, allow_cert=True)
+    assert _ca_fingerprints(without_flag) == baseline
+    assert _ca_fingerprints(with_flag) - baseline == {_ZSCALER_ROOT_SHA256}
+    assert with_flag.verify_mode == ssl.CERT_REQUIRED
+    assert with_flag.check_hostname is True
+
+
+def test_explicit_ca_bundle_and_ssl_cert_file_take_precedence_over_embedded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    default_der = ssl.create_default_context().get_ca_certs(binary_form=True)
+    if not default_der:
+        pytest.skip("no platform default CA certificates available")
+    bundle = tmp_path / "approved.pem"
+    bundle.write_text(ssl.DER_cert_to_PEM_cert(default_der[0]), encoding="ascii")
+    baseline = _ca_fingerprints(ssl.create_default_context())
+    explicit = build_ssl_context(bundle, allow_cert=True)
+    assert _ca_fingerprints(explicit) == baseline
+    assert _ZSCALER_ROOT_SHA256 not in _ca_fingerprints(explicit)
+    monkeypatch.setenv("SSL_CERT_FILE", str(bundle))
+    from_env = build_ssl_context(None, allow_cert=True)
+    from_env_certs = _ca_fingerprints(from_env)
+    assert hashlib.sha256(default_der[0]).hexdigest() in from_env_certs
+    assert _ZSCALER_ROOT_SHA256 not in from_env_certs
+    with pytest.raises(TlsError, match="CA bundle is missing"):
+        build_ssl_context(tmp_path / "missing.pem", allow_cert=True)
 
 
 async def test_proxy_connection_failure_is_classified_and_does_not_leak_secret() -> None:

@@ -325,6 +325,7 @@ class ConductorClient:
         if self._base_url.startswith("https://"):
             ssl_context = build_ssl_context(
                 config.ca_bundle,
+                allow_cert=config.allow_cert,
                 client_cert=config.client_cert,
                 client_key=config.client_key,
             )
@@ -828,6 +829,7 @@ async def preflight_unauthenticated_request(
     if base_url.startswith("https://"):
         kwargs["verify"] = build_ssl_context(
             config.ca_bundle,
+            allow_cert=config.allow_cert,
             client_cert=config.client_cert,
             client_key=config.client_key,
         )

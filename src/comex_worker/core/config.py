@@ -219,6 +219,7 @@ class ConductorConfig(BaseModel):
     username: str | None = None
     password_ref: str | None = None
     ca_bundle: OptionalConfigPath = None
+    allow_cert: bool = False
     client_cert: OptionalConfigPath = None
     client_key: OptionalConfigPath = None
     verify: Literal[True] = True
