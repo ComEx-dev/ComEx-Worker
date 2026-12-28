@@ -155,7 +155,8 @@ is also accepted. No literal key syntax is accepted in YAML. [P]
 
 All per-user defaults resolve through `comex_home()` (`Path.home() / ".comex"`,
 Windows `USERPROFILE` or POSIX `HOME`). `<instance>` is the local supervisor
-instance identifier from config and `<worker_id>` is the `workers[].id` entry. Each
+instance identifier from config and `<worker_id>` is the credential route: the worker
+name supplied to `register` when present, otherwise the `workers[].id` entry. Each
 configured worker enrolls through the existing registration endpoint and stores
 its own server-issued `worker_id` + API key; each worker process polls and
 heartbeats as that identity. The supervisor rollup heartbeat still reads the

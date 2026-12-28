@@ -3,6 +3,16 @@
 All notable changes to ComEx-Worker are recorded here. The format follows Keep
 a Changelog and the project uses semantic versioning.
 
+## [0.4.5] - 2026-12-28
+
+### Fixed
+
+- `comex-worker register` now routes credentials by the worker name supplied at
+  the prompt or with `--name` (falling back to `workers[].id` when no name is
+  supplied), so registering a fresh worker name no longer conflicts with an
+  existing credential for the configured worker id. `E_CONFLICT` fires only
+  when that specific route already has a credential.
+
 ## [0.4.4] - 2026-12-28
 
 ### Changed

@@ -171,9 +171,9 @@ atomically replaced, so missing or invalid fields leave `config.yaml` untouched.
 `comex-worker register` enrolls each configured `workers[]` entry (or one with
 `--worker WORKER_ID`). In interactive mode it prompts `Your worker name:`; an
 existing configured worker name or id is rejected and the prompt asks again for
-a new name. The prompt and `--name` set only the name reported on enrollment for
-that configured worker; the configured worker id (`workers[].id`) selects the
-identity and credential.
+a new name. The prompt and `--name` set the name reported on enrollment and the
+credential route; without a name the configured worker id (`workers[].id`) is
+the route, so a fresh worker name gets its own credential entry.
 
 - Replace or rename an existing configured worker: run
   `comex-worker unregister --worker WORKER_ID`, then

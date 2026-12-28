@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import os
 import platform as platform_module
 import re
@@ -40,6 +41,17 @@ from comex_worker.supervisor.lock import InstanceLock
 _NAME_CLEAN_RE = re.compile(r"[^A-Za-z0-9._ -]")
 _NAME_VALID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]*$")
 _HOSTNAME_CLEAN_RE = re.compile(r"[^A-Za-z0-9._-]")
+_WORKER_ROUTE_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,31}$")
+
+
+def worker_credential_route_id(worker: WorkerConfig, name: str | None) -> str:
+    if name is None:
+        return worker.id
+    if _WORKER_ROUTE_RE.fullmatch(name):
+        return name
+    slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:19] or "worker"
+    digest = hashlib.sha256(name.encode("utf-8")).hexdigest()[:12]
+    return f"{slug}-{digest}"
 
 
 def detect_platform() -> Platform:
@@ -239,7 +251,8 @@ def enroll_worker(
     if timeout_seconds is not None and timeout_seconds <= 0:
         raise RequestValidationError("--timeout must be a positive number of seconds")
     worker = resolve_worker(config, worker_id)
-    credential_store = store or CredentialStore.default(config, worker_id=worker.id)
+    route_worker_id = worker_credential_route_id(worker, name)
+    credential_store = store or CredentialStore.default(config, worker_id=route_worker_id)
     lock = InstanceLock(config.host.state_dir / "registration.lock")
     if not lock.acquire():
         raise ConflictError(
@@ -250,12 +263,16 @@ def enroll_worker(
     session: EnrollmentSession | None = None
     try:
         if credential_store.read() is not None:
+            if route_worker_id == worker.id:
+                raise ConflictError(
+                    f"A credential is already installed for worker {worker.id!r}; "
+                    f"run 'comex-worker unregister --worker {worker.id}' then "
+                    f"'comex-worker register --worker {worker.id}', run "
+                    f"'comex-worker register --rotate --worker {worker.id}' to rotate it, or select "
+                    "another configured worker with '--worker WORKER_ID'"
+                )
             raise ConflictError(
-                f"A credential is already installed for worker {worker.id!r}; "
-                f"run 'comex-worker unregister --worker {worker.id}' then "
-                f"'comex-worker register --worker {worker.id}', run "
-                f"'comex-worker register --rotate --worker {worker.id}' to rotate it, or select "
-                "another configured worker with '--worker WORKER_ID'"
+                f"A credential is already installed for worker name {name!r}; use a new worker name"
             )
         request = build_enrollment_request(config, worker=worker, name=name)
         response = active_client.request_enrollment(request)

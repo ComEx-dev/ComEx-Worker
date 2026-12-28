@@ -302,10 +302,12 @@ def test_cli_register_name_argument_skips_prompt(
     assert request_call["body"]["name"] == "Argument Worker"
 
 
-def test_cli_register_existing_worker_credential_conflicts_before_enrollment(
+def test_cli_register_existing_worker_name_credential_conflicts_before_enrollment(
     tmp_path: Path, fake_registration: FakeRegistrationServer
 ) -> None:
-    config_path, credential_path = _project(tmp_path, fake_registration)
+    config_path, _credential_path = _project(tmp_path, fake_registration)
+    base_credential_path = (tmp_path / "credentials" / "credential.json").resolve()
+    credential_path = worker_credential_path(base_credential_path, "host-test-dev-1")
     _install_credential(config_path, credential_path)
     credential_before = credential_path.read_bytes()
     config_before = config_path.read_bytes()
@@ -317,38 +319,62 @@ def test_cli_register_existing_worker_credential_conflicts_before_enrollment(
     error = payload["error"]
     assert error["code"] == "E_CONFLICT"
     assert error["retryable"] is False
-    assert "worker 'dev-worker-1'" in error["message"]
-    assert "comex-worker unregister" in error["message"]
-    assert "comex-worker register --rotate" in error["message"]
-    assert "--worker" in error["message"]
-    assert "host-test-dev-1" not in error["message"]
+    assert "worker name 'host-test-dev-1'" in error["message"]
     assert fake_registration.operations("request") == []
     assert credential_path.read_bytes() == credential_before
     assert config_path.read_bytes() == config_before
     assert API_KEY not in result.output
 
 
-def test_cli_register_prompt_names_worker_and_worker_name(
-    tmp_path: Path, fake_registration: FakeRegistrationServer
+def test_cli_register_prompt_routes_by_worker_name_and_duplicate_conflicts(
+    tmp_path: Path,
+    fake_registration: FakeRegistrationServer,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config_path, credential_path = _project(tmp_path, fake_registration)
     _install_credential(config_path, credential_path)
+    credential_before = credential_path.read_bytes()
+    base_credential_path = (tmp_path / "credentials" / "credential.json").resolve()
+    _install_happy(fake_registration)
 
-    result = runner.invoke(
+    def fake_verify(
+        self: RegistrationClient,
+        worker_id: str,
+        api_key: str,
+        *,
+        task_type: str | None = None,
+    ) -> None:
+        return None
+
+    monkeypatch.setattr(RegistrationClient, "verify_api_key", fake_verify)
+    for name in ("test-data-1", "test-data-2"):
+        result = runner.invoke(
+            app,
+            ["register"],
+            env=env_for_config(config_path),
+            input=f"{name}\n",
+        )
+        assert result.exit_code == 0, result.output
+        output = result.stdout + result.stderr
+        assert f"Your worker name: {name}" in output
+        assert "[Development Worker]" not in output
+        assert worker_credential_path(base_credential_path, name).is_file()
+    assert [call["body"]["name"] for call in fake_registration.operations("request")] == [
+        "test-data-1",
+        "test-data-2",
+    ]
+    assert credential_path.read_bytes() == credential_before
+
+    duplicate = runner.invoke(
         app,
         ["register"],
         env=env_for_config(config_path),
-        input="host-test-dev-1\n",
+        input="test-data-1\n",
     )
-
-    assert result.exit_code == 5
-    output = result.stdout + result.stderr
-    assert "Your worker name: host-test-dev-1" in output
-    assert "[Development Worker]" not in output
-    assert "E_CONFLICT" in output
-    assert "worker 'dev-worker-1'" in output
-    assert fake_registration.operations("request") == []
-    assert API_KEY not in output
+    assert duplicate.exit_code == 5
+    assert "E_CONFLICT" in (duplicate.stdout + duplicate.stderr)
+    assert len(fake_registration.operations("request")) == 2
+    assert worker_credential_path(base_credential_path, "test-data-1").is_file()
 
 
 def test_cli_register_prompt_rejects_existing_name_until_new(
