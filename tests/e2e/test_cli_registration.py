@@ -4,12 +4,14 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 from typer.testing import CliRunner
 
 from comex_worker.cli.app import app
 from tests.helpers import env_for_config, write_project
 
+pytestmark = pytest.mark.usefixtures("no_supervisor")
 runner = CliRunner()
 
 

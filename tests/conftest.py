@@ -37,6 +37,16 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def no_supervisor(monkeypatch: pytest.MonkeyPatch) -> None:
+    # CLI fixtures without a supervisor must not probe another instance's control port.
+    def unavailable(*args: object, **kwargs: object) -> bool:
+        return False
+
+    monkeypatch.setattr("comex_worker.cli.app.supervisor_health", unavailable)
+    monkeypatch.setattr("comex_worker.registration.unregister.supervisor_health", unavailable)
+
+
+@pytest.fixture
 def dev_project(tmp_path: Path) -> Project:
     config_path = write_project(tmp_path)
     config = load_config(config_path)
