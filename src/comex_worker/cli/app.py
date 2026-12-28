@@ -546,19 +546,34 @@ def register(
             raise RequestValidationError(
                 "--name requires a single worker; select one with --worker WORKER_ID"
             )
+        existing_worker_names = {
+            value.casefold() for item in config.workers for value in (item.id, item.name) if value
+        }
+        if name is not None and name.casefold() in existing_worker_names:
+            raise RequestValidationError(
+                f"Worker name {name!r} already exists; use a new worker name"
+            )
         results = []
         for worker_id in worker_ids:
             worker_name = name
             if worker_name is None and not headless:
-                worker_config = config.worker(worker_id)
-                label = f"Worker name for configured worker {worker_id}"
-                worker_name = typer.prompt(
-                    label,
-                    default=worker_config.name or worker_config.id,
-                    err=json_mode,
-                ).strip()
-                if not worker_name:
-                    worker_name = worker_config.name or worker_config.id
+                while True:
+                    worker_name = typer.prompt(
+                        "Your worker name",
+                        default=None,
+                        show_default=False,
+                        err=json_mode,
+                    ).strip()
+                    if not worker_name:
+                        continue
+                    if worker_name.casefold() in existing_worker_names:
+                        typer.echo(
+                            f"Worker name {worker_name!r} already exists; enter a new name.",
+                            err=json_mode,
+                        )
+                        continue
+                    existing_worker_names.add(worker_name.casefold())
+                    break
             results.append(
                 enroll_worker(
                     config,

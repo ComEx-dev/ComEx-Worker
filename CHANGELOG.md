@@ -3,6 +3,15 @@
 All notable changes to ComEx-Worker are recorded here. The format follows Keep
 a Changelog and the project uses semantic versioning.
 
+## [0.4.4] - 2026-12-28
+
+### Changed
+
+- `comex-worker register` now prompts `Your worker name:` without showing the
+  configured worker id or default name. Entering an existing configured worker
+  name or id prints `already exists; enter a new name` and prompts again; `--name`
+  also rejects an existing configured worker name or id.
+
 ## [0.4.3] - 2026-12-28
 
 ### Changed

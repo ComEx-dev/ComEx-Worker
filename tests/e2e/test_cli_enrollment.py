@@ -343,12 +343,45 @@ def test_cli_register_prompt_names_worker_and_worker_name(
 
     assert result.exit_code == 5
     output = result.stdout + result.stderr
-    assert "Worker name for configured worker dev-worker-1" in output
-    assert "[Development Worker]" in output
+    assert "Your worker name: host-test-dev-1" in output
+    assert "[Development Worker]" not in output
     assert "E_CONFLICT" in output
     assert "worker 'dev-worker-1'" in output
     assert fake_registration.operations("request") == []
     assert API_KEY not in output
+
+
+def test_cli_register_prompt_rejects_existing_name_until_new(
+    tmp_path: Path,
+    fake_registration: FakeRegistrationServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path, _credential_path = _project(tmp_path, fake_registration)
+    _install_happy(fake_registration)
+
+    def fake_verify(
+        self: RegistrationClient,
+        worker_id: str,
+        api_key: str,
+        *,
+        task_type: str | None = None,
+    ) -> None:
+        return None
+
+    monkeypatch.setattr(RegistrationClient, "verify_api_key", fake_verify)
+    result = runner.invoke(
+        app,
+        ["register"],
+        env=env_for_config(config_path),
+        input="Development Worker\ndev-worker-1\nNew Worker\n",
+    )
+    assert result.exit_code == 0, result.output
+    output = result.stdout + result.stderr
+    assert output.count("Your worker name:") >= 3
+    assert "already exists" in output
+    assert "[Development Worker]" not in output
+    request_call = fake_registration.operations("request")[0]
+    assert request_call["body"]["name"] == "New Worker"
 
 
 def test_cli_register_probe_failure_installs_no_credential(
