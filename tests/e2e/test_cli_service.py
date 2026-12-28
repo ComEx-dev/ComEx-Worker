@@ -72,3 +72,55 @@ def test_service_uninstall_dry_run_uses_instance(tmp_path: Path) -> None:
     data = _json_output(result)
     assert data["unit_name"] == "comex-worker@sales-a.service"
     assert data["dry_run"] is True
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Service upgrade and rollback are Windows-only")
+@pytest.mark.parametrize(
+    ("action", "command_steps", "manual_steps"),
+    [
+        (
+            "upgrade",
+            [
+                "stop service",
+                "back up configuration and state (credentials excluded)",
+                "back up the installed artifact directory",
+            ],
+            [
+                "replace the installed artifact and configuration",
+                "run doctor under the service account",
+                "start service",
+            ],
+        ),
+        (
+            "rollback",
+            [
+                "stop service",
+                "restore configuration, state and optional artifact from backup (credentials excluded)",
+            ],
+            ["run doctor under the service account", "start service"],
+        ),
+    ],
+)
+def test_windows_service_no_start_plan_separates_manual_steps(
+    tmp_path: Path, action: str, command_steps: list[str], manual_steps: list[str]
+) -> None:
+    """The registered-worker CLI audit requires --no-start plans to distinguish manual actions."""
+    config_path = write_project(tmp_path)
+    backup = tmp_path / "backup"
+    result = _invoke(
+        config_path,
+        "service",
+        action,
+        "--dry-run",
+        "--no-start",
+        "--backup-dir",
+        str(backup),
+        "--artifact-dir",
+        str(tmp_path / "artifact"),
+    )
+    assert result.exit_code == 0, result.output
+    data = _json_output(result)
+    assert data[f"start_after_{action}"] is False
+    assert data["steps"] == command_steps
+    assert data["manual_steps"] == manual_steps
+    assert not backup.exists()

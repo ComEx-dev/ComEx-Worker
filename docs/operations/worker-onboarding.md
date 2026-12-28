@@ -323,8 +323,9 @@ uv run comex-worker worker scale dev-worker-1 2
 running. `worker drain` finishes active tasks and stops the worker. `worker
 scale` persists and applies a concurrency override within host capacity limits.
 On service-managed hosts, prefer the OS service controls. If `worker start`
-reports that the running supervisor does not recognize a new `workers[]`
-entry, [restart the supervisor](runbook.md#8-daily-operations) before retrying.
+or `worker restart` reports that the running supervisor does not recognize a
+new `workers[]` entry, [restart the supervisor](runbook.md#8-daily-operations)
+before retrying.
 
 ### Workflow and task state
 

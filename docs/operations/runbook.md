@@ -191,11 +191,14 @@ Lifecycle scripts (all accept `-Instance`): `start-service.ps1`,
 excluded; pass `--artifact-dir` to snapshot the installed artifact) and
 restarts; use `--no-start` to replace the installed artifact/config between
 stop/backup and start. `service rollback --backup-dir <path>` restores
-config/state (and artifact when `--artifact-dir` was backed up) and restarts.
-The CLI runs `doctor` after restart and exits non-zero when unhealthy; Event
-Log and doctor checks cover service state,
-account privilege, DPAPI protect/unprotect, ACLs, CA bundle, Event Log source
-and sibling instance preflight.
+config/state (and artifact when `--artifact-dir` was backed up) and restarts,
+or leaves the service stopped with `--no-start`. With `--dry-run --no-start`,
+`steps` lists only what the command would do; `manual_steps` lists follow-up
+work before returning the service to operation.
+The CLI runs `doctor` after an automatic restart and exits non-zero when
+unhealthy. Event Log and doctor checks cover service state, account privilege,
+DPAPI protect/unprotect, ACLs, CA bundle, Event Log source and sibling instance
+preflight.
 Set `COMEX_WORKER_PASSWORD`/`COMEX_SQL_PASSWORD` for the service environment
 (machine environment via approved configuration) or switch to `file:`/`dpapi:`
 refs. Reboot and sign-in as the service account must show the service automatic
@@ -556,12 +559,12 @@ desired-state overrides. `scale` persists the concurrency override and restarts
 the worker; capacity is checked against `max_concurrent_tasks`. Restore by
 scaling back or editing config (for persistent overrides, scale).
 
-If `worker start` reports `E_CONFLICT` because a newly added `workers[]` entry
-is not recognized by the running supervisor, restart the supervisor to load
-`config.yaml`, then retry `worker start`. Use `comex-worker service restart`
-for an OS service, restart the container for Docker, or stop the manually
-launched supervisor before retrying. Restarting only an individual worker
-with `worker restart` does not reload the supervisor configuration.
+If `worker start` or `worker restart` reports `E_CONFLICT` because a newly
+added `workers[]` entry is not recognized by the running supervisor, restart
+the supervisor to load `config.yaml`, then retry the worker command. Use
+`comex-worker service restart` for an OS service, restart the container for
+Docker, or stop the manually launched supervisor before retrying. Restarting
+only an individual worker does not reload the supervisor configuration.
 
 Put the global `--json` before the command for machine-readable output (for
 example, `comex-worker --json doctor`). Invalid command-line arguments in this

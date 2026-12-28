@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 from typer.testing import CliRunner
 
 from comex_worker.cli.app import app
@@ -15,8 +16,11 @@ from comex_worker.supervisor.supervisor import Supervisor
 from tests.helpers import env_for_config, free_port, write_project
 
 
-async def test_worker_start_guides_restart_after_worker_add(tmp_path: Path) -> None:
-    """Worker start distinguishes a newly added runtime worker from an unknown id."""
+@pytest.mark.parametrize("action", ["start", "restart"])
+async def test_worker_lifecycle_guides_supervisor_reload_after_worker_add(
+    tmp_path: Path, action: str
+) -> None:
+    """The registered-worker CLI audit requires reload guidance for stale supervisor config."""
 
     def allow_second_worker(raw: dict[str, Any]) -> None:
         raw["supervisor"]["max_workers"] = 2
@@ -32,8 +36,8 @@ async def test_worker_start_guides_restart_after_worker_add(tmp_path: Path) -> N
     env = env_for_config(config_path)
     await server.start()
     try:
-        start = ["worker", "start", "dev-worker-2"]
-        unknown = await asyncio.to_thread(runner.invoke, app, ["--json", *start], env=env)
+        command = ["worker", action, "dev-worker-2"]
+        unknown = await asyncio.to_thread(runner.invoke, app, ["--json", *command], env=env)
         assert unknown.exit_code == 4, unknown.output
         assert json.loads(unknown.output)["error"]["code"] == "E_NOT_FOUND"
 
@@ -56,7 +60,7 @@ async def test_worker_start_guides_restart_after_worker_add(tmp_path: Path) -> N
         )
         assert added.exit_code == 0, added.output
 
-        result = await asyncio.to_thread(runner.invoke, app, ["--json", *start], env=env)
+        result = await asyncio.to_thread(runner.invoke, app, ["--json", *command], env=env)
         assert result.exit_code == 5, result.output
         payload = json.loads(result.output)
         assert payload["ok"] is False
@@ -64,9 +68,9 @@ async def test_worker_start_guides_restart_after_worker_add(tmp_path: Path) -> N
         message = payload["error"]["message"]
         assert "dev-worker-2" in message
         assert "Restart the supervisor" in message
-        assert "retry 'comex-worker worker start'" in message
+        assert f"retry 'comex-worker worker {action}'" in message
 
-        human = await asyncio.to_thread(runner.invoke, app, start, env=env)
+        human = await asyncio.to_thread(runner.invoke, app, command, env=env)
         assert human.exit_code == 5, human.output
         assert "Restart the supervisor" in " ".join(human.stderr.split())
     finally:

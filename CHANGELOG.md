@@ -9,8 +9,15 @@ a Changelog and the project uses semantic versioning.
 
 - Commands invoked with the global `--json` flag now return a JSON validation
   error for invalid CLI arguments, without echoing submitted values.
-- `worker start` now tells operators to restart a running supervisor that
-  has not loaded a newly added runtime worker, instead of returning `E_NOT_FOUND`.
+- `worker start` and `worker restart` now tell operators to restart a running
+  supervisor that has not loaded a newly added worker, instead of returning
+  `E_NOT_FOUND`.
+- Windows `service upgrade` and `service rollback` with `--no-start` separate
+  command steps from manual follow-up work in their plans.
+- CLI help no longer advertises reserved top-level `start`, `stop` and `restart`
+  commands or the retired `worker register` command. Direct invocations still
+  return migration guidance, and `worker register` now points to active server
+  enrollment via `comex-worker register`.
 
 ## [0.4.7] - 2026-12-28
 

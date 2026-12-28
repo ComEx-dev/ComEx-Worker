@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -95,25 +96,22 @@ def test_registration_validation_does_not_touch_config(tmp_path: Path) -> None:
     assert config_path.read_text(encoding="utf-8") == before
 
 
-def test_top_level_help_presents_target_command_set(tmp_path: Path) -> None:
-    result = runner.invoke(app, ["--help"])
-    assert result.exit_code == 0
-    for command in (
-        "register",
-        "unregister",
-        "start",
-        "stop",
-        "restart",
-        "status",
-        "list",
-        "doctor",
-    ):
-        assert command in result.output
-    assert "not active" in result.output
-    worker_help = runner.invoke(app, ["worker", "--help"])
-    assert worker_help.exit_code == 0
-    assert "add" in worker_help.output
-    assert "Retired" in worker_help.output
+@pytest.mark.parametrize(
+    ("group", "active", "inactive"),
+    [
+        ((), {"register", "unregister", "status", "list", "doctor"}, {"start", "stop", "restart"}),
+        (("worker",), {"add", "start", "stop", "restart"}, {"register"}),
+    ],
+)
+def test_help_lists_active_commands_not_compatibility_stubs(
+    group: tuple[str, ...], active: set[str], inactive: set[str]
+) -> None:
+    """The registered-worker CLI audit found inactive commands in command discovery."""
+    result = runner.invoke(app, [*group, "--help"])
+    assert result.exit_code == 0, result.output
+    commands = set(re.findall(r"(?m)^[ \t]*[|│] ([a-z][a-z-]*)[ \t]+", result.output))
+    assert active <= commands
+    assert commands.isdisjoint(inactive)
 
 
 def test_reserved_top_level_commands_fail_without_side_effects(tmp_path: Path) -> None:
@@ -145,9 +143,9 @@ def test_retired_worker_register_does_not_touch_config(tmp_path: Path) -> None:
     assert payload["ok"] is False
     assert payload["error"]["code"] == "E_VALIDATION"
     message = payload["error"]["message"]
-    assert "worker add" in message
+    assert "use 'comex-worker worker add worker-a' for the local list" in message
     assert "retired" in message
-    assert "not active yet" in message
+    assert "use 'comex-worker register' for server enrollment" in message
     assert config_path.read_text(encoding="utf-8") == before
 
 

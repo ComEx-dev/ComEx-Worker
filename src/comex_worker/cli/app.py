@@ -690,7 +690,7 @@ def rotate(
         _rotate_workers(ctx, config, worker, timeout)
 
 
-@app.command()
+@app.command(hidden=True)
 def start(
     ctx: typer.Context,
     instance: str | None = typer.Option(
@@ -702,7 +702,7 @@ def start(
     _reserved(ctx, "start", "'comex-worker worker start'")
 
 
-@app.command()
+@app.command(hidden=True)
 def stop(
     ctx: typer.Context,
     instance: str | None = typer.Option(
@@ -714,7 +714,7 @@ def stop(
     _reserved(ctx, "stop", "'comex-worker worker stop'")
 
 
-@app.command()
+@app.command(hidden=True)
 def restart(
     ctx: typer.Context,
     instance: str | None = typer.Option(
@@ -1079,12 +1079,12 @@ def _worker_action(
                     json_body=body,
                 )
             except ComexError as exc:
-                if action != "start" or exc.code != ErrorCode.NOT_FOUND:
+                if action not in ("start", "restart") or exc.code != ErrorCode.NOT_FOUND:
                     raise
                 raise ConflictError(
                     f"Worker {target!r} is configured but not recognized by the running supervisor. "
                     "Restart the supervisor to load the updated configuration, then retry "
-                    "'comex-worker worker start'. For an OS service, use 'comex-worker service restart'.",
+                    f"'comex-worker worker {action}'. For an OS service, use 'comex-worker service restart'.",
                     diagnostic_ref=exc.diagnostic_ref,
                 ) from exc
             worker = response.get("worker") if isinstance(response, dict) else None
@@ -1486,17 +1486,17 @@ def update_worker_add(
         emit(ctx, data, render)
 
 
-@worker_app.command("register")
+@worker_app.command("register", hidden=True)
 def worker_register(
     ctx: typer.Context,
     worker_id: str = typer.Argument(..., help="Retired local-list alias; use 'worker add'."),
 ) -> None:
-    """Retired: use 'worker add' for the local list; top-level 'register' enrollment is not active."""
+    """Retired: use 'worker add' for the local list or 'comex-worker register' to enroll."""
     with error_boundary(ctx):
         raise RequestValidationError(
             "'comex-worker worker register' is retired and no longer changes the local worker list; "
-            f"use 'comex-worker worker add {worker_id}' for the local list. "
-            "Top-level 'comex-worker register' is reserved for server enrollment and is not active yet. "
+            f"use 'comex-worker worker add {worker_id}' for the local list or "
+            "use 'comex-worker register' for server enrollment. "
             "No credential or configuration was changed."
         )
 
