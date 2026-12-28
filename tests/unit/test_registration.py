@@ -7,7 +7,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
@@ -28,7 +28,10 @@ from comex_worker.core.errors import (
 )
 from comex_worker.credentials.store import CredentialRecord, CredentialStore, fingerprint_for
 from comex_worker.registration.client import RegistrationClient
-from comex_worker.registration.enroll import build_enrollment_request
+from comex_worker.registration.enroll import (
+    build_enrollment_request,
+    verification_uri_with_name,
+)
 from comex_worker.registration.models import EnrollmentRequest, EnrollmentSession
 from tests.helpers import slot_credential_path, write_project
 
@@ -38,6 +41,22 @@ DEVICE_SECRET = "es_" + "A" * 43
 API_KEY = "cw_" + "B" * 43
 USER_CODE = "ABCD-EFGH"
 VERIFICATION_URI = f"https://conductor.hecvncomex.com/workers/register?code={USER_CODE}"
+
+
+def test_verification_uri_with_name_round_trips_special_characters() -> None:
+    name = 'Sales Ops & "APAC" / #1'
+    uri = verification_uri_with_name(VERIFICATION_URI, name)
+    assert uri == (
+        "https://conductor.hecvncomex.com/workers/register"
+        "?code=ABCD-EFGH&name=Sales+Ops+%26+%22APAC%22+%2F+%231"
+    )
+    parts = urlsplit(uri)
+    assert f"{parts.scheme}://{parts.netloc}{parts.path}" == (
+        "https://conductor.hecvncomex.com/workers/register"
+    )
+    assert parse_qs(parts.query) == {"code": [USER_CODE], "name": [name]}
+    assert verification_uri_with_name(VERIFICATION_URI, None) == VERIFICATION_URI
+    assert verification_uri_with_name(VERIFICATION_URI, "") == VERIFICATION_URI
 
 
 def exchange_payload(**overrides: Any) -> dict[str, Any]:

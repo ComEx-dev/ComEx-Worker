@@ -9,6 +9,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import yaml
 from pydantic import ValidationError
@@ -213,6 +214,15 @@ def _open_browser(url: str) -> bool:
         return False
 
 
+def verification_uri_with_name(uri: str, name: str | None) -> str:
+    if not name:
+        return uri
+    parts = urlsplit(uri)
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    query["name"] = name
+    return urlunsplit(parts._replace(query=urlencode(query)))
+
+
 def enroll_worker(
     config: AppConfig,
     *,
@@ -261,7 +271,9 @@ def enroll_worker(
         (display or _default_display)(session)
         if not headless:
             try:
-                (opener or _open_browser)(session.verification_uri)
+                (opener or _open_browser)(
+                    verification_uri_with_name(session.verification_uri, request.name)
+                )
             except Exception:
                 pass
         active_client.wait_for_ready(session, deadline=deadline)

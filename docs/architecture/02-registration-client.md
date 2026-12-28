@@ -149,7 +149,9 @@ own config and state dir. [P]
 
 - Interactive: print `verification_uri` (includes `?code=<user_code>`) and
   `user_code`, then attempt to open the URL with the platform browser unless
-  `--no-browser`/`--headless`; browser failures are non-fatal. [P]
+  `--no-browser`/`--headless`; browser failures are non-fatal. The browser URL
+  appends the resolved enrollment name as a URL-encoded, non-secret `name`
+  query parameter. [P]
 - Headless: print URL and code; poll until expiry/approval. No Access login is
   attempted on the worker host. [V] contract §1 / [P]
 - The CLI displays the server-provided URL verbatim and never adds secrets to

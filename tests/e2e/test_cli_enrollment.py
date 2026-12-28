@@ -5,7 +5,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import yaml
@@ -272,7 +272,10 @@ def test_cli_register_prompts_for_worker_name_then_opens_browser(
     assert result.exit_code == 0, result.output
     request_call = fake_registration.operations("request")[0]
     assert request_call["body"]["name"] == "Prompted Worker"
-    assert browser_calls == [VERIFICATION_URI]
+    assert len(browser_calls) == 1
+    assert browser_calls[0] == (f"{VERIFICATION_URI}&name=Prompted+Worker")
+    opened = urlsplit(browser_calls[0])
+    assert parse_qs(opened.query) == {"code": [USER_CODE], "name": ["Prompted Worker"]}
 
 
 def test_cli_register_name_argument_skips_prompt(
