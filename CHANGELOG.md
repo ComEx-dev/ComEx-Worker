@@ -10,6 +10,7 @@ a Changelog and the project uses semantic versioning.
 - Applied pinned Ruff formatting to the doctor and unregister endpoint tests.
 - Make the doctor integration test for an unreachable gateway independent of
   operating-system connection refusal timing.
+- Isolate the default state-directory test from the Windows runner's user profile.
 
 ## [0.4.0] - 2026-12-28
 
