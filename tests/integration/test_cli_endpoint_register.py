@@ -193,7 +193,9 @@ def _exchange_payload() -> dict[str, Any]:
     }
 
 
-def _project(tmp_path: Path, gateway: FakeGateway) -> tuple[Path, Path]:
+def _project(
+    tmp_path: Path, gateway: FakeGateway, *, task_types: tuple[str, ...] | None = None
+) -> tuple[Path, Path]:
     base_credential_path = (tmp_path / "credentials" / "credential.json").resolve()
     credential_path = slot_credential_path(base_credential_path)
 
@@ -203,6 +205,8 @@ def _project(tmp_path: Path, gateway: FakeGateway) -> tuple[Path, Path]:
         raw["conductor"]["credential_ref"] = f"file:{base_credential_path}"
         raw["conductor"]["auth_mode"] = "basic"
         raw.setdefault("registration", {})["base_url"] = f"{gateway.origin}/registration"
+        if task_types is not None:
+            raw["workers"][0]["task_types"] = list(task_types)
 
     return write_project(tmp_path, mutate=mutate), credential_path
 
@@ -755,3 +759,86 @@ def test_register_rejects_endpoint_failures(
         "/registration/v1/exchange",
         f"/api/tasks/poll/batch/{TASK_TYPE}",
     ]
+
+
+@pytest.mark.parametrize(
+    ("status", "response", "expected_code", "expected_exit", "policy_mismatch"),
+    [
+        pytest.param(
+            403,
+            {"error": {"code": "TASK_TYPE_NOT_ALLOWED", "message": "Task type not allowed"}},
+            "E_AUTHORIZATION",
+            3,
+            True,
+            id="narrower-approval",
+        ),
+        pytest.param(
+            403,
+            {"error": {"code": "WORKER_NOT_ACTIVE", "message": "Worker is not active"}},
+            "E_AUTHORIZATION",
+            3,
+            False,
+            id="inactive-worker",
+        ),
+        pytest.param(
+            403, {"message": "Forbidden"}, "E_AUTHORIZATION", 3, False, id="native-forbidden"
+        ),
+        pytest.param(
+            401, {"message": "Invalid API key in request"}, "E_AUTH", 6, False, id="native-401"
+        ),
+    ],
+)
+def test_issue_22_register_probe_failure_guides_only_task_policy_mismatch(
+    status: int,
+    response: dict[str, Any],
+    expected_code: str,
+    expected_exit: int,
+    policy_mismatch: bool,
+    tmp_path: Path,
+    gateway: FakeGateway,
+) -> None:
+    approved_task_type = "comex.sql.extract"
+    config_path, credential_path = _project(
+        tmp_path, gateway, task_types=(TASK_TYPE, approved_task_type)
+    )
+    original_config = config_path.read_bytes()
+    gateway.handlers = {
+        ("POST", "/registration/v1/request"): lambda _: (201, _request_payload(), {}),
+        ("POST", "/registration/v1/status"): lambda _: (200, _status_payload(), {}),
+        ("POST", "/registration/v1/exchange"): lambda _: (200, _exchange_payload(), {}),
+        ("GET", f"/api/tasks/poll/batch/{TASK_TYPE}"): lambda _: (status, response, {}),
+    }
+    if policy_mismatch:
+        gateway.handlers[("GET", f"/api/tasks/poll/batch/{approved_task_type}")] = lambda _: (
+            200,
+            [],
+            {},
+        )
+
+    result = _invoke(config_path)
+
+    assert result.exit_code == expected_exit, result.output
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is False
+    error = payload["error"]
+    assert error["code"] == expected_code
+    assert error["retryable"] is False
+    message = error["message"]
+    if policy_mismatch:
+        assert f"task type '{TASK_TYPE}' was not approved" in message
+        assert "The enrollment exchange succeeded and cannot be repeated" in message
+        assert "workers[].task_types" in message
+        assert f"revoke worker {WORKER_ID} in Worker Management" in message
+        assert "then run 'comex-worker register' for a fresh enrollment" in message
+    else:
+        assert "new API key" in message
+        assert "fresh enrollment" not in message
+    assert not credential_path.exists()
+    assert config_path.read_bytes() == original_config
+    assert API_KEY not in result.output
+    assert DEVICE_SECRET not in result.output
+    request, status_call, exchange, probe = gateway.requests
+    assert request["body"]["requested_task_types"] == [approved_task_type, TASK_TYPE]
+    _assert_enrollment_secret_call(status_call, "status")
+    _assert_enrollment_secret_call(exchange, "exchange")
+    _assert_poll_call(probe)

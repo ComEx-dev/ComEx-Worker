@@ -588,6 +588,22 @@ returns 1 for any failed check.
 
 ## 10. Credential rotation, backup and recovery
 
+#### Enrollment verification after narrower approval
+
+`comex-worker register` exchanges the enrollment once, then verifies the new
+key with a count-zero poll for the first task type of the first configured
+worker. If approval omitted that task type, the gateway returns
+`403 TASK_TYPE_NOT_ALLOWED`. The CLI exits with `E_AUTHORIZATION` (3) without
+installing the credential or changing the config. The exchange already consumed
+the enrollment, so do not reuse it.
+
+1. Align `workers[].task_types` with the approved policy, or arrange approval
+   for the task types this instance needs.
+2. Ask an administrator to revoke the server-side worker in Worker Management
+   using the worker ID from the error. Local `unregister` cannot revoke it
+   because the new key was not installed.
+3. Run `comex-worker register` for a fresh enrollment.
+
 #### API-key rotation and unregister
 
 - With multiple `workers[]` slots, pass `--worker SLOT` to `register --rotate` and `unregister`; without `--worker`, `comex-worker register` enrolls every configured slot.

@@ -11,6 +11,10 @@ a Changelog and the project uses semantic versioning.
 - Make the doctor integration test for an unreachable gateway independent of
   operating-system connection refusal timing.
 - Isolate the default state-directory test from the Windows runner's user profile.
+- `comex-worker register` now identifies the unapproved task type when the
+  post-exchange probe returns `403 TASK_TYPE_NOT_ALLOWED`. It explains how to
+  align local task types with approval, revoke the server-side worker, and
+  enroll again without installing the new credential or changing config.
 
 ## [0.4.1] - 2026-12-28
 

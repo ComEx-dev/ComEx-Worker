@@ -39,6 +39,12 @@ from comex_worker.registration.models import (
 from comex_worker.security.tls import build_ssl_context
 
 
+class VerificationTaskTypeNotAllowed(AuthorizationError):
+    def __init__(self, message: str, *, task_type: str) -> None:
+        super().__init__(message)
+        self.task_type = task_type
+
+
 class RegistrationClient:
     """Synchronous HTTPS/1.1 enrollment client against the worker registration API."""
 
@@ -691,10 +697,14 @@ class RegistrationClient:
                 "the current credential record was kept."
             )
         if response.status_code == 403:
-            raise AuthorizationError(
+            message = (
                 "The new API key was denied during verification (HTTP 403); "
                 "the current credential record was kept."
             )
+            code, _, _ = self._error_info(response)
+            if code == "TASK_TYPE_NOT_ALLOWED":
+                raise VerificationTaskTypeNotAllowed(message, task_type=resolved_task_type)
+            raise AuthorizationError(message)
         self._raise_http_error(response, operation="New API key verification")
 
     def unregister(
