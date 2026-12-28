@@ -53,6 +53,7 @@ from comex_worker.core.errors import (
     ComexError,
     ConfigError,
     ConflictError,
+    ErrorCode,
     NotFoundError,
     RequestValidationError,
     SqlPolicyError,
@@ -1070,12 +1071,22 @@ def _worker_action(
         targets = require_worker(config, worker_id)
         results: list[dict[str, Any]] = []
         for target in targets:
-            response = control_request(
-                config,
-                "POST",
-                f"/workers/{target}/{action}",
-                json_body=body,
-            )
+            try:
+                response = control_request(
+                    config,
+                    "POST",
+                    f"/workers/{target}/{action}",
+                    json_body=body,
+                )
+            except ComexError as exc:
+                if action != "start" or exc.code != ErrorCode.NOT_FOUND:
+                    raise
+                raise ConflictError(
+                    f"Worker {target!r} is configured but not recognized by the running supervisor. "
+                    "Restart the supervisor to load the updated configuration, then retry "
+                    "'comex-worker worker start'. For an OS service, use 'comex-worker service restart'.",
+                    diagnostic_ref=exc.diagnostic_ref,
+                ) from exc
             worker = response.get("worker") if isinstance(response, dict) else None
             if isinstance(worker, dict):
                 results.append(worker)

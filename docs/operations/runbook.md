@@ -556,6 +556,13 @@ desired-state overrides. `scale` persists the concurrency override and restarts
 the worker; capacity is checked against `max_concurrent_tasks`. Restore by
 scaling back or editing config (for persistent overrides, scale).
 
+If `worker start` reports `E_CONFLICT` because a newly added `workers[]` entry
+is not recognized by the running supervisor, restart the supervisor to load
+`config.yaml`, then retry `worker start`. Use `comex-worker service restart`
+for an OS service, restart the container for Docker, or stop the manually
+launched supervisor before retrying. Restarting only an individual worker
+with `worker restart` does not reload the supervisor configuration.
+
 Put the global `--json` before the command for machine-readable output (for
 example, `comex-worker --json doctor`). Invalid command-line arguments in this
 mode use the JSON error envelope with `E_VALIDATION` and exit code 2. Run the
