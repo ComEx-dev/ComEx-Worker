@@ -68,7 +68,10 @@ def test_init_scaffold_and_config_validate(tmp_path: Path) -> None:
     config_path = Path(payload["data"]["config"])
     assert config_path.is_file()
     assert config_path == tmp_path / ".comex" / "config.yaml"
-    assert "base_url: https://worker.hecvncomex.com/api" in config_path.read_text(encoding="utf-8")
+    raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert raw["conductor"]["base_url"] == "https://worker.hecvncomex.com/api"
+    capacity = {"max_workers": 8, "max_concurrent_tasks": 32, "max_sql_connections": 32}
+    assert {key: raw["supervisor"][key] for key in capacity} == capacity
     assert (tmp_path / ".comex" / "queries" / "demo_sales_extract.yaml").is_file()
     assert (tmp_path / ".comex" / "state" / "host.json").is_file()
     validate = _invoke(config_path, "config", "validate")

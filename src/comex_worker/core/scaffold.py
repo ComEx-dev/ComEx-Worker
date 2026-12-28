@@ -8,6 +8,7 @@ from typing import Any
 
 import yaml
 
+from comex_worker.core.config import SupervisorConfig
 from comex_worker.core.constants import CANONICAL_SERVER_URL, default_config_path
 from comex_worker.core.errors import ConflictError
 from comex_worker.core.identity import load_or_create_host_identity
@@ -51,6 +52,7 @@ def dev_config(
     default_id, default_name = default_worker_identity()
     configured_worker_id = worker_id or default_id
     configured_worker_name = worker_name or (configured_worker_id if worker_id else default_name)
+    supervisor_defaults = SupervisorConfig()
     return {
         "schema_version": 1,
         "host": {
@@ -61,9 +63,9 @@ def dev_config(
             "queries_dir": str(queries_dir),
         },
         "supervisor": {
-            "max_workers": 2,
-            "max_concurrent_tasks": 4,
-            "max_sql_connections": 4,
+            "max_workers": supervisor_defaults.max_workers,
+            "max_concurrent_tasks": supervisor_defaults.max_concurrent_tasks,
+            "max_sql_connections": supervisor_defaults.max_sql_connections,
             "heartbeat_interval_seconds": 2.0,
             "heartbeat_stale_seconds": 10.0,
             "shutdown_timeout_seconds": 30.0,

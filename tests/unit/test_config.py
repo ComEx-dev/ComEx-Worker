@@ -155,6 +155,20 @@ def test_capacity_limits_are_enforced_at_config_load(tmp_path: Path) -> None:
         load_config(_write_raw(tmp_path, raw))
 
 
+def test_scaffold_worker_cap_accepts_eight_and_rejects_nine(tmp_path: Path) -> None:
+    raw = dev_config(tmp_path)
+    workers = [
+        {**raw["workers"][0], "id": f"sales-worker-{i}", "name": f"Sales Worker {i}"}
+        for i in range(1, 10)
+    ]
+    raw["workers"] = workers[:8]
+    assert len(load_config(_write_raw(tmp_path, raw)).workers) == 8
+
+    raw["workers"].append(workers[8])
+    with pytest.raises(ConfigError, match=r"configured workers exceed supervisor\.max_workers"):
+        load_config(_write_raw(tmp_path, raw))
+
+
 def test_worker_unknown_task_type_and_policy_mismatch_rejected(tmp_path: Path) -> None:
     raw = dev_config(tmp_path)
     raw["workers"][0]["task_types"].append("comex.unknown.task")

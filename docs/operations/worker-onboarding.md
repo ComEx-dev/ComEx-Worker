@@ -55,7 +55,11 @@ cp config/examples/production.yaml ~/.comex/config.yaml
 ```
 
 `init` always writes `~/.comex/config.yaml`; there is no runtime config-path
-override. Edit at least:
+override. New scaffolds set `supervisor.max_workers: 8`, a cap on `workers[]`,
+not a minimum. The separate limits `max_concurrent_tasks` and
+`max_sql_connections` both default to 32 in new scaffolds.
+
+For production, edit at least:
 
 - `host.environment: production`, `host.state_dir`, `host.queries_dir` and
   `host.service_account` (must match the account used by the service);
