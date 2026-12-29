@@ -17,6 +17,7 @@ from pydantic import ValidationError
 
 from comex_worker import __version__
 from comex_worker.core.config import AppConfig, WorkerConfig, load_config
+from comex_worker.core.constants import KNOWN_TASK_TYPES
 from comex_worker.core.errors import (
     AuthorizationError,
     ConfigError,
@@ -46,9 +47,11 @@ _HOSTNAME_CLEAN_RE = re.compile(r"[^A-Za-z0-9._-]")
 _WORKER_ROUTE_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,31}$")
 
 
-def worker_credential_route_id(worker: WorkerConfig, name: str | None) -> str:
-    if name is None:
+def worker_credential_route_id(worker: WorkerConfig | None, name: str | None) -> str:
+    if worker is not None and name is None:
         return worker.id
+    if name is None:
+        name = "worker"
     if _WORKER_ROUTE_RE.fullmatch(name):
         return name
     slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:19] or "worker"
@@ -91,10 +94,12 @@ def _safe_hostname() -> str:
     return cleaned or "localhost"
 
 
-def resolve_worker(config: AppConfig, worker_id: str | None) -> WorkerConfig:
+def resolve_worker(config: AppConfig, worker_id: str | None) -> WorkerConfig | None:
     if worker_id is None:
         if len(config.workers) == 1:
             return config.workers[0]
+        if not config.workers:
+            return None
         raise RequestValidationError(
             "Configuration defines multiple workers; select one with --worker WORKER_ID"
         )
@@ -109,6 +114,10 @@ def resolve_worker_route(
 ) -> tuple[WorkerConfig | None, str]:
     if worker_id is None:
         worker = resolve_worker(config, None)
+        if worker is None:
+            raise RequestValidationError(
+                "No workers are configured; run 'comex-worker register' first"
+            )
         return worker, worker.id
     for worker in config.workers:
         if worker.id == worker_id:
@@ -126,8 +135,10 @@ def build_enrollment_request(
     hostname = _safe_hostname()
     if worker is not None:
         task_types = sorted(set(worker.task_types))
-    else:
+    elif config.workers:
         task_types = sorted({task for item in config.workers for task in item.task_types})
+    else:
+        task_types = list(KNOWN_TASK_TYPES)
     resolved_name = _safe_worker_name(config, hostname, worker, name)
     if (
         name is None
@@ -238,11 +249,12 @@ def update_registration_worker_id(
 def update_enrolled_worker_config(
     config: AppConfig,
     *,
-    worker: WorkerConfig,
+    worker: WorkerConfig | None,
     route_worker_id: str,
     worker_name: str,
     server_worker_id: str,
     store_path: Path,
+    task_types: list[str] | None = None,
 ) -> tuple[bool, str | None]:
     path = config.source_path
     if path is None:
@@ -258,6 +270,8 @@ def update_enrolled_worker_config(
                 "Configuration root must be a mapping; credential was installed but not referenced",
             )
         workers = raw.get("workers")
+        if workers is None and worker is None:
+            workers = []
         if not isinstance(workers, list):
             return (
                 False,
@@ -271,7 +285,21 @@ def update_enrolled_worker_config(
             ),
             None,
         )
-        if existing is not None:
+        if worker is None:
+            entry = WorkerConfig.model_validate(
+                {
+                    "id": route_worker_id,
+                    "name": worker_name,
+                    "task_types": task_types or list(KNOWN_TASK_TYPES),
+                    "resources": [],
+                    "policies": {},
+                }
+            ).model_dump(exclude_none=True)
+            if existing is not None:
+                existing.update(entry)
+            else:
+                workers.append(entry)
+        elif existing is not None:
             existing["name"] = worker_name
         else:
             if not any(isinstance(item, dict) and item.get("id") == worker.id for item in workers):
@@ -283,6 +311,7 @@ def update_enrolled_worker_config(
             entry = worker.model_dump(exclude_none=True)
             entry.update({"id": route_worker_id, "name": worker_name})
             workers.append(entry)
+        raw["workers"] = workers
         if len(workers) == 1:
             registration = raw.get("registration")
             if registration is None:
@@ -342,7 +371,10 @@ def enroll_worker(
     if timeout_seconds is not None and timeout_seconds <= 0:
         raise RequestValidationError("--timeout must be a positive number of seconds")
     worker = resolve_worker(config, worker_id)
-    route_worker_id = worker_credential_route_id(worker, name)
+    request = build_enrollment_request(config, worker=worker, name=name)
+    route_worker_id = worker_credential_route_id(
+        worker, name if worker is not None else request.name
+    )
     credential_store = store or CredentialStore.default(config, worker_id=route_worker_id)
     lock = InstanceLock(config.host.state_dir / "registration.lock")
     if not lock.acquire():
@@ -354,7 +386,7 @@ def enroll_worker(
     session: EnrollmentSession | None = None
     try:
         if credential_store.read() is not None:
-            if route_worker_id == worker.id:
+            if worker is not None and route_worker_id == worker.id:
                 raise ConflictError(
                     f"A credential is already installed for worker {worker.id!r}; "
                     f"run 'comex-worker unregister --worker {worker.id}' then "
@@ -365,7 +397,6 @@ def enroll_worker(
             raise ConflictError(
                 f"A credential is already installed for worker name {name!r}; use a new worker name"
             )
-        request = build_enrollment_request(config, worker=worker, name=name)
         response = active_client.request_enrollment(request)
         session = EnrollmentSession(
             enrollment_id=response.enrollment_id,
@@ -391,7 +422,15 @@ def enroll_worker(
         active_client.wait_for_ready(session, deadline=deadline)
         exchange = active_client.exchange_once(session)
         try:
-            active_client.verify_api_key(exchange.worker_id, exchange.api_key)
+            active_client.verify_api_key(
+                exchange.worker_id,
+                exchange.api_key,
+                task_type=(
+                    worker.task_types[0]
+                    if worker is not None and worker.task_types
+                    else request.requested_task_types[0]
+                ),
+            )
         except VerificationTaskTypeNotAllowed as exc:
             raise AuthorizationError(
                 f"The configured task type '{exc.task_type}' was not approved "
@@ -417,10 +456,11 @@ def enroll_worker(
             worker_name=request.name,
             server_worker_id=record.worker_id,
             store_path=credential_store.path,
+            task_types=list(request.requested_task_types),
         )
         result: dict[str, Any] = {
             "enrolled": True,
-            "worker": worker.id,
+            "worker": worker.id if worker is not None else route_worker_id,
             "worker_name": request.name,
             "name": exchange.name,
             "worker_id": record.worker_id,

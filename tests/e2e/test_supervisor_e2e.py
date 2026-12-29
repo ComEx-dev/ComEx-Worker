@@ -14,6 +14,7 @@ from typing import Any
 import httpx
 import psutil
 import pytest
+import yaml
 
 from comex_worker.core.config import load_config
 from comex_worker.core.constants import (
@@ -123,20 +124,17 @@ def test_supervisor_restart_loads_new_worker_without_reviving_stopped_worker(
                     )
                 assert response.status_code == 401
 
-                added = _run_cli(
-                    config_path,
-                    "worker",
-                    "add",
-                    "--id",
-                    "dev-worker-3",
-                    "--task",
-                    "comex.worker.healthcheck",
-                    "--resource",
-                    "demo-sales",
-                    "--policy",
-                    "demo-sales=demo-read",
+                raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+                raw["workers"].append(
+                    {
+                        "id": "dev-worker-3",
+                        "name": "Development Worker 3",
+                        "task_types": ["comex.worker.healthcheck"],
+                        "resources": ["demo-sales"],
+                        "policies": {"demo-sales": "demo-read"},
+                    }
                 )
-                assert added.returncode == 0, added.stdout + added.stderr
+                config_path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
 
                 stopped = _run_cli_text(config_path, "worker", "stop")
                 assert stopped.returncode == 0, stopped.stdout + stopped.stderr

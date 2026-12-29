@@ -46,6 +46,7 @@ from comex_worker.observability.tracing import TracingHandle
 from comex_worker.registry.store import Registry
 from comex_worker.security.secrets import SecretResolver
 from comex_worker.security.templates import load_templates
+from comex_worker.security.worker_management import ManagedTemplateSource
 from comex_worker.storage.manager import StorageManager
 from comex_worker.supervisor.heartbeat import (
     HeartbeatLoop,
@@ -102,6 +103,7 @@ class WorkerRuntime:
         self.concurrency = effective_concurrency
         self.pid = pid if pid is not None else os.getpid()
         self.secrets = secrets or SecretResolver()
+        self.secrets.enable_worker_management(config, worker_id)
         self.registry = registry or Registry(config.host.state_dir / "registry.sqlite3")
         self.credential_store = CredentialStore.default(config, worker_id=worker_id)
         self.runtime_status: dict[str, Any] = {
@@ -114,8 +116,16 @@ class WorkerRuntime:
             credential_store=self.credential_store,
         )
         if executor is None:
-            queries_dir = config.host.queries_dir or (config.host.state_dir / "queries")
-            templates = load_templates(queries_dir, config.sql_policies)
+            if config.host.template_source == "worker_management":
+                source = ManagedTemplateSource(config, worker_id)
+                source.load_or_refresh()
+                template_source: ManagedTemplateSource | None = source
+                templates: Any = source
+            else:
+                queries_dir = config.host.queries_dir or (config.host.state_dir / "queries")
+                templates = load_templates(queries_dir, config.sql_policies)
+                template_source = None
+            self.template_source = template_source
             storage = StorageManager(config, self.secrets)
             self.executor = TaskExecutor(
                 config,
@@ -131,6 +141,7 @@ class WorkerRuntime:
         else:
             self.executor = executor
             self.executor.runtime_status = self.runtime_status
+            self.template_source = None
         self._drain_event = asyncio.Event()
         self._slot_event = asyncio.Event()
         self._drain_requested = False
@@ -155,6 +166,7 @@ class WorkerRuntime:
         self._conductor_heartbeat_task: asyncio.Task[None] | None = None
         self._reporter_task: asyncio.Task[None] | None = None
         self._maintenance_task: asyncio.Task[None] | None = None
+        self._template_refresh_task: asyncio.Task[None] | None = None
         self.tracing = TracingHandle(config.tracing)
 
     # ---- Public control ---------------------------------------------------
@@ -234,6 +246,8 @@ class WorkerRuntime:
         self._start_conductor_heartbeat()
         self._reporter_task = asyncio.create_task(self._pending_reporter_loop())
         self._maintenance_task = asyncio.create_task(self._maintenance_loop())
+        if self.template_source is not None:
+            self._template_refresh_task = asyncio.create_task(self._template_refresh_loop())
         poll_task = asyncio.create_task(self._poll_loop())
         drain_waiter = asyncio.create_task(self._drain_event.wait())
         try:
@@ -301,12 +315,22 @@ class WorkerRuntime:
             self._conductor_heartbeat_loop.stop()
         if self._conductor_heartbeat_task is not None and not self._conductor_heartbeat_task.done():
             self._conductor_heartbeat_task.cancel()
-        for background in (self._heartbeat_task, self._reporter_task, self._maintenance_task):
+        for background in (
+            self._heartbeat_task,
+            self._reporter_task,
+            self._maintenance_task,
+            self._template_refresh_task,
+        ):
             if background is not None and not background.done():
                 background.cancel()
         backgrounds = [
             task
-            for task in (self._heartbeat_task, self._reporter_task, self._maintenance_task)
+            for task in (
+                self._heartbeat_task,
+                self._reporter_task,
+                self._maintenance_task,
+                self._template_refresh_task,
+            )
             if task is not None
         ]
         if backgrounds:
@@ -1243,6 +1267,32 @@ class WorkerRuntime:
                 return
             except TimeoutError:
                 continue
+
+    async def _template_refresh_loop(self) -> None:
+        source = self.template_source
+        if source is None:
+            return
+        interval = float(self.config.host.template_refresh_seconds)
+        while True:
+            try:
+                await asyncio.wait_for(self._drain_event.wait(), timeout=interval)
+                return
+            except TimeoutError:
+                pass
+            try:
+                changed = await asyncio.to_thread(source.refresh)
+                if changed:
+                    logger.info("worker.templates_refreshed")
+            except asyncio.CancelledError:
+                raise
+            except ComexError as exc:
+                logger.warning(
+                    "worker.template_refresh_failed",
+                    error_code=exc.code.value,
+                    retryable=exc.retryable,
+                )
+            except Exception as exc:
+                logger.warning("worker.template_refresh_failed", error_type=type(exc).__name__)
 
     async def _maintenance_once(self) -> None:
         expired = self.registry.expired_artifacts(limit=100)

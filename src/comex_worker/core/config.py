@@ -46,7 +46,7 @@ _TASK_TYPE_RE = re.compile(r"^[a-z][a-z0-9_.-]{2,127}$")
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _TEMPLATE_ALLOW_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,127}(@[1-9][0-9]{0,5})?$")
 _PROC_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_$#@]{0,127}\.[A-Za-z_][A-Za-z0-9_$#@]{0,127}$")
-_SECRET_REF_RE = re.compile(r"^(env|file|systemd|dpapi):\S+$")
+_SECRET_REF_RE = re.compile(r"^(env|file|systemd|dpapi):\S+$|^wm:[a-z][a-z0-9_-]{0,63}$")
 _CREDENTIAL_REF_RE = re.compile(r"^(credential|file|systemd|dpapi):\S+$")
 
 
@@ -136,6 +136,9 @@ class HostConfig(BaseModel):
     environment: Environment = "production"
     state_dir: ConfigPath = Field(default_factory=lambda: comex_home() / "state")
     queries_dir: OptionalConfigPath = None
+    template_source: Literal["local", "worker_management"] = "local"
+    template_refresh_seconds: int = Field(default=300, ge=5, le=86400)
+    managed_secret_cache_seconds: int = Field(default=60, ge=0, le=86400)
     service_account: str | None = None
     service_group: str | None = None
 
@@ -609,8 +612,8 @@ class WorkerConfig(BaseModel):
     concurrency: int = Field(default=1, ge=1, le=64)
     poll_interval_ms: int = Field(default=1000, ge=100, le=60_000)
     max_poll_interval_ms: int = Field(default=10_000, ge=100, le=300_000)
-    resources: list[str] = Field(min_length=1)
-    policies: dict[str, str] = Field(min_length=1)
+    resources: list[str] = Field(default_factory=list)
+    policies: dict[str, str] = Field(default_factory=dict)
 
     @field_validator("id")
     @classmethod
@@ -811,12 +814,12 @@ class AppConfig(BaseModel):
     registration: RegistrationConfig = Field(default_factory=RegistrationConfig)
     servers: dict[str, ConductorServerConfig] = Field(default_factory=dict)
     active_server: str | None = None
-    resources: dict[str, ResourceConfig]
-    sql_policies: dict[str, SQLPolicyConfig]
+    resources: dict[str, ResourceConfig] = Field(default_factory=dict)
+    sql_policies: dict[str, SQLPolicyConfig] = Field(default_factory=dict)
     storage: StorageConfig = Field(default_factory=StorageConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     tracing: TracingConfig = Field(default_factory=TracingConfig)
-    workers: list[WorkerConfig] = Field(min_length=1)
+    workers: list[WorkerConfig] = Field(default_factory=list)
     source_path: Path | None = Field(default=None, exclude=True)
 
     @model_validator(mode="after")

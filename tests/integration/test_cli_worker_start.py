@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from typer.testing import CliRunner
 
 from comex_worker.cli.app import app
@@ -41,24 +42,17 @@ async def test_worker_lifecycle_guides_supervisor_reload_after_worker_add(
         assert unknown.exit_code == 4, unknown.output
         assert json.loads(unknown.output)["error"]["code"] == "E_NOT_FOUND"
 
-        added = runner.invoke(
-            app,
-            [
-                "--json",
-                "worker",
-                "add",
-                "--id",
-                "dev-worker-2",
-                "--task",
-                "comex.worker.healthcheck",
-                "--resource",
-                "demo-sales",
-                "--policy",
-                "demo-sales=demo-read",
-            ],
-            env=env,
+        raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        raw["workers"].append(
+            {
+                "id": "dev-worker-2",
+                "name": "Development Worker 2",
+                "task_types": ["comex.worker.healthcheck"],
+                "resources": ["demo-sales"],
+                "policies": {"demo-sales": "demo-read"},
+            }
         )
-        assert added.exit_code == 0, added.output
+        config_path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
 
         result = await asyncio.to_thread(runner.invoke, app, ["--json", *command], env=env)
         assert result.exit_code == 5, result.output

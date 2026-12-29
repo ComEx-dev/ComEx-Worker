@@ -408,7 +408,9 @@ async def _network_checks(
             conductor,
             SecretResolver(),
             worker_id=(config.registration.worker_id if len(config.workers) == 1 else None),
-            credential_store=CredentialStore.default(config, worker_id=config.workers[0].id),
+            credential_store=CredentialStore.default(
+                config, worker_id=config.workers[0].id if config.workers else None
+            ),
         )
     except ComexError as exc:
         collector.fail(
@@ -697,7 +699,9 @@ def _permission_checks(config: AppConfig, collector: _Collector) -> None:
             )
 
     try:
-        store = CredentialStore.default(config, worker_id=config.workers[0].id)
+        store = CredentialStore.default(
+            config, worker_id=config.workers[0].id if config.workers else None
+        )
     except ComexError as exc:
         collector.skip(
             "credential_permissions",
@@ -1311,7 +1315,11 @@ async def run_doctor(
             "Offline mode: DNS, proxy, TLS, Conductor authentication and SQL network checks were skipped",
         )
     else:
-        task_type = config.workers[0].task_types[0]
+        task_type = (
+            config.workers[0].task_types[0]
+            if config.workers and config.workers[0].task_types
+            else "comex.worker.healthcheck"
+        )
         network = await _network_checks(config, collector, task_type)
         if include_sql:
             await _sql_probe_checks(config, collector)
@@ -1324,7 +1332,9 @@ async def run_doctor(
         for status in ("pass", "fail", "skip", "warn")
     }
     try:
-        credential_meta = CredentialStore.default(config, worker_id=config.workers[0].id).metadata()
+        credential_meta = CredentialStore.default(
+            config, worker_id=config.workers[0].id if config.workers else None
+        ).metadata()
     except ComexError as exc:
         credential_meta = {"present": False, "error": exc.message}
     from datetime import UTC, datetime

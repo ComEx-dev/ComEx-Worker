@@ -72,12 +72,17 @@ def test_init_scaffold_and_config_validate(tmp_path: Path) -> None:
     assert raw["conductor"]["base_url"] == "https://worker.hecvncomex.com/api"
     capacity = {"max_workers": 8, "max_concurrent_tasks": 32, "max_sql_connections": 32}
     assert {key: raw["supervisor"][key] for key in capacity} == capacity
-    assert (tmp_path / ".comex" / "queries" / "demo_sales_extract.yaml").is_file()
+    assert not (tmp_path / ".comex" / "queries" / "demo_sales_extract.yaml").exists()
+    assert "workers" not in raw
+    assert "resources" not in raw
+    assert "sql_policies" not in raw
+    assert raw["host"]["template_source"] == "worker_management"
     assert (tmp_path / ".comex" / "state" / "host.json").is_file()
     validate = _invoke(config_path, "config", "validate")
     assert validate.exit_code == 0, validate.output
     validated = _json_output(validate)
     assert validated["data"]["valid"] is True
+    assert validated["data"]["templates"] == []
     # Refusing to overwrite without --force is a stable conflict exit code.
     again = _invoke(None, "init", home=tmp_path)
     assert again.exit_code == 5
@@ -94,10 +99,9 @@ def test_init_scaffold_uses_current_user_identity(
     assert result.exit_code == 0, result.output
     config_path = Path(_json_output(result)["data"]["config"])
     raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    assert raw["workers"][0]["id"] == "alice-admin"
-    assert raw["workers"][0]["name"] == "Alice Admin"
-    assert raw["conductor"]["username"] == "alice-admin"
-    assert "dev-worker-1" not in config_path.read_text(encoding="utf-8")
+    assert "workers" not in raw
+    assert raw["conductor"]["auth_mode"] == "api_key"
+    assert "username" not in raw["conductor"]
 
 
 def test_config_show_never_resolves_or_leaks_secrets(

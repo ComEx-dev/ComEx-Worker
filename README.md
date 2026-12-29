@@ -107,15 +107,13 @@ comex-worker task validate \
   --input '{"request_id":"req-1","idempotency_key":"idem-1","resource_id":"demo-sales","template_id":"demo_sales_extract","destination_id":"local-artifacts","output_format":"parquet","compression":"zstd"}'
 ```
 
-`init` writes a development configuration to `~/.comex/config.yaml` with a
-synthetic SQL resource and a local query template. The generated
-`conductor.base_url` is `https://worker.hecvncomex.com/api`. For local
-onboarding, add and enroll a configured worker, start the supervisor, and check
-its status:
+`init` writes a worker-free configuration to `~/.comex/config.yaml` with
+Worker Management templates enabled. The generated `conductor.base_url` is
+`https://worker.hecvncomex.com/api`. For local onboarding, enroll a worker,
+start the supervisor, and check its status:
 
 ```bash
-comex-worker worker add dev-worker-1
-comex-worker register --worker dev-worker-1
+comex-worker register --name dev-worker-1
 comex-worker supervisor run
 ```
 
