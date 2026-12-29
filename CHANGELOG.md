@@ -5,6 +5,8 @@ a Changelog and the project uses semantic versioning.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-29
+
 ### Added
 
 - Worker Management integration: `wm:<name>` secret references fetch on demand
