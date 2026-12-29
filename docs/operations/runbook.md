@@ -124,7 +124,7 @@ Recommended installation (elevated PowerShell; review scripts first):
 
 The script:
 
-1. verifies 64-bit Python 3.12-3.14, installs `msodbcsql18.msi` with EULA acceptance
+1. verifies 64-bit Python 3.12+, installs `msodbcsql18.msi` with EULA acceptance
    when missing, and creates the venv under `C:\Program Files\ComEx\Worker\venv`;
 2. installs ComEx-Worker from a wheel (`-WheelPath`) or repository;
 3. copies `config\examples\windows-production.yaml` if absent and query
@@ -708,7 +708,7 @@ the enrollment, so do not reuse it.
 - Code release: run full CI, build wheel/container, validate schemas/metadata,
   update changelog/ADRs; pin container by digest for deployment. Package,
   package `__version__`, `core/constants.py` `VERSION` and `pyproject.toml`
-  must report the same version (`0.4.9` currently); `comex-worker version`
+  must report the same version (`0.4.10` currently); `comex-worker version`
   prints the contract version and supported worker window.
 - Conductor upgrade: re-validate routes, `count=0` semantics, poll timeout limit,
   `update-v2` behavior and task result fields; run compatibility tests and

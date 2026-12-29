@@ -5,6 +5,15 @@ a Changelog and the project uses semantic versioning.
 
 ## [Unreleased]
 
+## [0.4.10] - 2026-12-29
+
+### Fixed
+
+- Allow Python 3.15 again and remove the 3.12-3.14 cap from 0.4.9. Raise
+  `pyarrow` upper bound from `<24` to `<28`; pyarrow 26+ ships cp315 wheels,
+  so installs on Python 3.15 no longer fall back to a source build that
+  needs cmake.
+
 ## [0.4.9] - 2026-12-29
 
 ### Fixed

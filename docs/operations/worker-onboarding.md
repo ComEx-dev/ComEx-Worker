@@ -14,7 +14,7 @@ workers, and tracking their state.
 
 ## 1. Prerequisites
 
-- Supported worker host (Windows Server or Linux) with Python 3.12-3.14 and `uv`
+- Supported worker host (Windows Server or Linux) with Python 3.12+ and `uv`
   for repository installs, or the packaged install script for the host.
 - Microsoft ODBC Driver 18 for SQL Server installed on every host that runs
   `mssql` resources.

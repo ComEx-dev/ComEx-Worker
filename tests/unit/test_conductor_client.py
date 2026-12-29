@@ -198,7 +198,7 @@ async def test_probe_authenticated_426_reports_version_guidance() -> None:
     await client.aclose()
     assert result.ok is False
     assert result.status_code == 426
-    assert "0.4.9" in result.detail
+    assert "0.4.10" in result.detail
     assert "upgrade comex-worker" in result.detail
 
 

@@ -43,8 +43,8 @@ PYTHON_BIN="${PYTHON_BIN:-$(command -v python3.12 || command -v python3)}"
 
 "${PYTHON_BIN}" - <<'PY'
 import sys
-if not (3, 12) <= sys.version_info[:2] < (3, 15):
-    raise SystemExit("ComEx-Worker requires Python 3.12-3.14 (pyarrow wheels unavailable on 3.15)")
+if sys.version_info < (3, 12):
+    raise SystemExit("ComEx-Worker requires Python 3.12 or newer")
 PY
 
 if ! getent group "${SERVICE_GROUP}" >/dev/null 2>&1; then

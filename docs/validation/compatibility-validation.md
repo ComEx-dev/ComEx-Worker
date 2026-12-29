@@ -71,7 +71,7 @@ distinguish implemented vs target and call out the gap above. [V]
 
 | Dimension | Supported current | Target compatibility | Status |
 |---|---|---|---|
-| Python | 3.12-3.14 (`requires-python >=3.12,<3.15`; pyarrow 23 has no cp315 wheels) [V] | same | [V] |
+| Python | 3.12+ (CI 3.12/3.13 classifiers; pyarrow 26+ ships cp315 wheels) [V] | same | [V] |
 | OS | Windows (SCM service), Linux (systemd), Docker | same + enrollment/Zscaler | [V] code / [O] live |
 | Proxy/CA | explicit proxy, `trust_env`, `ca_bundle`, `SSL_CERT_FILE`; renewed Zscaler root | preserve for registration/heartbeat clients | [V] current / [P] new clients |
 | HTTP | HTTP/1.1 forced, verify true, no redirects | same | [V] |

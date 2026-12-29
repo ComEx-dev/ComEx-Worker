@@ -12,7 +12,7 @@ uv run python scripts/generate_schemas.py --check
 uv run python scripts/validate_conductor_metadata.py
 ```
 
-Requires Python 3.12-3.14; `uv` manages the environment. Actual SQL Server access
+Requires Python 3.12+; `uv` manages the environment. Actual SQL Server access
 is not needed for tests: unit tests inject fake ODBC connections, and runtime
 integration/e2e tests use the development synthetic connector and
 `tests/fakes.py` in-memory Conductor gateway. `openssl` enables the real
