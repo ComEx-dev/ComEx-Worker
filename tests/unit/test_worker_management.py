@@ -17,6 +17,7 @@ from comex_worker.security.worker_management import (
     TemplateBundle,
     WorkerManagementSecretProvider,
     WorkerSecretDelivery,
+    _protected_read,
 )
 
 
@@ -117,7 +118,9 @@ def test_secret_fetch_failure_fails_closed_without_fallback(tmp_path: Path) -> N
     resolver.enable_worker_management(config, "dev-worker-1", provider=provider)
     with pytest.raises(ConfigError):
         resolver.resolve("wm:sql-main", label="resource.password_ref")
-    assert json.loads((tmp_path / "secrets.json").read_text(encoding="utf-8")) == {}
+    raw_cache = _protected_read(tmp_path / "secrets.json")
+    assert raw_cache is not None
+    assert json.loads(raw_cache.decode("utf-8")) == {}
 
     provider2 = WorkerManagementSecretProvider(
         config,
