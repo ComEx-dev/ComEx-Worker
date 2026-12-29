@@ -20,9 +20,9 @@ if (-not $PythonExe) {
     if ($cmd) { $PythonExe = $cmd.Source }
 }
 if (-not $PythonExe -or -not (Test-Path $PythonExe)) {
-    throw '64-bit Python 3.12+ not found. Pass -PythonExe or install approved Python first.'
+    throw '64-bit Python 3.12-3.14 not found. Pass -PythonExe or install approved Python first.'
 }
-& $PythonExe -c "import sys; assert sys.version_info[:2] >= (3, 12), sys.version; assert sys.maxsize -gt 2**32, '64-bit Python required'"
+& $PythonExe -c "import sys; assert (3, 12) <= sys.version_info[:2] < (3, 15), sys.version; assert sys.maxsize -gt 2**32, '64-bit Python required'"
 if ($LASTEXITCODE -ne 0) { throw 'Python prerequisite check failed.' }
 
 $drivers = Get-ItemProperty 'HKLM:\SOFTWARE\ODBC\ODBCINST.INI\ODBC Drivers' -ErrorAction SilentlyContinue

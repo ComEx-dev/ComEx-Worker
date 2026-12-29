@@ -5,6 +5,15 @@ a Changelog and the project uses semantic versioning.
 
 ## [Unreleased]
 
+## [0.4.9] - 2026-12-29
+
+### Fixed
+
+- Cap supported Python at 3.12-3.14 (`requires-python >=3.12,<3.15`). On
+  Python 3.15, `pyarrow>=18,<24` has no wheel and installers fall back to
+  building from source, which fails without cmake. Enforced in install
+  scripts, README and docs.
+
 ## [0.4.8] - 2026-12-28
 
 ### Added

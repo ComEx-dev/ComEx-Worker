@@ -68,7 +68,7 @@ flowchart LR
 
 - Windows Service Control Manager and administrative elevation for install/uninstall/recovery changes `[V]` `install-service.ps1`, `scm.py`.
 - `pywin32>=308` on Windows, providing `pythonservice.exe` under the interpreter's `Scripts` directory `[V]` `pyproject.toml`, `scm.py` `_pythonservice_exe`.
-- 64-bit Python 3.12+ and Microsoft ODBC Driver 18 for SQL Server (installed by `install-deps.ps1` from an approved MSI when missing); reboot may be required (MSI exit 3010) `[V]` `install-deps.ps1`.
+- 64-bit Python 3.12-3.14 and Microsoft ODBC Driver 18 for SQL Server (installed by `install-deps.ps1` from an approved MSI when missing); reboot may be required (MSI exit 3010) `[V]` `install-deps.ps1`.
 - Dedicated AD/local service account with logon-as-service right; read access to config/CA/secret files; modify access to state/log/artifact dirs; no local admin in steady state `[V]` `docs/operations/runbook.md` §4, `docs/operations/corporate-dependencies.md` `[P]` enforced ACLs.
 - DPAPI (current resolver `CryptUnprotectData` user-scope; target service-account-scoped protection under the dedicated account per ADR-0009, with user-vs-machine scope tracked in W-03 open questions) for secrets, Windows Event Log, corporate CA store `[V]` `security/secrets.py`, `docs/operations/runbook.md`.
 

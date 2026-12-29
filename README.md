@@ -72,7 +72,7 @@ See [architecture](docs/architecture/architecture.md), [threat model](docs/secur
 
 ## Quick start
 
-Prerequisites: Python 3.12+ and (for SQL Server) Microsoft ODBC Driver 18.
+Prerequisites: Python 3.12–3.14 and (for SQL Server) Microsoft ODBC Driver 18.
 Source development additionally requires `uv`.
 
 Install the CLI from PyPI with pip or uv:
