@@ -26,7 +26,7 @@ def _payload(result: Any) -> dict[str, Any]:
     return json.loads(result.output)
 
 
-def test_register_switch_and_add_worker_end_to_end(tmp_path: Path) -> None:
+def test_register_switch_and_config_validate_end_to_end(tmp_path: Path) -> None:
     config_path = write_project(tmp_path)
 
     registered = _payload(
@@ -49,16 +49,15 @@ def test_register_switch_and_add_worker_end_to_end(tmp_path: Path) -> None:
     assert switched["data"]["active_server"] == "prod"
     assert switched["data"]["base_url"] == "https://conductor.example.com/api"
 
-    worker = _payload(_invoke(config_path, "worker", "add", "worker-a"))
-    assert worker["data"] == {"active_server": "prod", "worker_id": "worker-a"}
-
+    removed_add = _invoke(config_path, "worker", "add", "worker-a")
+    assert removed_add.exit_code == 2
+    assert json.loads(removed_add.output)["error"]["code"] == "E_VALIDATION"
     saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     assert saved["active_server"] == "prod"
     assert saved["conductor"]["base_url"] == "https://conductor.example.com/api"
     assert saved["conductor"]["username"] == "worker-user"
     assert saved["conductor"]["password_ref"] == "env:PROD_WORKER_PASSWORD"
     assert saved["servers"]["prod"]["base_url"] == "https://conductor.example.com/api"
-    assert saved["servers"]["prod"]["workers"] == ["worker-a"]
     assert saved["servers"]["prod"]["password_ref"] == "env:PROD_WORKER_PASSWORD"
     assert _payload(_invoke(config_path, "config", "validate"))["data"]["valid"] is True
 
@@ -86,14 +85,9 @@ def test_registration_validation_does_not_touch_config(tmp_path: Path) -> None:
     assert "base_url" in json.loads(invalid_url.output)["error"]["message"]
     assert config_path.read_text(encoding="utf-8") == before
 
-    no_active = _invoke(config_path, "worker", "add", "worker-a")
-    assert no_active.exit_code == 2
-    assert "No active Conductor server" in json.loads(no_active.output)["error"]["message"]
-    assert config_path.read_text(encoding="utf-8") == before
-
-    invalid_worker = _invoke(config_path, "worker", "add", "Bad Worker")
-    assert invalid_worker.exit_code == 2
-    assert "worker id" in json.loads(invalid_worker.output)["error"]["message"]
+    removed_add = _invoke(config_path, "worker", "add", "worker-a")
+    assert removed_add.exit_code == 2
+    assert json.loads(removed_add.output)["error"]["code"] == "E_VALIDATION"
     assert config_path.read_text(encoding="utf-8") == before
 
 
@@ -101,7 +95,7 @@ def test_registration_validation_does_not_touch_config(tmp_path: Path) -> None:
     ("group", "active", "inactive"),
     [
         ((), {"register", "unregister", "status", "list", "doctor"}, {"start", "stop", "restart"}),
-        (("worker",), {"add", "start", "stop", "restart"}, {"register"}),
+        (("worker",), {"start", "stop", "restart"}, {"add", "register"}),
     ],
 )
 def test_help_lists_active_commands_not_compatibility_stubs(
@@ -141,13 +135,7 @@ def test_retired_worker_register_does_not_touch_config(tmp_path: Path) -> None:
     before = config_path.read_text(encoding="utf-8")
     result = _invoke(config_path, "worker", "register", "worker-a")
     assert result.exit_code == 2
-    payload = json.loads(result.output)
-    assert payload["ok"] is False
-    assert payload["error"]["code"] == "E_VALIDATION"
-    message = payload["error"]["message"]
-    assert "use 'comex-worker worker add worker-a' for the local list" in message
-    assert "retired" in message
-    assert "use 'comex-worker register' for server enrollment" in message
+    assert json.loads(result.output)["error"]["code"] == "E_VALIDATION"
     assert config_path.read_text(encoding="utf-8") == before
 
 
@@ -171,9 +159,6 @@ def test_worker_onboarding_and_tracking_commands_end_to_end(tmp_path: Path) -> N
     assert registered["data"]["server"] == "hecvn"
     switched = _payload(_invoke(config_path, "server", "switch", "hecvn"))
     assert switched["data"]["base_url"] == "https://worker.hecvncomex.com/api"
-    worker = _payload(_invoke(config_path, "worker", "add", "dev-worker-1"))
-    assert worker["data"] == {"active_server": "hecvn", "worker_id": "dev-worker-1"}
-
     duplicate_server = _invoke(
         config_path,
         "server",
@@ -186,10 +171,6 @@ def test_worker_onboarding_and_tracking_commands_end_to_end(tmp_path: Path) -> N
     )
     assert duplicate_server.exit_code == 5
     assert json.loads(duplicate_server.output)["error"]["code"] == "E_CONFLICT"
-    duplicate_worker = _invoke(config_path, "worker", "add", "dev-worker-1")
-    assert duplicate_worker.exit_code == 5
-    assert json.loads(duplicate_worker.output)["error"]["code"] == "E_CONFLICT"
-
     validated = _payload(_invoke(config_path, "config", "validate"))
     assert validated["data"]["valid"] is True
 

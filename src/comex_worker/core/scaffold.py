@@ -208,10 +208,9 @@ def dev_template() -> dict[str, Any]:
 def init_project(*, force: bool = False) -> dict[str, Any]:
     config_path = default_config_path()
     root = comex_home()
-    query_path = root / "queries" / "demo_sales_extract.yaml"
     env_path = root / ".env.example"
     if not force:
-        existing = [path for path in (config_path, query_path, env_path) if path.exists()]
+        existing = [path for path in (config_path, env_path) if path.exists()]
         if existing:
             raise ConflictError(
                 "Refusing to overwrite existing scaffold files without --force: "
@@ -219,43 +218,41 @@ def init_project(*, force: bool = False) -> dict[str, Any]:
             )
     for directory in (
         root,
-        root / "queries",
         root / "state",
         root / "artifacts",
         root / "logs",
     ):
         directory.mkdir(parents=True, exist_ok=True)
     config = dev_config(root)
+    config["host"].pop("queries_dir", None)
+    config["host"]["template_source"] = "worker_management"
     config["host"]["id"] = load_or_create_host_identity(root / "state").host_id
-    template = dev_template()
+    config.pop("resources", None)
+    config.pop("sql_policies", None)
+    config.pop("storage", None)
+    config.pop("workers", None)
+    config["conductor"].pop("username", None)
+    config["conductor"].pop("password_ref", None)
+    config["conductor"]["auth_mode"] = "api_key"
+    config["conductor"]["credential_ref"] = "credential:default"
     config_path.write_text(
-        "# ComEx-Worker development scaffold. Replace the synthetic resource with MSSQL before production.\n"
+        "# ComEx-Worker scaffold. Resources, templates and secrets are managed through Worker Management.\n"
         + yaml.safe_dump(config, sort_keys=False),
-        encoding="utf-8",
-    )
-    query_path.write_text(
-        "# Development-only query template. Table and parameter allowlists remain enforced.\n"
-        + yaml.safe_dump(template, sort_keys=False),
         encoding="utf-8",
     )
     if force or not env_path.exists():
         env_path.write_text(
-            "COMEX_WORKER_PASSWORD=replace_with_gateway_password\n"
-            "HTTP_PROXY=\n"
-            "HTTPS_PROXY=\n"
-            "NO_PROXY=127.0.0.1,localhost\n"
-            "SSL_CERT_FILE=\n",
+            "HTTP_PROXY=\nHTTPS_PROXY=\nNO_PROXY=127.0.0.1,localhost\nSSL_CERT_FILE=\n",
             encoding="utf-8",
         )
     return {
         "root": str(root),
         "config": str(config_path),
-        "template": str(query_path),
         "env_example": str(env_path),
         "host_id": config["host"]["id"],
         "environment": config["host"]["environment"],
         "next_steps": [
-            "Set COMEX_WORKER_PASSWORD to the worker gateway credential (never commit it).",
+            "Run: comex-worker register --name <worker name>",
             "Run: comex-worker config validate",
             "Run: comex-worker doctor --offline",
         ],

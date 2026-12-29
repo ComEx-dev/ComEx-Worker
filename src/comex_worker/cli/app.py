@@ -15,7 +15,6 @@ import psutil
 import structlog
 import typer
 import yaml
-from pydantic import ValidationError
 from rich.console import Console
 from rich.table import Table
 from rich.text import Text
@@ -38,11 +37,8 @@ from comex_worker.cli.logs import collect_logs, follow_logs, render_logs
 from comex_worker.connectors.factory import create_connector
 from comex_worker.core.config import (
     AppConfig,
-    WorkerConfig,
     config_to_public_dict,
-    format_validation_error,
     load_config,
-    validate_worker_id,
 )
 from comex_worker.core.constants import (
     CONTRACT_VERSION,
@@ -125,8 +121,6 @@ sql_app = typer.Typer(
 task_app = typer.Typer(help="Validate structured task requests.")
 supervisor_app = typer.Typer(help="Run or gracefully restart the host supervisor.")
 server_app = typer.Typer(help="Register and select Conductor servers.")
-update_app = typer.Typer(help="Update local configuration entries.")
-update_worker_app = typer.Typer(help="Update worker entries in config.yaml.")
 app.add_typer(config_app, name="config")
 app.add_typer(host_app, name="host")
 app.add_typer(worker_app, name="worker")
@@ -135,8 +129,6 @@ app.add_typer(sql_app, name="sql")
 app.add_typer(task_app, name="task")
 app.add_typer(supervisor_app, name="supervisor")
 app.add_typer(server_app, name="server")
-app.add_typer(update_app, name="update")
-update_app.add_typer(update_worker_app, name="worker")
 
 
 @app.callback()
@@ -181,7 +173,7 @@ def init(
 
         def render(data: dict[str, Any]) -> None:
             Console().print(f"Initialized ComEx-Worker development scaffold in {data['root']}")
-            for key in ("config", "template", "env_example", "host_id"):
+            for key in ("config", "env_example", "host_id"):
                 Console().print(f"  {key}: {data[key]}")
             Console().print("Next steps:")
             for step in data["next_steps"]:
@@ -240,7 +232,11 @@ def config_validate(
     """Validate YAML configuration, policies and query templates without network access."""
     with error_boundary(ctx):
         config = load_app_config(ctx)
-        templates = load_templates_for(config)
+        templates = (
+            None
+            if config.host.template_source == "worker_management"
+            else load_templates_for(config)
+        )
         if check_files:
             for label, path in (
                 ("conductor.ca_bundle", config.conductor.ca_bundle),
@@ -266,6 +262,7 @@ def config_validate(
             "resources": sorted(config.resources),
             "policies": sorted(config.sql_policies),
             "destinations": [destination.id for destination in config.storage.destinations],
+            "template_source": config.host.template_source,
             "templates": [
                 {
                     "id": template.id,
@@ -273,7 +270,10 @@ def config_validate(
                     "checksum": template.checksum(),
                     "resource_id": template.resource_id,
                 }
-                for template in sorted(templates.templates(), key=lambda t: (t.id, t.version))
+                for template in sorted(
+                    templates.templates() if templates is not None else [],
+                    key=lambda t: (t.id, t.version),
+                )
             ],
         }
 
@@ -759,11 +759,11 @@ def register(
             console.print(f"User code: {session.user_code}")
 
         if worker is not None:
-            worker_ids = [worker]
-        elif len(config.workers) == 1:
-            worker_ids = [config.workers[0].id]
-        else:
+            worker_ids: list[str | None] = [worker]
+        elif config.workers:
             worker_ids = [item.id for item in config.workers]
+        else:
+            worker_ids = [None]
         name = name.strip() if name and name.strip() else None
         if name is not None and len(worker_ids) > 1:
             raise RequestValidationError(
@@ -1378,321 +1378,6 @@ def worker_inspect(
                 )
 
         emit(ctx, data, render)
-
-
-def _split_worker_options(values: list[str] | None) -> list[str]:
-    items: list[str] = []
-    for value in values or []:
-        items.extend(part.strip() for part in value.split(",") if part.strip())
-    return items
-
-
-def _parse_worker_policies(values: list[str] | None) -> dict[str, str]:
-    policies: dict[str, str] = {}
-    for value in _split_worker_options(values):
-        resource, separator, policy = value.partition("=")
-        if not separator or not resource.strip() or not policy.strip():
-            raise RequestValidationError("--policy must use RESOURCE=POLICY")
-        policies[resource.strip()] = policy.strip()
-    return policies
-
-
-def _prompt_required(label: str) -> str:
-    while True:
-        value = typer.prompt(label).strip()
-        if value:
-            return value
-        Console().print(f"{label} is required")
-
-
-def _worker_entry(
-    *,
-    worker_id: str | None,
-    name: str | None,
-    tasks: list[str] | None,
-    task_domain: str | None,
-    concurrency: int | None,
-    poll_interval_ms: int | None,
-    max_poll_interval_ms: int | None,
-    resources: list[str] | None,
-    policies: list[str] | None,
-    interactive: bool,
-) -> dict[str, Any]:
-    task_types = _split_worker_options(tasks)
-    resource_ids = _split_worker_options(resources)
-    policy_map = _parse_worker_policies(policies)
-    if interactive:
-        worker_id = (
-            typer.prompt("Worker id", default=worker_id)
-            if worker_id
-            else _prompt_required("Worker id")
-        )
-        name = typer.prompt("Display name", default=name or "")
-        task_types = _split_worker_options(
-            [typer.prompt("Task types (comma-separated)", default=",".join(task_types))]
-        )
-        task_domain = typer.prompt("Task domain", default=task_domain or "")
-        concurrency = typer.prompt(
-            "Concurrency", default=concurrency if concurrency is not None else 1, type=int
-        )
-        poll_interval_ms = typer.prompt(
-            "Poll interval ms",
-            default=poll_interval_ms if poll_interval_ms is not None else 1000,
-            type=int,
-        )
-        max_poll_interval_ms = typer.prompt(
-            "Max poll interval ms",
-            default=max_poll_interval_ms if max_poll_interval_ms is not None else 10_000,
-            type=int,
-        )
-        resource_ids = _split_worker_options(
-            [typer.prompt("Resources (comma-separated)", default=",".join(resource_ids))]
-        )
-        policy_map = _parse_worker_policies(
-            [
-                typer.prompt(
-                    "Policies (RESOURCE=POLICY, comma-separated)",
-                    default=",".join(f"{key}={value}" for key, value in policy_map.items()),
-                )
-            ]
-        )
-    missing = [
-        flag
-        for flag, present in (
-            ("--id", bool(worker_id and worker_id.strip())),
-            ("--task", task_types),
-            ("--resource", resource_ids),
-            ("--policy", policy_map),
-        )
-        if not present
-    ]
-    if missing:
-        raise RequestValidationError(f"Missing required worker fields: {', '.join(missing)}")
-    entry: dict[str, Any] = {
-        "id": (worker_id or "").strip(),
-        "name": (name or "").strip() or None,
-        "task_types": task_types,
-        "task_domain": (task_domain or "").strip() or None,
-        "concurrency": concurrency if concurrency is not None else 1,
-        "poll_interval_ms": poll_interval_ms if poll_interval_ms is not None else 1000,
-        "max_poll_interval_ms": (
-            max_poll_interval_ms if max_poll_interval_ms is not None else 10_000
-        ),
-        "resources": resource_ids,
-        "policies": policy_map,
-    }
-    try:
-        worker = WorkerConfig.model_validate(entry)
-    except ValidationError as exc:
-        raise RequestValidationError(format_validation_error(exc)) from exc
-    return worker.model_dump(exclude_none=True)
-
-
-def _write_worker_entry(ctx: typer.Context, entry: dict[str, Any]) -> dict[str, Any]:
-    config = load_app_config(ctx)
-    path = _raw_config_path(config)
-    raw = _read_raw_config(path)
-    workers = raw.get("workers")
-    if not isinstance(workers, list):
-        raise ConfigError("Configuration workers must be a list")
-    if any(isinstance(item, dict) and item.get("id") == entry["id"] for item in workers):
-        raise ConflictError(f"Worker {entry['id']!r} already exists in configuration")
-    raw["workers"] = [*workers, entry]
-    _write_raw_config(path, raw)
-    return {"config_path": str(path), "worker": entry}
-
-
-@worker_app.command("add")
-def worker_add(
-    ctx: typer.Context,
-    worker_id: str | None = typer.Argument(None, help="Local worker id to add."),
-    entry_id: str | None = typer.Option(None, "--id", help="Worker id for a workers[] entry."),
-    name: str | None = typer.Option(None, "--name", help="Display name for a workers[] entry."),
-    task: list[str] | None = typer.Option(
-        None, "--task", help="Task type for a workers[] entry (repeatable or comma-separated)."
-    ),
-    task_domain: str | None = typer.Option(None, "--task-domain", help="Task domain."),
-    concurrency: int | None = typer.Option(None, "--concurrency", help="Worker concurrency."),
-    poll_interval_ms: int | None = typer.Option(
-        None, "--poll-interval-ms", help="Poll interval in milliseconds."
-    ),
-    max_poll_interval_ms: int | None = typer.Option(
-        None, "--max-poll-interval-ms", help="Maximum poll interval in milliseconds."
-    ),
-    resource: list[str] | None = typer.Option(
-        None, "--resource", help="Resource id (repeatable or comma-separated)."
-    ),
-    policy: list[str] | None = typer.Option(
-        None, "--policy", help="Policy binding RESOURCE=POLICY (repeatable or comma-separated)."
-    ),
-    interactive: bool = typer.Option(False, "--interactive", help="Prompt for each worker field."),
-) -> None:
-    """Add a local worker-list entry, or a full workers[] entry with flags/interactive mode."""
-    with error_boundary(ctx):
-        entry_options = (
-            entry_id,
-            name,
-            task,
-            task_domain,
-            concurrency,
-            poll_interval_ms,
-            max_poll_interval_ms,
-            resource,
-            policy,
-        )
-        auto_interactive = (
-            worker_id is None
-            and entry_id is None
-            and not any(option is not None for option in entry_options)
-            and not interactive
-            and sys.stdin.isatty()
-        )
-        if (
-            worker_id is not None
-            and not any(option is not None for option in entry_options)
-            and not interactive
-            and not auto_interactive
-        ):
-            try:
-                validate_worker_id(worker_id)
-            except ValueError as exc:
-                raise RequestValidationError(str(exc)) from exc
-            config = load_app_config(ctx)
-            path = _raw_config_path(config)
-            raw = _read_raw_config(path)
-            active = raw.get("active_server")
-            servers = raw.get("servers")
-            if (
-                not isinstance(active, str)
-                or not isinstance(servers, dict)
-                or active not in servers
-            ):
-                raise ConfigError(
-                    "No active Conductor server; register one and run 'comex-worker server switch <name>'"
-                )
-            entry = servers[active]
-            if not isinstance(entry, dict):
-                raise ConfigError("Registered server entry must be a mapping")
-            workers = entry.get("workers")
-            if workers is None:
-                workers = []
-            if not isinstance(workers, list):
-                raise ConfigError("Registered server workers must be a list")
-            if worker_id in workers:
-                raise ConflictError(
-                    f"Worker {worker_id!r} is already registered on server {active!r}"
-                )
-            entry["workers"] = [*workers, worker_id]
-            _write_raw_config(path, raw)
-            data = {"active_server": active, "worker_id": worker_id}
-
-            def render_legacy(payload: dict[str, Any]) -> None:
-                Console().print(
-                    f"Added local worker-list entry {payload['worker_id']} "
-                    f"on server {payload['active_server']} (not enrollment)"
-                )
-
-            emit(ctx, data, render_legacy)
-            return
-        if worker_id is not None and entry_id is not None and worker_id != entry_id:
-            raise RequestValidationError(
-                "Provide the worker id either positionally or with --id, not both"
-            )
-        entry = _worker_entry(
-            worker_id=entry_id or worker_id,
-            name=name,
-            tasks=task,
-            task_domain=task_domain,
-            concurrency=concurrency,
-            poll_interval_ms=poll_interval_ms,
-            max_poll_interval_ms=max_poll_interval_ms,
-            resources=resource,
-            policies=policy,
-            interactive=interactive or auto_interactive,
-        )
-        data = _write_worker_entry(ctx, entry)
-
-        def render_entry(payload: dict[str, Any]) -> None:
-            Console().print(f"Added worker {payload['worker']['id']} to {payload['config_path']}")
-
-        emit(ctx, data, render_entry)
-
-
-@update_worker_app.command("add")
-def update_worker_add(
-    ctx: typer.Context,
-    entry_id: str | None = typer.Option(None, "--id", help="Worker id for a workers[] entry."),
-    name: str | None = typer.Option(None, "--name", help="Display name for a workers[] entry."),
-    task: list[str] | None = typer.Option(
-        None, "--task", help="Task type for a workers[] entry (repeatable or comma-separated)."
-    ),
-    task_domain: str | None = typer.Option(None, "--task-domain", help="Task domain."),
-    concurrency: int | None = typer.Option(None, "--concurrency", help="Worker concurrency."),
-    poll_interval_ms: int | None = typer.Option(
-        None, "--poll-interval-ms", help="Poll interval in milliseconds."
-    ),
-    max_poll_interval_ms: int | None = typer.Option(
-        None, "--max-poll-interval-ms", help="Maximum poll interval in milliseconds."
-    ),
-    resource: list[str] | None = typer.Option(
-        None, "--resource", help="Resource id (repeatable or comma-separated)."
-    ),
-    policy: list[str] | None = typer.Option(
-        None, "--policy", help="Policy binding RESOURCE=POLICY (repeatable or comma-separated)."
-    ),
-    interactive: bool = typer.Option(False, "--interactive", help="Prompt for each worker field."),
-) -> None:
-    """Add a worker entry to config.yaml's workers list (not server enrollment)."""
-    with error_boundary(ctx):
-        entry_options = (
-            entry_id,
-            name,
-            task,
-            task_domain,
-            concurrency,
-            poll_interval_ms,
-            max_poll_interval_ms,
-            resource,
-            policy,
-        )
-        auto_interactive = (
-            not any(option is not None for option in entry_options)
-            and not interactive
-            and sys.stdin.isatty()
-        )
-        entry = _worker_entry(
-            worker_id=entry_id,
-            name=name,
-            tasks=task,
-            task_domain=task_domain,
-            concurrency=concurrency,
-            poll_interval_ms=poll_interval_ms,
-            max_poll_interval_ms=max_poll_interval_ms,
-            resources=resource,
-            policies=policy,
-            interactive=interactive or auto_interactive,
-        )
-        data = _write_worker_entry(ctx, entry)
-
-        def render(payload: dict[str, Any]) -> None:
-            Console().print(f"Added worker {payload['worker']['id']} to {payload['config_path']}")
-
-        emit(ctx, data, render)
-
-
-@worker_app.command("register", hidden=True)
-def worker_register(
-    ctx: typer.Context,
-    worker_id: str = typer.Argument(..., help="Retired local-list alias; use 'worker add'."),
-) -> None:
-    """Retired: use 'worker add' for the local list or 'comex-worker register' to enroll."""
-    with error_boundary(ctx):
-        raise RequestValidationError(
-            "'comex-worker worker register' is retired and no longer changes the local worker list; "
-            f"use 'comex-worker worker add {worker_id}' for the local list or "
-            "use 'comex-worker register' for server enrollment. "
-            "No credential or configuration was changed."
-        )
 
 
 # ---- Supervisor -----------------------------------------------------------

@@ -1,18 +1,23 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
+from typing import Any
 
 from comex_worker.core.errors import ConfigError
 from comex_worker.core.redaction import GLOBAL_REDACTOR, Redactor
 
-SUPPORTED_SECRET_SCHEMES = ("env", "file", "systemd", "dpapi")
+SUPPORTED_SECRET_SCHEMES = ("env", "file", "systemd", "dpapi", "wm")
+_MANAGED_SECRET_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 
 
 def validate_secret_ref(ref: str) -> bool:
     if ":" not in ref:
         return False
     scheme, target = ref.split(":", 1)
+    if scheme == "wm":
+        return bool(_MANAGED_SECRET_RE.fullmatch(target))
     return scheme in SUPPORTED_SECRET_SCHEMES and bool(target.strip())
 
 
@@ -34,6 +39,16 @@ class SecretResolver:
     ) -> None:
         self._environ = environ if environ is not None else dict(os.environ)
         self._redactor = redactor or GLOBAL_REDACTOR
+        self._management: Any | None = None
+        self._management_identity: tuple[Any, str] | None = None
+
+    def enable_worker_management(
+        self, config: Any, worker_id: str, *, provider: Any | None = None
+    ) -> None:
+        if provider is not None:
+            self._management = provider
+            return
+        self._management_identity = (config, worker_id)
 
     def resolve(self, ref: str, *, label: str = "secret") -> str:
         if ":" not in ref:
@@ -50,6 +65,19 @@ class SecretResolver:
             return self._resolve_systemd(target, label)
         if scheme == "dpapi":
             return self._resolve_dpapi(target, label)
+        if scheme == "wm":
+            if self._management is None and self._management_identity is not None:
+                from comex_worker.security.worker_management import WorkerManagementSecretProvider
+
+                config, worker_id = self._management_identity
+                self._management = WorkerManagementSecretProvider(
+                    config, worker_id, redactor=self._redactor
+                )
+            if self._management is None:
+                raise ConfigError(
+                    f"{label}: managed secret references require an enrolled worker identity"
+                )
+            return self._remember(self._management.resolve(target, label=label))
         raise ConfigError(f"{label}: unsupported secret reference scheme {scheme!r}")
 
     def resolve_optional(self, ref: str | None, *, label: str = "secret") -> str | None:

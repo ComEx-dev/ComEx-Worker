@@ -255,7 +255,9 @@ class CredentialStore:
 
     @classmethod
     def installed_routes(cls, config: AppConfig) -> list[str]:
-        worker_store = cls.default(config, worker_id=config.workers[0].id)
+        worker_store = cls.default(
+            config, worker_id=config.workers[0].id if config.workers else "worker"
+        )
         if worker_store.store_type == "systemd":
             return [worker.id for worker in config.workers]
         root = worker_store.path.parent.parent

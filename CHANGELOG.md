@@ -5,6 +5,22 @@ a Changelog and the project uses semantic versioning.
 
 ## [Unreleased]
 
+### Added
+
+- Worker Management integration: `wm:<name>` secret references fetch on demand
+  from `GET /api/worker/v1/secrets/{name}` with a protected last-known-good
+  cache and fail-closed 403/404 handling. Opt-in `host.template_source:
+  worker_management` pulls assigned query template bundles from
+  `GET /api/worker/v1/templates` with ETag/304 caching, whole-bundle checksum,
+  SQL-policy and local-resource validation, and atomic registry swap.
+
+### Changed
+
+- `comex-worker init` writes only host/conductor scaffolding: no local
+  resources, SQL policies, demo template, or worker entry. Worker creation is
+  via `comex-worker register`, and the local `worker add`, `update worker add`
+  and retired `worker register` commands were removed.
+
 ## [0.4.10] - 2026-12-29
 
 ### Fixed
