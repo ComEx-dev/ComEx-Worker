@@ -83,6 +83,13 @@ pip install comex-worker
 uv tool install comex-worker
 ```
 
+If the machine blocks executables under user-writable paths (corporate
+AppLocker/WDAC), run the same CLI through the environment's Python:
+
+```bash
+python -m comex_worker --help
+```
+
 Create a local development scaffold, then validate its configuration:
 
 ```bash

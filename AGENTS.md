@@ -87,6 +87,10 @@ Key modules:
 - Raise `ComexError` subclasses with safe messages. Do not embed raw driver
   output, SQL text, connection strings, payloads or secrets in exceptions/logs.
 - Use `structlog` context fields; never add raw payload/SQL/secret values.
+- The CLI must run both as `comex-worker` and `python -m comex_worker`;
+  install docs must cover hosts that block console-script `.exe` launchers.
+- Package installs must work on every supported Python: dependency bounds must
+  resolve to prebuilt wheels (no source builds needing system build tools).
 - No new infrastructure components unless an ADR demonstrates the need.
 - No comments explaining confusing code; rename/clarify instead. Comments may
   explain *why* a security/resource boundary exists.
