@@ -99,8 +99,6 @@ def _plugin_files() -> dict[str, bytes]:
         "task_types": [TRANSFORM_TASK, EXPORT_TASK],
         "entry_point": "tasks.py",
         "version": "0.1.0",
-        "inputs": ["request_id: str", "artifact_id: str", "operations: list[dict]"],
-        "outputs": ["artifact_id: str", "source_artifacts: list[str]", "mode: str"],
         "dependencies": ["conductor-python==2.1.0"],
     }
     return {

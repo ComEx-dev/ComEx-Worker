@@ -54,8 +54,6 @@ _MANIFEST_REQUIRED_FIELDS = (
     "task_types",
     "entry_point",
     "version",
-    "inputs",
-    "outputs",
     "dependencies",
 )
 _MANIFEST_OPTIONAL_FIELDS = ("required_env", "task_schemas")
@@ -387,7 +385,7 @@ def _validate_manifest(root: Path, expected_id: str, expected_repo: str) -> dict
     entry_path = _validate_entry_point(manifest["entry_point"])
     if not (root / entry_path).is_file():
         raise RequestValidationError("Plugin manifest entry_point does not exist")
-    for field in ("inputs", "outputs", "dependencies"):
+    for field in ("dependencies",):
         if not _string_list(payload[field]):
             raise RequestValidationError(
                 f"Plugin manifest {field} must be a list of non-empty strings"
@@ -880,8 +878,6 @@ def _replace_installed_plugin(
         "task_schemas": manifest["task_schemas"],
         "entry_point": manifest["entry_point"],
         "version": manifest["version"],
-        "inputs": manifest["inputs"],
-        "outputs": manifest["outputs"],
         "dependencies": manifest["dependencies"],
         "required_env": manifest["required_env"],
     }

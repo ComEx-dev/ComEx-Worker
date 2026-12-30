@@ -79,8 +79,6 @@ def _manifest(
         "task_types": list(task_types) if task_types is not None else [task_name],
         "entry_point": entry_point,
         "version": "0.1.0",
-        "inputs": ["name: str"],
-        "outputs": ["result: dict"],
         "dependencies": ["conductor-python==2.1.0"],
     }
     data.update(extra)
@@ -345,8 +343,6 @@ def test_install_accepts_reference_forms_and_persists_state(
         "task_types": ["hello_work"],
         "entry_point": "hello_world.py",
         "version": "0.1.0",
-        "inputs": ["name: str"],
-        "outputs": ["result: dict"],
         "dependencies": ["conductor-python==2.1.0"],
         "required_env": [],
         "task_schemas": {},
@@ -465,15 +461,15 @@ def _rejection_scenario(
         return files, None, "unsupported field(s): description"
     if kind == "missing_manifest_field":
         manifest = json.loads(_manifest())
-        manifest.pop("inputs")
+        manifest.pop("dependencies")
         files["plugin.json"] = json.dumps(manifest).encode()
-        return files, None, "missing required field(s): inputs"
+        return files, None, "missing required field(s): dependencies"
     if kind == "bad_version":
         files["plugin.json"] = _manifest(version="v1")
         return files, None, "version must be a semantic version"
     if kind == "bad_inputs":
         files["plugin.json"] = _manifest(inputs="name: str")
-        return files, None, "inputs must be a list of non-empty strings"
+        return files, None, "unsupported field(s): inputs"
     if kind == "bad_dependencies":
         files["plugin.json"] = _manifest(dependencies=[""])
         return files, None, "dependencies must be a list of non-empty strings"

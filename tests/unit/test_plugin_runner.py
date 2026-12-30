@@ -97,8 +97,6 @@ def _install_plugin_files(
         "task_types": declared,
         "entry_point": "hello_world.py",
         "version": "0.1.0",
-        "inputs": ["name: str"],
-        "outputs": ["result: dict"],
         "dependencies": ["conductor-python==2.1.0"],
         "required_env": required_env or [],
     }
@@ -113,8 +111,6 @@ def _install_plugin_files(
                 "task_types": declared,
                 "entry_point": "hello_world.py",
                 "version": "0.1.0",
-                "inputs": ["name: str"],
-                "outputs": ["result: dict"],
                 "dependencies": ["conductor-python==2.1.0"],
                 "required_env": required_env or [],
             }

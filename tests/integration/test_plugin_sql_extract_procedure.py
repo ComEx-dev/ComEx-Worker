@@ -117,13 +117,6 @@ def _plugin_files() -> dict[str, bytes]:
         "task_types": [EXTRACT_TASK, PROCEDURE_TASK],
         "entry_point": "tasks.py",
         "version": "0.1.0",
-        "inputs": [
-            "request_id: str",
-            "resource_id: str",
-            "destination_id: str | None",
-            "procedure: str",
-        ],
-        "outputs": ["artifact_id: str", "request_id: str", "rows: list[list]"],
         "dependencies": ["conductor-python==2.1.0"],
     }
     return {

@@ -330,13 +330,15 @@ def test_reference_plugin_manifest_and_imports_use_only_documented_api() -> None
         "task_types",
         "entry_point",
         "version",
-        "inputs",
-        "outputs",
+        "task_schemas",
         "dependencies",
     }
     assert manifest["id"] == REFERENCE_PLUGIN_ID
     assert manifest["repo"] == f"ComEx-dev/{REFERENCE_REPO_NAME}"
     assert manifest["task_types"] == ["comex.data.export"]
+    assert manifest["task_schemas"]["comex.data.export"]["input_keys"][:3] == [
+        "request_id", "artifact_id", "destination_id",
+    ]
     assert {path.name for path in directory.iterdir() if path.is_file()} == {
         "plugin.json",
         "pyproject.toml",
@@ -366,8 +368,6 @@ def test_secret_is_redacted_from_logs_cli_output_and_task_result(
         "task_types": ["secret_probe"],
         "entry_point": "secret_probe.py",
         "version": "0.1.0",
-        "inputs": ["value: str"],
-        "outputs": ["result: dict"],
         "dependencies": ["conductor-python==2.1.0"],
         "required_env": ["COMEX_PLUGIN_TEST_SECRET"],
     }

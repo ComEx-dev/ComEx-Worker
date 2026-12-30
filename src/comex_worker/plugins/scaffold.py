@@ -12,8 +12,6 @@ _REPO_PART_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 _TASK_DEFINITION_RE = re.compile(r"^[a-z][a-z0-9_.]{0,63}$")
 _PLUGIN_VERSION = "0.1.0"
 _PLUGIN_DEPENDENCIES = ["conductor-python==2.1.0"]
-_PLUGIN_INPUTS = ["name: str"]
-_PLUGIN_OUTPUTS = ["result: dict"]
 
 _ENTRY_POINT_TEMPLATE = """from conductor.client.worker.worker_task import worker_task
 
@@ -136,8 +134,10 @@ def scaffold_plugin(
         "task_types": declared,
         "entry_point": entry_path.as_posix(),
         "version": _PLUGIN_VERSION,
-        "inputs": list(_PLUGIN_INPUTS),
-        "outputs": list(_PLUGIN_OUTPUTS),
+        "task_schemas": {
+            task: {"input_keys": ["name"], "output_keys": ["result"]}
+            for task in declared
+        },
         "dependencies": list(_PLUGIN_DEPENDENCIES),
     }
     manifest_path = target / "plugin.json"

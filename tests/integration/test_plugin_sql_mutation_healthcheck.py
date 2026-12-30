@@ -108,14 +108,6 @@ def _plugin_files() -> dict[str, bytes]:
         "task_types": [UPDATE_TASK, UPSERT_TASK, DELETE_TASK, HEALTH_TASK],
         "entry_point": "tasks.py",
         "version": "0.1.0",
-        "inputs": [
-            "request_id: str",
-            "resource_id: str",
-            "table: str",
-            "key: dict",
-            "values: dict",
-        ],
-        "outputs": ["operation: str", "affected_rows: int", "sql_ok: bool"],
         "dependencies": ["conductor-python==2.1.0"],
     }
     return {

@@ -30,19 +30,6 @@ _HEALTH_ENTRY_SOURCE = (
     "    facts = runtime.health.facts()\n"
     '    return runtime.result.report({"request_id": request_id, **facts})\n'
 )
-_HEALTH_OUTPUTS = [
-    "request_id: str",
-    "worker_id: str",
-    "host_id: str",
-    "version: str",
-    "status: str",
-    "task_types: list[str]",
-    "concurrency: int",
-    "resources: list[str]",
-    "conductor_connected: bool",
-]
-
-
 def _health_plugin_files() -> dict[str, bytes]:
     manifest = {
         "id": HEALTH_PLUGIN_ID,
@@ -50,8 +37,6 @@ def _health_plugin_files() -> dict[str, bytes]:
         "task_types": [HEALTH_TASK],
         "entry_point": "tasks.py",
         "version": "0.1.0",
-        "inputs": ["request_id: str"],
-        "outputs": _HEALTH_OUTPUTS,
         "dependencies": ["conductor-python==2.1.0"],
     }
     return {
