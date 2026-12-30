@@ -51,9 +51,7 @@ def test_plugin_init_defaults_scaffold_standard_template(tmp_path: Path, monkeyp
         "task_types": ["hello_work"],
         "entry_point": "hello_world.py",
         "version": "0.1.0",
-        "task_schemas": {
-            "hello_work": {"input_keys": ["name"], "output_keys": ["result"]}
-        },
+        "task_schemas": {"hello_work": {"input_keys": ["name"], "output_keys": ["result"]}},
         "dependencies": ["conductor-python==2.1.0"],
     }
     assert list(manifest) == [

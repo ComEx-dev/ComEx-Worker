@@ -337,7 +337,9 @@ def test_reference_plugin_manifest_and_imports_use_only_documented_api() -> None
     assert manifest["repo"] == f"ComEx-dev/{REFERENCE_REPO_NAME}"
     assert manifest["task_types"] == ["comex.data.export"]
     assert manifest["task_schemas"]["comex.data.export"]["input_keys"][:3] == [
-        "request_id", "artifact_id", "destination_id",
+        "request_id",
+        "artifact_id",
+        "destination_id",
     ]
     assert {path.name for path in directory.iterdir() if path.is_file()} == {
         "plugin.json",

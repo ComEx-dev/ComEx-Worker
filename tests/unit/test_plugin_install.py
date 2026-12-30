@@ -379,6 +379,7 @@ def test_install_persists_task_schemas_and_runner_uses_task_def_template(
     assert conductor.task_defs["hello_work"]["inputKeys"] == ["name"]
     assert conductor.task_defs["hello_work"]["outputKeys"] == ["result"]
 
+
 def test_install_starts_runner_registers_task_def_without_leaking_secrets(
     tmp_path: Path, monkeypatch: Any
 ) -> None:

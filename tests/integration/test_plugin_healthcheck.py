@@ -30,6 +30,8 @@ _HEALTH_ENTRY_SOURCE = (
     "    facts = runtime.health.facts()\n"
     '    return runtime.result.report({"request_id": request_id, **facts})\n'
 )
+
+
 def _health_plugin_files() -> dict[str, bytes]:
     manifest = {
         "id": HEALTH_PLUGIN_ID,

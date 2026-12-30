@@ -135,8 +135,7 @@ def scaffold_plugin(
         "entry_point": entry_path.as_posix(),
         "version": _PLUGIN_VERSION,
         "task_schemas": {
-            task: {"input_keys": ["name"], "output_keys": ["result"]}
-            for task in declared
+            task: {"input_keys": ["name"], "output_keys": ["result"]} for task in declared
         },
         "dependencies": list(_PLUGIN_DEPENDENCIES),
     }

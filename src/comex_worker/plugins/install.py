@@ -268,9 +268,8 @@ def _normalize_task_schemas(value: Any, task_types: list[str]) -> dict[str, dict
         item: dict[str, list[str]] = {}
         for field in _TASK_SCHEMA_FIELDS:
             keys = entry[field]
-            if (
-                not isinstance(keys, list)
-                or not all(isinstance(key, str) and _TASK_SCHEMA_KEY_RE.fullmatch(key) for key in keys)
+            if not isinstance(keys, list) or not all(
+                isinstance(key, str) and _TASK_SCHEMA_KEY_RE.fullmatch(key) for key in keys
             ):
                 raise RequestValidationError(
                     f"Plugin manifest task_schemas for {task_type!r} has an invalid {field}"
@@ -283,6 +282,7 @@ def _normalize_task_schemas(value: Any, task_types: list[str]) -> dict[str, dict
         normalized[task_type] = item
     return normalized
 
+
 def record_task_schemas(record: dict[str, Any], plugin_id: str) -> dict[str, dict[str, list[str]]]:
     value = record.get("task_schemas")
     if value is None or value == {}:
@@ -291,6 +291,7 @@ def record_task_schemas(record: dict[str, Any], plugin_id: str) -> dict[str, dic
         return _normalize_task_schemas(value, record_task_types(record, plugin_id))
     except RequestValidationError as exc:
         raise ConfigError(f"Installed plugin {plugin_id!r} has invalid task_schemas") from exc
+
 
 def record_task_types(record: dict[str, Any], plugin_id: str) -> list[str]:
     value = record.get("task_types")
