@@ -5,6 +5,8 @@ a Changelog and the project uses semantic versioning.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-31
+
 ### Changed
 
 - Removed all built-in task execution: the task registry, built-in handler
@@ -52,6 +54,10 @@ a Changelog and the project uses semantic versioning.
   TLS/proxy settings. Production enforces the canonical
   `https://worker.hecvncomex.com/api/worker/v1` endpoint; TLS verification stays
   mandatory.
+- Plugin runtime API adds bounded policy-aware SQL services (query, extract,
+  procedure, mutation and healthcheck), worker health facts, and artifact
+  transform/export; plugin manifests can declare per-task `task_schemas` and
+  SDK workers receive raw JSON task inputs.
 
 ## [0.5.0] - 2026-12-29
 
