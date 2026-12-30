@@ -156,6 +156,58 @@ class ArtifactsService:
             limits=limits,
         )
 
+    async def transform(
+        self,
+        *,
+        task_type: str,
+        idempotency_key: str,
+        request_id: str,
+        artifact_id: str,
+        operations: list[dict[str, Any]],
+        output_format: str | None = None,
+        compression: str | None = None,
+        destination_id: str | None = None,
+        expires_in_seconds: int | None = None,
+        limits: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return await self._backend.artifact_transform(
+            task_type=task_type,
+            idempotency_key=idempotency_key,
+            request_id=request_id,
+            artifact_id=artifact_id,
+            operations=operations,
+            output_format=output_format,
+            compression=compression,
+            destination_id=destination_id,
+            expires_in_seconds=expires_in_seconds,
+            limits=limits,
+        )
+
+    async def export(
+        self,
+        *,
+        task_type: str,
+        idempotency_key: str,
+        request_id: str,
+        artifact_id: str,
+        destination_id: str,
+        output_format: str | None = None,
+        compression: str | None = None,
+        expires_in_seconds: int | None = None,
+        limits: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return await self._backend.artifact_export(
+            task_type=task_type,
+            idempotency_key=idempotency_key,
+            request_id=request_id,
+            artifact_id=artifact_id,
+            destination_id=destination_id,
+            output_format=output_format,
+            compression=compression,
+            expires_in_seconds=expires_in_seconds,
+            limits=limits,
+        )
+
 
 class ResultService:
     def __init__(self, backend: Any) -> None:

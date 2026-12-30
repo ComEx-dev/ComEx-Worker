@@ -40,6 +40,8 @@ from comex_worker.security.sql_mutation import (
 from comex_worker.security.templates import TemplateRegistry, load_templates
 from comex_worker.storage.manager import StorageManager
 from comex_worker.tasks.models import (
+    DataExportRequest,
+    DataTransformRequest,
     ExecutionLimits,
     SqlExtractRequest,
     SqlProcedureRequest,
@@ -60,20 +62,29 @@ from comex_worker.tasks.sql_engine import (
     with_watermark_tracking,
     write_artifact_from_batches,
 )
-from comex_worker.tasks.transform import artifact_batches_from_path
+from comex_worker.tasks.transform import (
+    artifact_batches_from_path,
+    build_transform_plan,
+    export_batches,
+    transformed_batches,
+)
 
 
 def _translate(exc: ComexError) -> PluginError:
     return PluginError(exc.code.value, exc.message, retryable=exc.retryable)
 
 
-def _sql_request_error(exc: ValidationError) -> PluginError:
+def _validation_error(prefix: str, exc: ValidationError) -> PluginError:
     parts: list[str] = []
     for error in exc.errors(include_url=False, include_input=False):
         location = ".".join(str(part) for part in error.get("loc", ()))
         message = error.get("msg", "invalid value")
         parts.append(f"{location}: {message}" if location else message)
-    return PluginError("INVALID_INPUT", "SQL request is invalid: " + "; ".join(parts))
+    return PluginError("INVALID_INPUT", f"{prefix} is invalid: " + "; ".join(parts))
+
+
+def _sql_request_error(exc: ValidationError) -> PluginError:
+    return _validation_error("SQL request", exc)
 
 
 def _plugin_batch(batch: QueryBatch) -> PluginBatch:
@@ -817,6 +828,160 @@ class RuntimeAdapter:
                 resource_id=resource_id,
                 worker_id=self.worker_id,
                 manifest_fields=fields,
+                timings={},
+                total_started=time.perf_counter(),
+            )
+        except ComexError as exc:
+            raise _translate(exc) from None
+        return manifest.model_dump(mode="json", by_alias=True)
+
+    async def artifact_transform(
+        self,
+        *,
+        task_type: str,
+        idempotency_key: str,
+        request_id: str,
+        artifact_id: str,
+        operations: list[dict[str, Any]],
+        output_format: str | None = None,
+        compression: str | None = None,
+        destination_id: str | None = None,
+        expires_in_seconds: int | None = None,
+        limits: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if limits is not None and not isinstance(limits, dict):
+            raise PluginError("INVALID_INPUT", "limits must be an object")
+        try:
+            request = DataTransformRequest(
+                request_id=request_id,
+                artifact_id=artifact_id,
+                operations=cast(Any, operations),
+                output_format=cast(Any, output_format),
+                compression=cast(Any, compression),
+                destination_id=destination_id,
+                expires_in_seconds=expires_in_seconds,
+                limits=ExecutionLimits.model_validate(limits or {}),
+            )
+        except ValidationError as exc:
+            raise _validation_error("Transform request", exc) from None
+        return await self._write_transformed_artifact(
+            request,
+            operation="transform",
+            task_type=task_type,
+            idempotency_key=idempotency_key,
+        )
+
+    async def artifact_export(
+        self,
+        *,
+        task_type: str,
+        idempotency_key: str,
+        request_id: str,
+        artifact_id: str,
+        destination_id: str,
+        output_format: str | None = None,
+        compression: str | None = None,
+        expires_in_seconds: int | None = None,
+        limits: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if limits is not None and not isinstance(limits, dict):
+            raise PluginError("INVALID_INPUT", "limits must be an object")
+        try:
+            request = DataExportRequest(
+                request_id=request_id,
+                artifact_id=artifact_id,
+                destination_id=destination_id,
+                output_format=cast(Any, output_format),
+                compression=cast(Any, compression),
+                expires_in_seconds=expires_in_seconds,
+                limits=ExecutionLimits.model_validate(limits or {}),
+            )
+        except ValidationError as exc:
+            raise _validation_error("Export request", exc) from None
+        return await self._write_transformed_artifact(
+            request,
+            operation="export",
+            task_type=task_type,
+            idempotency_key=idempotency_key,
+        )
+
+    async def _write_transformed_artifact(
+        self,
+        request: DataTransformRequest | DataExportRequest,
+        *,
+        operation: str,
+        task_type: str,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        artifact_id = self._artifact_key(task_type, idempotency_key)
+        _record, source, path = await self._load_artifact(request.artifact_id)
+        if source.resource_id is None:
+            raise PluginError("ARTIFACT_SCOPE_MISSING", "Artifact has no authorized resource scope")
+        resource_id = source.resource_id
+        target_destination_id = request.destination_id or source.destination_id
+        target_format = request.output_format or source.format
+        if request.compression is not None:
+            target_compression = request.compression
+        elif target_format == source.format:
+            target_compression = source.compression
+        else:
+            target_compression = "none"
+        try:
+            validate_artifact_options(target_format, target_compression)
+            destination = authorize_destination(
+                self.config,
+                destination_id=target_destination_id,
+                resource_id=resource_id,
+                format_name=target_format,
+            )
+            ttl = effective_ttl(destination, request.expires_in_seconds)
+            limits = self._artifact_limits(
+                destination, request.limits.model_dump(exclude_none=True)
+            )
+        except ComexError as exc:
+            raise _translate(exc) from None
+        source_batches = artifact_batches_from_path(path, source, batch_rows=limits.batch_rows)
+        if isinstance(request, DataTransformRequest):
+            try:
+                plan = build_transform_plan(source.schema_metadata.columns, request.operations)
+            except ComexError as exc:
+                raise _translate(exc) from None
+            batches = transformed_batches(
+                source_batches, plan, timeout_seconds=limits.timeout_seconds
+            )
+            transform_operations = [item.op for item in request.operations]
+        else:
+            batches = export_batches(
+                source_batches,
+                output_columns=source.schema_metadata.columns,
+                timeout_seconds=limits.timeout_seconds,
+            )
+            transform_operations = []
+        manifest_fields: dict[str, Any] = {
+            "mode": operation,
+            "template_id": None,
+            "template_version": None,
+            "procedure": None,
+            "watermark": None,
+            "request_id": request.request_id,
+            "source_artifacts": [source.artifact_id],
+            "operation": operation,
+            "transform_operations": transform_operations,
+        }
+        try:
+            manifest = await write_artifact_from_batches(
+                batches=batches,
+                limits=limits,
+                storage=self.storage,
+                registry=self.registry,
+                destination=destination,
+                artifact_id=artifact_id,
+                format_name=target_format,
+                compression=target_compression,
+                ttl_seconds=ttl,
+                resource_id=resource_id,
+                worker_id=self.worker_id,
+                manifest_fields=manifest_fields,
                 timings={},
                 total_started=time.perf_counter(),
             )

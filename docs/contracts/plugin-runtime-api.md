@@ -247,6 +247,27 @@ compression="none", expires_in_seconds=None, limits=None) -> dict`
   deterministic from `task_type` plus `idempotency_key`. Missing resource scope,
   unauthorized destination/format, invalid options, or limit violations raise
   `PluginError` and abort staging.
+- `await transform(*, task_type, idempotency_key, request_id, artifact_id,
+  operations, output_format=None, compression=None, destination_id=None,
+  expires_in_seconds=None, limits=None) -> dict` reads a locally stored source
+  artifact, applies the bounded streaming transform operations (`select`,
+  `rename`, `filter`, `limit`), and writes a new artifact using the source
+  artifact's resource scope, the destination/format/compression authorization
+  rules, effective worker/destination limits, deterministic artifact ID and
+  cleanup-on-failure. Unsupported operations, mismatched source schemas,
+  expired/missing/remote/out-of-scope artifacts and limit violations fail
+  closed (`INVALID_INPUT`, `ARTIFACT_NOT_FOUND`, `ARTIFACT_EXPIRED`,
+  `ARTIFACT_NOT_LOCAL`, `ARTIFACT_SCOPE_MISSING`, `E_DATA_PROCESSING`,
+  `E_RESOURCE_LIMIT`, `E_AUTHORIZATION`, `E_VALIDATION`). Returns the stored
+  manifest dict including `mode: "transform"`, `source_artifacts` and
+  `transform_operations`.
+- `await export(*, task_type, idempotency_key, request_id, artifact_id,
+  destination_id, output_format=None, compression=None,
+  expires_in_seconds=None, limits=None) -> dict` re-encodes a locally stored
+  source artifact without transforming rows and writes the result with the same
+  source-scope, destination, format/compression, limit, deterministic-ID and
+  cleanup rules. Its manifest records `mode: "export"`, `source_artifacts` and
+  an empty `transform_operations`.
 - Artifact state is worker-owned; plugins must not read or write the SQLite
   registry or storage files directly.
 
@@ -270,26 +291,23 @@ compression="none", expires_in_seconds=None, limits=None) -> dict`
 
 `examples/plugins/cw.plugin.dataexport` ports `comex.data.export` and is
 installed through `comex-worker plugin install cw.plugin.dataexport`. It imports
-only `conductor.client.worker.worker_task` and `comex_worker.plugin_api`, reads
-the source artifact through `runtime.artifacts`, writes the export through
-`runtime.artifacts.write`, and returns the manifest through
+only `conductor.client.worker.worker_task` and `comex_worker.plugin_api`, runs
+the export through `runtime.artifacts.export`, and returns the manifest through
 `runtime.result.report`. Its dependencies are the documented
 `conductor-python` and `comex-worker` packages, and it uses only the shared
 manifest fields.
 
 ## Remaining task types and API gaps
 
-Named migrated task types not ported in this ticket:
-
-- `comex.data.transform` — needs a documented transform-operation contract on
-  top of artifact batches.
-
 `comex.sql.query`, `comex.sql.extract`, `comex.sql.procedure`,
 `comex.sql.update`, `comex.sql.upsert`, `comex.sql.delete` and
 `comex.sql.healthcheck` are delivered by the `cw.plugin.tasks` plugin repository
-through `runtime.sql`; each preserves its request/output contract. The
-mutation task types were defined by this ticket because the current HEAD had
-only seven built-in task types and did not include the three mutation names.
+through `runtime.sql`; each preserves its request/output contract.
+`comex.data.transform` and `comex.data.export` are delivered by that repository
+through `runtime.artifacts.transform` and `runtime.artifacts.export`; the
+reference export plugin in `examples/plugins` uses the same export contract.
+`comex.worker.healthcheck` is delivered by the same repository through
+`runtime.health.facts`.
 
 Current API gaps and follow-up scope:
 
