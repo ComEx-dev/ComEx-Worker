@@ -81,6 +81,17 @@ All services are attributes of the object returned by `get_runtime()`.
 - Missing/unsupported references raise `PluginError` with safe messages; no
   secret value is copied into the error.
 
+### Worker health — `runtime.health`
+
+`facts() -> dict` returns bounded, secret-free facts about the worker slot
+running the task: `worker_id` (configured slot), `host_id` (persisted host
+identity, else configured id), `version` (worker version), `status` (`BUSY`
+while a plugin task is executing), `task_types` (configured task types),
+`concurrency`, `resources` (configured resource ids) and `conductor_connected`
+(`true`, because the task was polled from Conductor). The service exposes only
+configured identity/resource/capacity values and worker version; it never
+returns secrets, connection details, file paths or raw payloads.
+
 ### Connectors — `runtime.connectors`
 
 `await open(resource_id: str) -> ConnectorHandle`

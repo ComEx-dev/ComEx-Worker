@@ -15,7 +15,9 @@ from typing import Any
 from comex_worker.connectors.base import QueryBatch, QueryTimings, SqlConnector
 from comex_worker.connectors.factory import create_connector
 from comex_worker.core.config import AppConfig, StorageDestinationConfig
+from comex_worker.core.constants import VERSION, WorkerState
 from comex_worker.core.errors import ComexError
+from comex_worker.core.identity import read_host_identity
 from comex_worker.core.redaction import redact_value
 from comex_worker.plugin_api import (
     PluginBatch,
@@ -420,6 +422,23 @@ class RuntimeAdapter:
         except (TypeError, ValueError) as exc:
             raise PluginError("INVALID_RESULT", "Plugin result must be JSON-serializable") from exc
         return redact_value(output)
+
+    def worker_health_facts(self) -> dict[str, Any]:
+        try:
+            identity = read_host_identity(self.config.host.state_dir)
+        except ComexError as exc:
+            raise _translate(exc) from None
+        worker = self.worker
+        return {
+            "worker_id": worker.id,
+            "host_id": identity.host_id if identity is not None else (self.config.host.id or ""),
+            "version": VERSION,
+            "status": WorkerState.BUSY.value,
+            "task_types": list(worker.task_types),
+            "concurrency": int(worker.concurrency),
+            "resources": list(worker.resources),
+            "conductor_connected": True,
+        }
 
 
 def _current_task_fields() -> tuple[str, str, str, str | None]:

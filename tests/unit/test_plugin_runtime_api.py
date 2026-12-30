@@ -16,6 +16,7 @@ from typer.testing import CliRunner
 from comex_worker.cli.app import app
 from comex_worker.connectors.base import QueryBatch
 from comex_worker.core.config import load_config
+from comex_worker.core.constants import VERSION
 from comex_worker.plugin_api import PluginError
 from comex_worker.plugins.runtime import RuntimeAdapter
 from comex_worker.processing.models import ColumnMeta
@@ -121,6 +122,19 @@ def test_runtime_adapter_services_connectors_secrets_storage_and_result(
         )
         assert reported["value"] == "[REDACTED]"
         assert reported["nested"]["token"] == "[REDACTED]"
+        facts = runtime.health.facts()
+        worker = config.worker("dev-worker-1")
+        assert facts == {
+            "worker_id": worker.id,
+            "host_id": config.host.id,
+            "version": VERSION,
+            "status": "BUSY",
+            "task_types": list(worker.task_types),
+            "concurrency": worker.concurrency,
+            "resources": list(worker.resources),
+            "conductor_connected": True,
+        }
+        assert SECRET not in json.dumps(facts)
         handle = await runtime.connectors.open("demo-sales")
         assert await handle.probe() >= 0.0
         batches = [

@@ -165,6 +165,14 @@ class ResultService:
         return self._backend.report_result(output)
 
 
+class HealthService:
+    def __init__(self, backend: Any) -> None:
+        self._backend = backend
+
+    def facts(self) -> dict[str, Any]:
+        return self._backend.worker_health_facts()
+
+
 class PluginRuntime:
     def __init__(self, backend: Any, context: TaskContext) -> None:
         self.context = context
@@ -173,6 +181,7 @@ class PluginRuntime:
         self.storage = StorageService(backend)
         self.artifacts = ArtifactsService(backend)
         self.result = ResultService(backend)
+        self.health = HealthService(backend)
 
 
 _runtime_var: ContextVar[PluginRuntime | None] = ContextVar("comex_plugin_runtime", default=None)
