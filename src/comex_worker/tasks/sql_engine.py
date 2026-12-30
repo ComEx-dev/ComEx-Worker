@@ -410,6 +410,33 @@ async def iter_plan_batches(
         yield batch
 
 
+def with_watermark_tracking(
+    batches: AsyncIterator[QueryBatch], column: str, meta: dict[str, Any]
+) -> AsyncIterator[QueryBatch]:
+    async def tracked() -> AsyncIterator[QueryBatch]:
+        best: Any = None
+        async for batch in batches:
+            columns = normalize_columns(batch.columns)
+            try:
+                index = next(i for i, item in enumerate(columns) if item.name == column)
+            except StopIteration:
+                index = -1
+            if index >= 0:
+                for row in batch.rows:
+                    value = row[index]
+                    if value is None:
+                        continue
+                    try:
+                        if best is None or value > best:
+                            best = value
+                    except TypeError:
+                        continue
+            yield batch
+        meta["max_value"] = json_safe(best) if best is not None else None
+
+    return tracked()
+
+
 async def collect_inline(
     plan: SqlPlan,
     limits: EffectiveLimits,

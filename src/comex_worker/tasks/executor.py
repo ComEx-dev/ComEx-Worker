@@ -36,8 +36,7 @@ from comex_worker.core.errors import (
     StorageError,
     WorkerRuntimeError,
 )
-from comex_worker.processing.artifacts import json_safe
-from comex_worker.processing.models import ArtifactManifest, normalize_columns
+from comex_worker.processing.models import ArtifactManifest
 from comex_worker.registry.store import Registry
 from comex_worker.security.secrets import SecretResolver
 from comex_worker.security.templates import TemplateRegistry
@@ -61,6 +60,7 @@ from comex_worker.tasks.sql_engine import (
     iter_plan_batches,
     timed_batches,
     validate_artifact_options,
+    with_watermark_tracking,
     write_artifact_from_batches,
 )
 from comex_worker.tasks.transform import (
@@ -101,33 +101,6 @@ def _format_model_error(exc: ValidationError) -> str:
         message = error.get("msg", "invalid value")
         parts.append(f"{location}: {message}" if location else message)
     return "Invalid task input: " + "; ".join(parts)
-
-
-def _with_watermark_tracking(
-    batches: AsyncIterator[QueryBatch], column: str, meta: dict[str, Any]
-) -> AsyncIterator[QueryBatch]:
-    async def tracked() -> AsyncIterator[QueryBatch]:
-        best: Any = None
-        async for batch in batches:
-            columns = normalize_columns(batch.columns)
-            try:
-                index = next(i for i, item in enumerate(columns) if item.name == column)
-            except StopIteration:
-                index = -1
-            if index >= 0:
-                for row in batch.rows:
-                    value = row[index]
-                    if value is None:
-                        continue
-                    try:
-                        if best is None or value > best:
-                            best = value
-                    except TypeError:
-                        continue
-            yield batch
-        meta["max_value"] = json_safe(best) if best is not None else None
-
-    return tracked()
 
 
 class TaskExecutor:
@@ -347,7 +320,7 @@ class TaskExecutor:
             plan, limits, connector, query_timings
         )
         if plan.watermark is not None:
-            batches = _with_watermark_tracking(
+            batches = with_watermark_tracking(
                 batches, str(plan.watermark["column"]), plan.watermark
             )
         started_query = time.perf_counter()

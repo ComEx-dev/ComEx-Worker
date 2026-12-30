@@ -196,6 +196,70 @@ class SqlService:
             limits=limits,
         )
 
+    async def extract(
+        self,
+        *,
+        task_type: str,
+        idempotency_key: str,
+        request_id: str,
+        resource_id: str,
+        destination_id: str,
+        template_id: str | None = None,
+        template_version: int | None = None,
+        parameters: dict[str, Any] | None = None,
+        sql: str | None = None,
+        output_format: str = "parquet",
+        compression: str = "none",
+        expires_in_seconds: int | None = None,
+        watermark: dict[str, Any] | None = None,
+        limits: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return await self._backend.sql_extract(
+            task_type=task_type,
+            idempotency_key=idempotency_key,
+            request_id=request_id,
+            resource_id=resource_id,
+            destination_id=destination_id,
+            template_id=template_id,
+            template_version=template_version,
+            parameters=parameters,
+            sql=sql,
+            output_format=output_format,
+            compression=compression,
+            expires_in_seconds=expires_in_seconds,
+            watermark=watermark,
+            limits=limits,
+        )
+
+    async def procedure(
+        self,
+        *,
+        task_type: str,
+        idempotency_key: str,
+        request_id: str,
+        resource_id: str,
+        procedure: str,
+        arguments: dict[str, Any] | None = None,
+        destination_id: str | None = None,
+        output_format: str = "json",
+        compression: str = "none",
+        expires_in_seconds: int | None = None,
+        limits: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return await self._backend.sql_procedure(
+            task_type=task_type,
+            idempotency_key=idempotency_key,
+            request_id=request_id,
+            resource_id=resource_id,
+            procedure=procedure,
+            arguments=arguments,
+            destination_id=destination_id,
+            output_format=output_format,
+            compression=compression,
+            expires_in_seconds=expires_in_seconds,
+            limits=limits,
+        )
+
 
 class PluginRuntime:
     def __init__(self, backend: Any, context: TaskContext) -> None:

@@ -10,13 +10,13 @@ import uuid
 from collections.abc import AsyncIterator, Callable, Iterable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from pydantic import ValidationError
 
 from comex_worker.connectors.base import QueryBatch, QueryTimings, SqlConnector
 from comex_worker.connectors.factory import create_connector
-from comex_worker.core.config import AppConfig, StorageDestinationConfig
+from comex_worker.core.config import AppConfig, SQLPolicyConfig, StorageDestinationConfig
 from comex_worker.core.constants import VERSION, WorkerState
 from comex_worker.core.errors import ComexError
 from comex_worker.core.identity import read_host_identity
@@ -34,16 +34,25 @@ from comex_worker.registry.store import Registry
 from comex_worker.security.secrets import SecretResolver
 from comex_worker.security.templates import TemplateRegistry, load_templates
 from comex_worker.storage.manager import StorageManager
-from comex_worker.tasks.models import ExecutionLimits, SqlQueryRequest
+from comex_worker.tasks.models import (
+    ExecutionLimits,
+    SqlExtractRequest,
+    SqlProcedureRequest,
+    SqlQueryRequest,
+)
 from comex_worker.tasks.sql_engine import (
     EffectiveLimits,
     artifact_id_for,
     authorize_destination,
+    build_procedure_plan,
     build_sql_plan,
     collect_inline,
     effective_limits,
     effective_ttl,
+    iter_plan_batches,
+    timed_batches,
     validate_artifact_options,
+    with_watermark_tracking,
     write_artifact_from_batches,
 )
 from comex_worker.tasks.transform import artifact_batches_from_path
@@ -221,6 +230,29 @@ class RuntimeAdapter:
             self._templates = load_templates(directory, self.config.sql_policies)
         return self._templates
 
+    def _policy_and_resource(self, resource_id: str) -> tuple[SQLPolicyConfig, str]:
+        try:
+            policy, policy_id = self.config.policy_for(self.worker_id, resource_id)
+            resource = self.config.resource(resource_id)
+        except ComexError as exc:
+            raise PluginError(
+                "E_AUTHORIZATION", "Resource is not authorized for this worker"
+            ) from exc
+        if not resource.enabled:
+            raise PluginError("E_AUTHORIZATION", "Resource is not enabled on this worker")
+        return policy, policy_id
+
+    def _templates_for(self, template_id: str | None) -> TemplateRegistry:
+        return self._template_registry() if template_id is not None else TemplateRegistry([])
+
+    @staticmethod
+    def _artifact_key(task_type: str, idempotency_key: str) -> str:
+        if not isinstance(task_type, str) or not task_type:
+            raise PluginError("INVALID_INPUT", "task_type is required")
+        if not isinstance(idempotency_key, str) or not idempotency_key:
+            raise PluginError("INVALID_INPUT", "idempotency_key is required")
+        return artifact_id_for(task_type, idempotency_key)
+
     async def sql_query(
         self,
         resource_id: str,
@@ -249,19 +281,9 @@ class RuntimeAdapter:
             )
         except ValidationError as exc:
             raise _sql_request_error(exc) from None
+        policy, policy_id = self._policy_and_resource(resource_id)
         try:
-            policy, policy_id = self.config.policy_for(self.worker_id, resource_id)
-            resource = self.config.resource(resource_id)
-        except ComexError as exc:
-            raise PluginError(
-                "E_AUTHORIZATION", "Resource is not authorized for this worker"
-            ) from exc
-        if not resource.enabled:
-            raise PluginError("E_AUTHORIZATION", "Resource is not enabled on this worker")
-        try:
-            templates = (
-                self._template_registry() if template_id is not None else TemplateRegistry([])
-            )
+            templates = self._templates_for(template_id)
             plan = build_sql_plan(request, policy=policy, policy_id=policy_id, templates=templates)
         except ComexError as exc:
             raise _translate(exc) from None
@@ -285,6 +307,221 @@ class RuntimeAdapter:
             "row_count": row_count,
             "duration_ms": duration_ms,
         }
+
+    async def sql_extract(
+        self,
+        *,
+        task_type: str,
+        idempotency_key: str,
+        request_id: str,
+        resource_id: str,
+        destination_id: str,
+        template_id: str | None = None,
+        template_version: int | None = None,
+        parameters: dict[str, Any] | None = None,
+        sql: str | None = None,
+        output_format: str = "parquet",
+        compression: str = "none",
+        expires_in_seconds: int | None = None,
+        watermark: dict[str, Any] | None = None,
+        limits: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        artifact_id = self._artifact_key(task_type, idempotency_key)
+        if not isinstance(resource_id, str):
+            raise PluginError("INVALID_INPUT", "resource_id is required")
+        if parameters is not None and not isinstance(parameters, dict):
+            raise PluginError("INVALID_INPUT", "parameters must be an object")
+        if watermark is not None and not isinstance(watermark, dict):
+            raise PluginError("INVALID_INPUT", "watermark must be an object")
+        if limits is not None and not isinstance(limits, dict):
+            raise PluginError("INVALID_INPUT", "limits must be an object")
+        try:
+            request = SqlExtractRequest(
+                request_id=request_id,
+                resource_id=resource_id,
+                template_id=template_id,
+                template_version=template_version,
+                parameters=parameters or {},
+                sql=sql,
+                output_format=cast(Any, output_format),
+                compression=cast(Any, compression),
+                destination_id=destination_id,
+                expires_in_seconds=expires_in_seconds,
+                watermark=cast(Any, watermark),
+                limits=ExecutionLimits.model_validate(limits or {}),
+            )
+        except ValidationError as exc:
+            raise _sql_request_error(exc) from None
+        policy, policy_id = self._policy_and_resource(request.resource_id)
+        try:
+            plan = build_sql_plan(
+                request,
+                policy=policy,
+                policy_id=policy_id,
+                templates=self._templates_for(request.template_id),
+            )
+        except ComexError as exc:
+            raise _translate(exc) from None
+        bounded = effective_limits(plan, request.limits, self.config, inline=False)
+        try:
+            validate_artifact_options(request.output_format, request.compression)
+            destination = authorize_destination(
+                self.config,
+                destination_id=request.destination_id,
+                resource_id=request.resource_id,
+                format_name=request.output_format,
+            )
+            ttl = effective_ttl(destination, request.expires_in_seconds)
+        except ComexError as exc:
+            raise _translate(exc) from None
+        connector = self._connector(request.resource_id)
+        query_timings = QueryTimings()
+        template = plan.template
+        manifest_fields: dict[str, Any] = {
+            "mode": plan.mode,
+            "template_id": template.id if template else None,
+            "template_version": template.version if template else None,
+            "procedure": None,
+            "watermark": plan.watermark,
+            "request_id": request.request_id,
+            "source_artifacts": [],
+            "operation": "extract",
+        }
+        batches = iter_plan_batches(plan, bounded, connector, query_timings)
+        if plan.watermark is not None:
+            batches = with_watermark_tracking(
+                batches, str(plan.watermark["column"]), plan.watermark
+            )
+        try:
+            manifest = await write_artifact_from_batches(
+                batches=timed_batches(batches, bounded.timeout_seconds),
+                limits=bounded,
+                storage=self.storage,
+                registry=self.registry,
+                destination=destination,
+                artifact_id=artifact_id,
+                format_name=request.output_format,
+                compression=request.compression,
+                ttl_seconds=ttl,
+                resource_id=request.resource_id,
+                worker_id=self.worker_id,
+                manifest_fields=manifest_fields,
+                timings={},
+                total_started=time.perf_counter(),
+            )
+        except ComexError as exc:
+            raise _translate(exc) from None
+        return manifest.model_dump(mode="json", by_alias=True)
+
+    async def sql_procedure(
+        self,
+        *,
+        task_type: str,
+        idempotency_key: str,
+        request_id: str,
+        resource_id: str,
+        procedure: str,
+        arguments: dict[str, Any] | None = None,
+        destination_id: str | None = None,
+        output_format: str = "json",
+        compression: str = "none",
+        expires_in_seconds: int | None = None,
+        limits: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        artifact_id = self._artifact_key(task_type, idempotency_key)
+        if not isinstance(resource_id, str):
+            raise PluginError("INVALID_INPUT", "resource_id is required")
+        if arguments is not None and not isinstance(arguments, dict):
+            raise PluginError("INVALID_INPUT", "arguments must be an object")
+        if limits is not None and not isinstance(limits, dict):
+            raise PluginError("INVALID_INPUT", "limits must be an object")
+        try:
+            request = SqlProcedureRequest(
+                request_id=request_id,
+                resource_id=resource_id,
+                procedure=procedure,
+                arguments=arguments or {},
+                destination_id=destination_id,
+                output_format=cast(Any, output_format),
+                compression=cast(Any, compression),
+                expires_in_seconds=expires_in_seconds,
+                limits=ExecutionLimits.model_validate(limits or {}),
+            )
+        except ValidationError as exc:
+            raise _sql_request_error(exc) from None
+        policy, policy_id = self._policy_and_resource(request.resource_id)
+        try:
+            plan = build_procedure_plan(request, policy=policy, policy_id=policy_id)
+        except ComexError as exc:
+            raise _translate(exc) from None
+        connector = self._connector(request.resource_id)
+        query_timings = QueryTimings()
+        if request.destination_id is None:
+            bounded = effective_limits(plan, request.limits, self.config, inline=True)
+            started = time.perf_counter()
+            try:
+                columns, rows, row_count = await collect_inline(
+                    plan, bounded, connector, query_timings
+                )
+            except ComexError as exc:
+                raise _translate(exc) from None
+            duration_ms = round((time.perf_counter() - started) * 1000.0, 3)
+            return {
+                "resource_id": plan.resource_id,
+                "mode": "procedure",
+                "template_id": None,
+                "template_version": None,
+                "procedure": plan.procedure_name,
+                "columns": [column.model_dump(mode="json") for column in columns],
+                "rows": rows,
+                "row_count": row_count,
+                "duration_ms": duration_ms,
+            }
+        bounded = effective_limits(plan, request.limits, self.config, inline=False)
+        try:
+            validate_artifact_options(request.output_format, request.compression)
+            destination = authorize_destination(
+                self.config,
+                destination_id=request.destination_id,
+                resource_id=request.resource_id,
+                format_name=request.output_format,
+            )
+            ttl = effective_ttl(destination, request.expires_in_seconds)
+        except ComexError as exc:
+            raise _translate(exc) from None
+        manifest_fields: dict[str, Any] = {
+            "mode": "procedure",
+            "template_id": None,
+            "template_version": None,
+            "procedure": plan.procedure_name,
+            "watermark": None,
+            "request_id": request.request_id,
+            "source_artifacts": [],
+            "operation": "extract",
+        }
+        try:
+            manifest = await write_artifact_from_batches(
+                batches=timed_batches(
+                    iter_plan_batches(plan, bounded, connector, query_timings),
+                    bounded.timeout_seconds,
+                ),
+                limits=bounded,
+                storage=self.storage,
+                registry=self.registry,
+                destination=destination,
+                artifact_id=artifact_id,
+                format_name=request.output_format,
+                compression=request.compression,
+                ttl_seconds=ttl,
+                resource_id=request.resource_id,
+                worker_id=self.worker_id,
+                manifest_fields=manifest_fields,
+                timings={},
+                total_started=time.perf_counter(),
+            )
+        except ComexError as exc:
+            raise _translate(exc) from None
+        return manifest.model_dump(mode="json", by_alias=True)
 
     def describe_storage(self, destination_id: str) -> dict[str, Any]:
         try:

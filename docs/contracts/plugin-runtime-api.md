@@ -147,8 +147,43 @@ parameters=None, sql=None, limits=None) -> dict`
   `E_NOT_FOUND`, `E_SQL_POLICY`, `E_RESOURCE_LIMIT`, `E_QUERY_TIMEOUT`,
   `E_DB_CONNECTION`, `E_SQL_EXECUTION`) or `INVALID_INPUT` for malformed
   request arguments.
-- `runtime.sql` does not expose stored procedures, mutations or artifact writes;
-  those remain separate follow-up services.
+
+`await extract(*, task_type, idempotency_key, request_id, resource_id,
+destination_id, template_id=None, template_version=None, parameters=None,
+sql=None, output_format="parquet", compression="none", expires_in_seconds=None,
+watermark=None, limits=None) -> dict`
+
+- Streams a bounded template or restricted-SQL result into an approved artifact
+  destination through the worker's artifact writer. `task_type` and
+  `idempotency_key` determine the deterministic artifact ID (`artifact_id_for`);
+  use the owning task type (for example `comex.sql.extract`) and the current
+  `runtime.context.idempotency_key`.
+- The destination must list the queried resource in `allowed_resources` and the
+  requested `output_format` in `allowed_formats`; format/compression
+  combinations are validated. `watermark` is a template watermark range
+  (`since`/`until`) and the manifest watermark records its observed
+  `max_value`. Limits use the non-inline policy limits and template limits.
+- Returns the stored artifact manifest dict (format, compression, schema,
+  counts, digest, expiry, resource/request/mode/template/procedure/watermark
+  fields). Row/byte overruns, timeouts or writer/commit failures abort staging
+  and leave no artifact record. Retrying with the same task type and
+  idempotency key targets the same artifact ID.
+
+`await procedure(*, task_type, idempotency_key, request_id, resource_id,
+procedure, arguments=None, destination_id=None, output_format="json",
+compression="none", expires_in_seconds=None, limits=None) -> dict`
+
+- Runs a policy-approved stored procedure only: the resource policy must enable
+  `allow_procedures` and list the procedure with its parameters. Argument names,
+  required arguments, types and defaults are validated by the worker.
+- With no `destination_id`, returns the inline result fields `resource_id`,
+  `mode` (`procedure`), `template_id`, `template_version`, `procedure`,
+  `columns`, `rows`, `row_count` and `duration_ms`; the plugin adds
+  `request_id` and `correlation_id`. With a `destination_id`, applies the same
+  destination/format/compression validation, deterministic artifact ID, limits
+  and cleanup rules as `extract` and returns the manifest dict.
+- `runtime.sql` does not expose mutations; update/upsert/delete remain separate
+  follow-up services.
 
 ### Storage — `runtime.storage`
 
@@ -218,19 +253,17 @@ Named migrated task types not ported in this ticket:
 
 - `comex.data.transform` — needs a documented transform-operation contract on
   top of artifact batches.
-- `comex.sql.extract`, `comex.sql.procedure` — need a policy-aware artifact
-  output/watermark/procedure service on top of `runtime.sql`.
 - `comex.sql.update`, `comex.sql.upsert`, `comex.sql.delete` — need policy-aware
   mutation planning and affected-row reporting.
 
-`comex.sql.query` is delivered by the `cw.plugin.tasks` plugin repository
-through `runtime.sql.query`; it preserves the existing `comex.sql.query`
-request/output contract and returns the inline result.
+`comex.sql.query`, `comex.sql.extract` and `comex.sql.procedure` are delivered
+by the `cw.plugin.tasks` plugin repository through `runtime.sql`; each preserves
+its existing request/output contract.
 
 Current API gaps and follow-up scope:
 
-- No policy-aware artifact output, watermark/pagination planning or stored
-  procedure output service; `runtime.sql` covers inline read queries only.
+- No policy-aware mutation planning for `comex.sql.update`, `comex.sql.upsert`
+  and `comex.sql.delete`.
 - Artifact reads are local-only; remote/S3 artifact reads and artifact deletion
   are not exposed.
 - No plugin task metrics/trace service beyond result reporting; future work may
