@@ -297,7 +297,11 @@ the export through `runtime.artifacts.export`, and returns the manifest through
 `conductor-python` and `comex-worker` packages, and it uses only the shared
 manifest fields.
 
-## Remaining task types and API gaps
+## Task types delivered by plugins and API gaps
+
+The worker ships with zero built-in task definitions. All `comex.*` task types
+below are plugin-delivered; installing the declaring plugin is what makes a
+type runnable on a worker.
 
 `comex.sql.query`, `comex.sql.extract`, `comex.sql.procedure`,
 `comex.sql.update`, `comex.sql.upsert`, `comex.sql.delete` and

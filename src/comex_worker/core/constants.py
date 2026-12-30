@@ -26,14 +26,6 @@ COMPATIBILITY_GUIDANCE = (
     "see docs/operations/runbook.md (Upgrade and rollback)."
 )
 
-TASK_SQL_QUERY = "comex.sql.query"
-TASK_SQL_EXTRACT = "comex.sql.extract"
-TASK_SQL_PROCEDURE = "comex.sql.procedure"
-TASK_SQL_HEALTHCHECK = "comex.sql.healthcheck"
-TASK_DATA_TRANSFORM = "comex.data.transform"
-TASK_DATA_EXPORT = "comex.data.export"
-TASK_WORKER_HEALTHCHECK = "comex.worker.healthcheck"
-
 ARTIFACT_FORMATS = ("jsonl", "csv", "parquet")
 COMPRESSIONS = ("none", "gzip", "zstd", "snappy")
 INLINE_OUTPUT_FORMAT = "json"
@@ -44,7 +36,7 @@ MAX_INLINE_RESULT_BYTES = 65_536
 INLINE_OUTPUT_ENVELOPE_RESERVE_BYTES = 4_096
 MAX_INLINE_POLICY_BYTES = MAX_INLINE_RESULT_BYTES - INLINE_OUTPUT_ENVELOPE_RESERVE_BYTES
 DEFAULT_INLINE_MAX_BYTES = 32_768
-INLINE_OUTPUT_GUIDANCE = "use comex.sql.extract or an artifact destination for large results"
+INLINE_OUTPUT_GUIDANCE = "use an extract task type or an artifact destination for large results"
 MAX_TASK_LOGS_BYTES = 16_384
 MAX_TASK_LOG_ENTRIES = 100
 MAX_TASK_LOG_CHARS = 4_096

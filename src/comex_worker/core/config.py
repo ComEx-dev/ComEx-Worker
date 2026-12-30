@@ -662,7 +662,7 @@ class WorkerConfig(BaseModel):
 
     id: str
     name: str | None = None
-    task_types: list[TaskType] = Field(min_length=1)
+    task_types: list[TaskType] = Field(default_factory=list)
     task_domain: str | None = None
     concurrency: int = Field(default=1, ge=1, le=64)
     poll_interval_ms: int = Field(default=1000, ge=100, le=60_000)
@@ -1095,7 +1095,12 @@ def format_validation_error(exc: ValidationError) -> str:
     return "Invalid configuration: " + "; ".join(parts)
 
 
-def load_config(path: str | Path, *, env: dict[str, str] | None = None) -> AppConfig:
+def load_config(
+    path: str | Path,
+    *,
+    env: dict[str, str] | None = None,
+    validate_task_types: bool = True,
+) -> AppConfig:
     config_path = Path(path).expanduser().resolve()
     try:
         raw_text = config_path.read_text(encoding="utf-8")
@@ -1116,6 +1121,10 @@ def load_config(path: str | Path, *, env: dict[str, str] | None = None) -> AppCo
     config.source_path = config_path
     if config.host.queries_dir is None:
         config.host.queries_dir = (config_path.parent / "queries").resolve()
+    if validate_task_types:
+        from comex_worker.plugins.install import validate_configured_task_types
+
+        validate_configured_task_types(config)
     return config
 
 

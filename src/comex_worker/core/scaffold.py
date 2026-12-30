@@ -162,19 +162,18 @@ def dev_config(
             "sample_ratio": 0.1,
         },
     }
-    if task_types:
-        config["workers"] = [
-            {
-                "id": configured_worker_id,
-                "name": configured_worker_name,
-                "task_types": list(task_types),
-                "concurrency": 2,
-                "poll_interval_ms": 500,
-                "max_poll_interval_ms": 10_000,
-                "resources": ["demo-sales"],
-                "policies": {"demo-sales": "demo-read"},
-            }
-        ]
+    config["workers"] = [
+        {
+            "id": configured_worker_id,
+            "name": configured_worker_name,
+            "task_types": list(task_types),
+            "concurrency": 2,
+            "poll_interval_ms": 500,
+            "max_poll_interval_ms": 10_000,
+            "resources": ["demo-sales"],
+            "policies": {"demo-sales": "demo-read"},
+        }
+    ]
     return config
 
 

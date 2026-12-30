@@ -15,7 +15,13 @@ import pytest
 from typer.testing import CliRunner
 
 from comex_worker.cli.app import app
-from tests.helpers import env_for_config, worker_credential_path, write_credential, write_project
+from tests.helpers import (
+    env_for_config,
+    worker_credential_path,
+    write_credential,
+    write_installed_plugins,
+    write_project,
+)
 
 runner = CliRunner()
 
@@ -108,8 +114,10 @@ def _project(tmp_path: Path, gateway: FakeGateway) -> tuple[Path, Path]:
         conductor.pop("password_ref")
         conductor["credential_ref"] = f"file:{base_credential_path}"
         raw["registration"] = {"worker_id": WORKER_ID}
+        raw["workers"][0]["task_types"] = [TASK_TYPE]
 
     config_path = write_project(tmp_path, conductor_url=f"{gateway.origin}/api", mutate=mutate)
+    write_installed_plugins(tmp_path / "state", {"test.fixture": [TASK_TYPE]})
     write_credential(credential_path, worker_id=WORKER_ID, api_key=API_KEY)
     return config_path, credential_path
 
@@ -367,10 +375,12 @@ def test_doctor_preflight_unreachable_fails_tls_check(
         conductor["credential_ref"] = f"file:{base_credential_path}"
         conductor["trust_env"] = False
         raw["registration"] = {"worker_id": WORKER_ID}
+        raw["workers"][0]["task_types"] = [TASK_TYPE]
 
     config_path = write_project(
         tmp_path, conductor_url=f"http://{gateway_host}:{gateway_port}/api", mutate=mutate
     )
+    write_installed_plugins(tmp_path / "state", {"test.fixture": [TASK_TYPE]})
     write_credential(credential_path, worker_id=WORKER_ID, api_key=API_KEY)
     credential_before = credential_path.read_bytes()
 

@@ -25,7 +25,7 @@ def _two_worker_config(tmp_path: Path) -> tuple[Path, Path]:
             {
                 "id": "dev-worker-2",
                 "name": "Second Worker",
-                "task_types": ["comex.sql.query"],
+                "task_types": [],
                 "concurrency": 1,
             }
         )

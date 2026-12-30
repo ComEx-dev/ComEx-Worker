@@ -1246,6 +1246,47 @@ async def run_doctor(
             cause=exc.message,
             remediation="Fix query template/policy configuration and rerun comex-worker config validate.",
         )
+    from comex_worker.plugins.install import task_type_owners
+
+    try:
+        owners = task_type_owners(config)
+    except ComexError as exc:
+        collector.fail(
+            "task_types",
+            "configuration",
+            f"Installed plugin records could not be read: {exc.message}",
+            cause=exc.message,
+            remediation="Repair or reinstall the affected plugin records, then rerun doctor.",
+        )
+    else:
+        configured = [
+            (worker.id, task_type) for worker in config.workers for task_type in worker.task_types
+        ]
+        unserved = [
+            f"worker={worker_id} task_type={task_type} owners={len(owners.get(task_type, []))}"
+            for worker_id, task_type in configured
+            if len(owners.get(task_type, [])) != 1
+        ]
+        if unserved:
+            collector.fail(
+                "task_types",
+                "configuration",
+                "Configured task types without exactly one serving plugin: " + "; ".join(unserved),
+                cause="A configured worker task type has no installed plugin owner or has duplicate owners",
+                remediation=(
+                    "Install the plugin that declares each configured task type, remove stale "
+                    "task types from workers[].task_types, and rerun doctor."
+                ),
+            )
+        elif not configured:
+            collector.skip("task_types", "configuration", "No worker task types are configured")
+        else:
+            collector.pass_(
+                "task_types",
+                "configuration",
+                f"All {len({task_type for _, task_type in configured})} configured task type(s) "
+                "are served by exactly one installed plugin",
+            )
 
     # ODBC driver availability
     mssql_drivers = {
@@ -1326,7 +1367,7 @@ async def run_doctor(
         task_type = (
             config.workers[0].task_types[0]
             if config.workers and config.workers[0].task_types
-            else "comex.worker.healthcheck"
+            else "probe"
         )
         network = await _network_checks(config, collector, task_type)
         if include_sql:

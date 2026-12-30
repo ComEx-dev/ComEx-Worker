@@ -194,3 +194,19 @@ async def test_doctor_classifies_redirect_failure_with_guidance(tmp_path: Path) 
     finally:
         server.shutdown()
         server.server_close()
+
+
+async def test_doctor_identifies_configured_task_types_without_serving_plugin(
+    tmp_path: Path,
+) -> None:
+    def mutate(raw: dict[str, Any]) -> None:
+        raw["workers"][0]["task_types"] = ["unserved.task"]
+
+    path = write_project(tmp_path, mutate=mutate)
+    config = load_config(path, validate_task_types=False)
+    result = await run_doctor(config, offline=True)
+    checks = {check["name"]: check for check in result["checks"]}
+    assert checks["task_types"]["status"] == "fail"
+    assert "worker=dev-worker-1 task_type=unserved.task" in checks["task_types"]["detail"]
+    assert "install" in (checks["task_types"]["remediation"] or "").lower()
+    assert result["healthy"] is False

@@ -5,16 +5,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from comex_worker.core.constants import (
-    TASK_DATA_EXPORT,
-    TASK_DATA_TRANSFORM,
-    TASK_SQL_EXTRACT,
-    TASK_SQL_HEALTHCHECK,
-    TASK_SQL_PROCEDURE,
-    TASK_SQL_QUERY,
-    TASK_WORKER_HEALTHCHECK,
-)
-from comex_worker.processing.models import ArtifactManifest, ColumnMeta, CompressionName
+from comex_worker.processing.models import CompressionName
 
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _REQUESTER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$")
@@ -188,40 +179,6 @@ class SqlProcedureRequest(RequestBase):
         return self
 
 
-class SqlHealthcheckRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    request_id: str
-    resource_id: str
-
-    @field_validator("request_id")
-    @classmethod
-    def validate_request_id(cls, value: str) -> str:
-        if not _REQUEST_ID_RE.fullmatch(value):
-            raise ValueError("request_id has unsupported characters")
-        return value
-
-    @field_validator("resource_id")
-    @classmethod
-    def validate_resource_id(cls, value: str) -> str:
-        if not _ID_RE.fullmatch(value):
-            raise ValueError("resource_id is invalid")
-        return value
-
-
-class WorkerHealthcheckRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    request_id: str
-
-    @field_validator("request_id")
-    @classmethod
-    def validate_request_id(cls, value: str) -> str:
-        if not _REQUEST_ID_RE.fullmatch(value):
-            raise ValueError("request_id has unsupported characters")
-        return value
-
-
 class SelectOperation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -339,57 +296,3 @@ class DataExportRequest(RequestBase):
         if not _ID_RE.fullmatch(value):
             raise ValueError("destination_id is invalid")
         return value
-
-
-class SqlResultOutput(BaseModel):
-    request_id: str
-    correlation_id: str | None = None
-    resource_id: str
-    mode: Literal["template", "restricted", "procedure"]
-    template_id: str | None = None
-    template_version: int | None = None
-    procedure: str | None = None
-    columns: list[ColumnMeta]
-    rows: list[list[Any]]
-    row_count: int = Field(ge=0)
-    duration_ms: float = Field(ge=0)
-
-
-class SqlHealthcheckOutput(BaseModel):
-    request_id: str
-    resource_id: str
-    sql_ok: bool
-    latency_ms: float = Field(ge=0)
-
-
-class WorkerHealthcheckOutput(BaseModel):
-    request_id: str
-    worker_id: str
-    host_id: str
-    version: str
-    status: str
-    task_types: list[str]
-    concurrency: int
-    resources: list[str]
-    conductor_connected: bool
-
-
-TASK_INPUT_MODELS: dict[str, type[BaseModel]] = {
-    TASK_SQL_QUERY: SqlQueryRequest,
-    TASK_SQL_EXTRACT: SqlExtractRequest,
-    TASK_SQL_PROCEDURE: SqlProcedureRequest,
-    TASK_SQL_HEALTHCHECK: SqlHealthcheckRequest,
-    TASK_DATA_TRANSFORM: DataTransformRequest,
-    TASK_DATA_EXPORT: DataExportRequest,
-    TASK_WORKER_HEALTHCHECK: WorkerHealthcheckRequest,
-}
-
-TASK_OUTPUT_MODELS: dict[str, type[BaseModel]] = {
-    TASK_SQL_QUERY: SqlResultOutput,
-    TASK_SQL_EXTRACT: ArtifactManifest,
-    TASK_SQL_PROCEDURE: SqlResultOutput,
-    TASK_SQL_HEALTHCHECK: SqlHealthcheckOutput,
-    TASK_DATA_TRANSFORM: ArtifactManifest,
-    TASK_DATA_EXPORT: ArtifactManifest,
-    TASK_WORKER_HEALTHCHECK: WorkerHealthcheckOutput,
-}

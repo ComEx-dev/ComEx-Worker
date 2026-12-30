@@ -332,7 +332,7 @@ async def test_update_rejects_oversized_output_before_sending_request() -> None:
     await client.aclose()
     assert len(calls) == 1
     assert info.value.code is ErrorCode.RESOURCE_LIMIT
-    assert "comex.sql.extract" in info.value.message
+    assert "artifact destination" in info.value.message
     assert "artifact" in info.value.message
 
 

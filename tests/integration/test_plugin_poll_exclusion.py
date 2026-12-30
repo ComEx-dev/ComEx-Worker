@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Any
 
 from comex_worker.core.config import load_config
-from comex_worker.core.constants import TASK_WORKER_HEALTHCHECK
 from comex_worker.plugins.install import installed_plugins_path
 from comex_worker.registration.enroll import build_enrollment_request
 from comex_worker.registry.store import Registry
@@ -36,10 +35,10 @@ def _config(tmp_path: Path, fake: FakeConductor, task_types: list[str]) -> Any:
         raw["workers"][0]["task_types"] = list(task_types)
 
     config_path = write_project(tmp_path, conductor_url=fake.base_url, mutate=mutate)
-    return load_config(config_path)
+    return config_path
 
 
-async def _start_runtime(config: Any) -> tuple[WorkerRuntime, Registry, asyncio.Task[None]]:
+async def _start_runtime(config: Any) -> tuple[WorkerRuntime, asyncio.Task[None]]:
     registry = Registry(config.host.state_dir / "registry.sqlite3")
     runtime = WorkerRuntime(
         config,
@@ -55,7 +54,7 @@ async def _start_runtime(config: Any) -> tuple[WorkerRuntime, Registry, asyncio.
         ),
         timeout=5,
     )
-    return runtime, registry, task
+    return runtime, task
 
 
 async def _stop_runtime(runtime: WorkerRuntime, task: asyncio.Task[None]) -> None:
@@ -63,130 +62,61 @@ async def _stop_runtime(runtime: WorkerRuntime, task: asyncio.Task[None]) -> Non
     await asyncio.wait_for(task, timeout=12)
 
 
-async def _wait_result(fake: FakeConductor, task_id: str, timeout: float = 10.0) -> dict[str, Any]:
-    return await asyncio.wait_for(
-        asyncio.to_thread(fake.wait_for_result, task_id, timeout), timeout + 3
-    )
-
-
 def _poll_paths(fake: FakeConductor) -> list[str]:
     return [path for path in fake.request_paths if "/poll/batch/" in path]
 
 
-async def test_installed_plugin_task_type_is_excluded_from_builtin_poll_set(
+async def test_worker_runtime_never_polls_or_claims_plugin_task_types(
     tmp_path: Path, fake_conductor: FakeConductor
 ) -> None:
-    config = _config(
-        tmp_path,
-        fake_conductor,
-        ["comex.sql.query", TASK_WORKER_HEALTHCHECK, "hello_work"],
-    )
-    _write_installed(config.host.state_dir, ("cw.plugin.helloworld", "hello_work"))
-    runtime, registry, task = await _start_runtime(config)
-    try:
-        plugin_task = fake_conductor.enqueue("hello_work", {"name": "Ada"})
-        health = fake_conductor.enqueue(TASK_WORKER_HEALTHCHECK, {"request_id": "req-poll-set"})
-        result = await _wait_result(fake_conductor, health["taskId"])
-        assert result["status"] == "COMPLETED"
-        await asyncio.sleep(0.5)
-        polls = _poll_paths(fake_conductor)
-        assert any(path.endswith(f"/{TASK_WORKER_HEALTHCHECK}") for path in polls)
-        assert not any(path.endswith("/hello_work") for path in polls)
-        assert runtime._poll_task_types == ["comex.sql.query", TASK_WORKER_HEALTHCHECK]
-        assert all(claim["taskType"] != "hello_work" for claim in fake_conductor.claimed)
-        assert fake_conductor.results.get(plugin_task["taskId"]) is None
-        executions = registry.recent_executions(worker_id="dev-worker-1")
-        assert all(execution["task_type"] != "hello_work" for execution in executions)
-    finally:
-        await _stop_runtime(runtime, task)
-
-
-async def test_multiple_installed_plugins_excluded_and_builtin_still_polled(
-    tmp_path: Path, fake_conductor: FakeConductor
-) -> None:
-    config = _config(
-        tmp_path,
-        fake_conductor,
-        ["hello_work", "second_task", TASK_WORKER_HEALTHCHECK],
-    )
+    task_types = ["plugin.task_one", "plugin.task_two"]
     _write_installed(
-        config.host.state_dir,
-        ("cw.plugin.helloworld", "hello_work"),
-        ("cw.plugin.second", "second_task"),
+        tmp_path / "state",
+        ("cw.plugin.one", "plugin.task_one"),
+        ("cw.plugin.two", "plugin.task_two"),
     )
-    runtime, registry, task = await _start_runtime(config)
+    config_path = _config(tmp_path, fake_conductor, task_types)
+    config = load_config(config_path)
+    runtime, task = await _start_runtime(config)
     try:
-        first = fake_conductor.enqueue("hello_work", {"name": "Ada"})
-        second = fake_conductor.enqueue("second_task", {"name": "Grace"})
-        health = fake_conductor.enqueue(TASK_WORKER_HEALTHCHECK, {"request_id": "req-multi"})
-        result = await _wait_result(fake_conductor, health["taskId"])
-        assert result["status"] == "COMPLETED"
-        await asyncio.sleep(0.5)
-        polls = _poll_paths(fake_conductor)
-        assert not any(path.endswith("/hello_work") for path in polls)
-        assert not any(path.endswith("/second_task") for path in polls)
-        assert any(path.endswith(f"/{TASK_WORKER_HEALTHCHECK}") for path in polls)
-        assert runtime._poll_task_types == [TASK_WORKER_HEALTHCHECK]
-        assert all(
-            claim["taskType"] not in {"hello_work", "second_task"}
-            for claim in fake_conductor.claimed
-        )
+        first = fake_conductor.enqueue("plugin.task_one", {"name": "Ada"})
+        second = fake_conductor.enqueue("plugin.task_two", {"name": "Grace"})
+        await asyncio.sleep(1.2)
+        assert _poll_paths(fake_conductor) == []
+        assert fake_conductor.claimed == []
         assert fake_conductor.results.get(first["taskId"]) is None
         assert fake_conductor.results.get(second["taskId"]) is None
-        assert all(
-            execution["task_type"] not in {"hello_work", "second_task"}
-            for execution in registry.recent_executions(worker_id="dev-worker-1")
-        )
+        assert runtime.runtime_status["status"] in {"IDLE", "DEGRADED"}
     finally:
         await _stop_runtime(runtime, task)
 
 
-async def test_installed_record_refresh_updates_poll_set_without_restart(
+async def test_worker_with_no_task_types_runs_no_task_poller(
     tmp_path: Path, fake_conductor: FakeConductor
 ) -> None:
-    config = _config(tmp_path, fake_conductor, [TASK_WORKER_HEALTHCHECK, "late_task"])
-    _write_installed(config.host.state_dir, ("cw.plugin.helloworld", "hello_work"))
-    runtime, _registry, task = await _start_runtime(config)
+    config_path = write_project(tmp_path, conductor_url=fake_conductor.base_url)
+    config = load_config(config_path)
+    assert config.workers[0].task_types == []
+    runtime, task = await _start_runtime(config)
     try:
-        await wait_until(
-            lambda: any(path.endswith("/late_task") for path in _poll_paths(fake_conductor)),
-            timeout=5,
-            message="built-in runtime did not poll the not-yet-installed configured type",
-        )
-        _write_installed(
-            config.host.state_dir,
-            ("cw.plugin.helloworld", "hello_work"),
-            ("cw.plugin.late", "late_task"),
-        )
-        mark = len(fake_conductor.request_paths)
-        await wait_until(
-            lambda: any(
-                path.endswith(f"/{TASK_WORKER_HEALTHCHECK}")
-                for path in fake_conductor.request_paths[mark:]
-                if "/poll/batch/" in path
-            ),
-            timeout=5,
-            message="built-in runtime did not refresh the poll set after installed-record change",
-        )
-        await asyncio.sleep(0.4)
-        later_polls = [
-            path for path in fake_conductor.request_paths[mark:] if "/poll/batch/" in path
-        ]
-        assert not any(path.endswith("/late_task") for path in later_polls)
-        assert later_polls and all(
-            path.endswith(f"/{TASK_WORKER_HEALTHCHECK}") for path in later_polls
-        )
-        assert runtime._poll_task_types == [TASK_WORKER_HEALTHCHECK]
+        fake_conductor.enqueue("anything", {"request_id": "req-no-poller"})
+        await asyncio.sleep(0.8)
+        assert _poll_paths(fake_conductor) == []
+        assert fake_conductor.claimed == []
     finally:
         await _stop_runtime(runtime, task)
 
 
 def test_enrollment_request_keeps_installed_plugin_task_type(tmp_path: Path) -> None:
     def mutate(raw: dict[str, Any]) -> None:
-        raw["workers"][0]["task_types"] = ["hello_work", TASK_WORKER_HEALTHCHECK]
+        raw["workers"][0]["task_types"] = ["plugin.task_one", "plugin.task_two"]
 
     config_path = write_project(tmp_path, mutate=mutate)
+    _write_installed(
+        tmp_path / "state",
+        ("cw.plugin.one", "plugin.task_one"),
+        ("cw.plugin.two", "plugin.task_two"),
+    )
     config = load_config(config_path)
-    _write_installed(config.host.state_dir, ("cw.plugin.helloworld", "hello_work"))
     request = build_enrollment_request(config)
-    assert request.requested_task_types == [TASK_WORKER_HEALTHCHECK, "hello_work"]
+    assert request.requested_task_types == ["plugin.task_one", "plugin.task_two"]

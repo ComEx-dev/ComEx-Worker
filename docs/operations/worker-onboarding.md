@@ -198,7 +198,7 @@ Add a full `workers[]` entry to `config.yaml` for each worker ID using
 `comex-worker worker add` (the `update worker add` spelling is also available):
 
 ```bash
-uv run comex-worker worker add --id dev-worker-1 --task comex.sql.extract \
+uv run comex-worker worker add --id dev-worker-1 --task <plugin-declared-task-type> \
   --resource demo-sales --policy demo-sales=demo-sales --interactive
 ```
 
@@ -329,13 +329,13 @@ If the gateway is unreachable or credentials are wrong, the worker stays up in
 
 ## 9. Check a task request and track execution
 
-`task validate` checks the input contract locally; it does not submit or execute
-a task. For example, use the quick-start request from the README, or validate a
-request file with `--file`:
+`task validate` checks installed plugin ownership and worker assignment locally;
+it does not execute the plugin task. For example, after installing a plugin that
+declares `cw.plugin.sample_task`:
 
 ```bash
-uv run comex-worker task validate --task-type comex.sql.extract \
-  --input '{"request_id":"req-1","idempotency_key":"idem-1","resource_id":"demo-sales","template_id":"demo_sales_extract","destination_id":"local-artifacts","output_format":"parquet","compression":"zstd"}'
+uv run comex-worker task validate --task-type cw.plugin.sample_task \
+  --input '{"request_id":"req-1"}'
 ```
 
 To check live connectivity and configuration, run

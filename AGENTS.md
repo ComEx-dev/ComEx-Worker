@@ -24,10 +24,11 @@ Layout: single-context — one `GLOSSARY.md` at the repo root, architecture deci
 Conductor 3.34.12 (policy/queue/source of truth for workflow state)
         ^  HTTPS/1.1 Basic auth, outbound only
         |
-Worker process(es) [one asyncio loop per process, bounded task concurrency]
-  poll -> validate task model -> SQL policy/plan -> SQL Server (ODBC 18)
-       -> stream bounded batches -> staged artifact -> approved storage
-       -> complete idempotency -> report result (v2 / v1 fallback)
+Worker process(es) [lifecycle, heartbeat, maintenance; no task polling]
+  plugin runners [one SDK runner per assigned plugin and worker]
+    poll -> validate plugin input -> SQL policy/plan -> SQL Server (ODBC 18)
+         -> stream bounded batches -> staged artifact -> approved storage
+         -> report result (v2 / v1 fallback)
         |
 Host supervisor [lock, subprocess lifecycle, restart backoff, drain, control]
   loopback control API + SQLite registry/idempotency/outbox/artifacts
@@ -63,9 +64,10 @@ Key modules:
 | Redaction/secrets/TLS | `src/comex_worker/core/redaction.py`, `security/secrets.py`, `security/tls.py` |
 | SQL parser policy | `src/comex_worker/security/sql_policy.py` |
 | Query template format/rendering | `src/comex_worker/security/templates.py` |
-| Task contracts/schemas | `src/comex_worker/tasks/models.py`, regenerate `src/comex_worker/schemas/` |
+| Shared task request models | `src/comex_worker/tasks/models.py` |
 | SQL planning/execution | `src/comex_worker/tasks/sql_engine.py` |
-| Task handlers/executor | `src/comex_worker/tasks/executor.py` |
+| Plugin API/runtime | `src/comex_worker/plugin_api.py`, `plugins/runtime.py` |
+| Plugin install/runner | `src/comex_worker/plugins/install.py`, `plugins/runner.py` |
 | Connector API/MSSQL | `src/comex_worker/connectors/` |
 | Streaming writers/readers | `src/comex_worker/processing/artifacts.py` |
 | Local/S3 storage | `src/comex_worker/storage/manager.py` |
@@ -109,7 +111,7 @@ uv run comex-worker --help
 uv run comex-worker benchmark --profile all
 ```
 
-Generate schemas after editing task models:
+Generate the configuration schema after editing config models:
 `uv run python scripts/generate_schemas.py`.
 
 The test suite must remain offline-friendly. Use `tests/fakes.py` fake
@@ -161,17 +163,23 @@ Never run destructive tests against production systems.
 
 ## Task registration conventions
 
-All public tasks live in `src/comex_worker/tasks/models.py`:
+Task types are delivered by installed plugins; the worker has no built-in task
+registry, executor, poller or generated task schemas. To add a task type:
 
-1. Add Pydantic input/output models (`extra="forbid"`; bounded strings/ints).
-2. Register task type constant in `core/constants.py`, add to
-   `KNOWN_TASK_TYPES` and `TASK_INPUT_MODELS`/`TASK_OUTPUT_MODELS`.
-3. Add handler in `tasks/executor.py` dispatch; handlers return `TaskOutcome`.
-4. Validate output with the output model before reporting.
-5. Regenerate JSON Schemas; add a Conductor task definition under
-   `conductor/task-definitions/`; add example workflows if needed.
-6. Validate metadata with `scripts/validate_conductor_metadata.py`.
-7. Add tests for schema, execution, errors and idempotency.
+1. Create or extend a plugin declaring the task type in `plugin.json`
+   (`comex-worker plugin init <repo> --task-type <name>`).
+2. Implement the decorated worker using only `comex_worker.plugin_api` and the
+   documented plugin runtime services (connectors, SQL policy, artifacts,
+   storage, secrets, redaction, result reporting).
+3. Install the plugin with `comex-worker plugin install <repo>`; install assigns
+   its declared types to the selected worker and registers task definitions.
+4. Keep a Conductor task definition under `conductor/task-definitions/` only as
+   deployment metadata when the workflow needs one; the format is unchanged.
+5. Validate metadata with `scripts/validate_conductor_metadata.py`.
+6. Add tests for plugin validation, installation, policy boundaries and dispatch.
+
+Worker configuration may leave `workers[].task_types` empty until a plugin adds
+a type; every configured type must be served by exactly one installed plugin.
 
 Do not invent Conductor registration, heartbeat or task-progress APIs. The
 worker only uses validated gateway routes (`poll/batch`, `update-v2`, `/tasks`).
@@ -206,8 +214,9 @@ worker only uses validated gateway routes (`poll/batch`, `update-v2`, `/tasks`).
 - Host-wide capacity invariants: `len(workers) <= max_workers`,
   `sum(worker.concurrency) <= max_concurrent_tasks`, and
   `sum(per-worker resource pool max_connections) <= max_sql_connections`.
-- Every worker must list supported known task types. Production rejects
-  synthetic resources and requires HTTPS Conductor.
+- Worker `task_types` may be empty; every configured task type must be served
+  by exactly one installed plugin. Production rejects synthetic resources and
+  requires HTTPS Conductor.
 - Storage destinations require explicit `allowed_resources`; S3 requires
   `allow_egress: true`. Local destinations cannot allow egress.
 - Query templates: one YAML per file under `queries_dir`; `id@version`;

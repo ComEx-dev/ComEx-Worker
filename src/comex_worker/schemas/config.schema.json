@@ -1583,14 +1583,12 @@
           "items": {
             "type": "string"
           },
-          "minItems": 1,
           "title": "Task Types",
           "type": "array"
         }
       },
       "required": [
-        "id",
-        "task_types"
+        "id"
       ],
       "title": "WorkerConfig",
       "type": "object"

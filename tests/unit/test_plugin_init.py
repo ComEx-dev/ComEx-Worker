@@ -22,7 +22,15 @@ def _json_output(result: Any) -> dict[str, Any]:
 
 
 def test_plugin_init_defaults_scaffold_standard_template(tmp_path: Path, monkeypatch: Any) -> None:
-    result = _invoke(tmp_path, monkeypatch, "plugin", "init", "ComEx-dev/CW.Plugin.HelloWorld")
+    result = _invoke(
+        tmp_path,
+        monkeypatch,
+        "plugin",
+        "init",
+        "ComEx-dev/CW.Plugin.HelloWorld",
+        "--task-type",
+        "hello_work",
+    )
     assert result.exit_code == 0, result.output
     payload = _json_output(result)
     assert payload["ok"] is True
@@ -110,12 +118,28 @@ def test_plugin_init_flags_override_name_entry_point_and_derive_id(
 def test_plugin_init_refuses_non_empty_directory_without_force(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
-    first = _invoke(tmp_path, monkeypatch, "plugin", "init", "ComEx-dev/CW.Plugin.HelloWorld")
+    first = _invoke(
+        tmp_path,
+        monkeypatch,
+        "plugin",
+        "init",
+        "ComEx-dev/CW.Plugin.HelloWorld",
+        "--task-type",
+        "hello_work",
+    )
     assert first.exit_code == 0, first.output
     root = tmp_path / "CW.Plugin.HelloWorld"
     (root / "plugin.json").write_text("sentinel", encoding="utf-8")
     (root / "extra.txt").write_text("keep", encoding="utf-8")
-    second = _invoke(tmp_path, monkeypatch, "plugin", "init", "ComEx-dev/CW.Plugin.HelloWorld")
+    second = _invoke(
+        tmp_path,
+        monkeypatch,
+        "plugin",
+        "init",
+        "ComEx-dev/CW.Plugin.HelloWorld",
+        "--task-type",
+        "hello_work",
+    )
     assert second.exit_code == 5
     payload = _json_output(second)
     assert payload["ok"] is False
@@ -123,7 +147,14 @@ def test_plugin_init_refuses_non_empty_directory_without_force(
     assert (root / "plugin.json").read_text(encoding="utf-8") == "sentinel"
     assert (root / "extra.txt").read_text(encoding="utf-8") == "keep"
     forced = _invoke(
-        tmp_path, monkeypatch, "plugin", "init", "ComEx-dev/CW.Plugin.HelloWorld", "--force"
+        tmp_path,
+        monkeypatch,
+        "plugin",
+        "init",
+        "ComEx-dev/CW.Plugin.HelloWorld",
+        "--task-type",
+        "hello_work",
+        "--force",
     )
     assert forced.exit_code == 0, forced.output
     manifest = json.loads((root / "plugin.json").read_text(encoding="utf-8"))
@@ -154,3 +185,9 @@ def test_plugin_init_accepts_multiple_task_types(tmp_path: Path, monkeypatch: An
     assert 'task_definition_name="second_task"' in entry
     assert "def greet(" in entry
     assert "def greet_second_task(" in entry
+
+
+def test_plugin_init_requires_at_least_one_task_type(tmp_path: Path, monkeypatch: Any) -> None:
+    result = _invoke(tmp_path, monkeypatch, "plugin", "init", "ComEx-dev/CW.Plugin.HelloWorld")
+    assert result.exit_code == 2, result.output
+    assert _json_output(result)["error"]["code"] == "E_VALIDATION"

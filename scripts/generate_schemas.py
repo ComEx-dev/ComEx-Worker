@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate machine-readable configuration and task contract JSON Schemas."""
+"""Generate the machine-readable configuration JSON Schema."""
 
 from __future__ import annotations
 
@@ -15,16 +15,8 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from comex_worker.core.config import AppConfig  # noqa: E402
-from comex_worker.tasks.models import (  # noqa: E402
-    TASK_INPUT_MODELS,
-    TASK_OUTPUT_MODELS,
-)
 
 SCHEMA_DIR = SRC / "comex_worker" / "schemas"
-
-
-def _slug(task_type: str) -> str:
-    return task_type.replace(".", "_")
 
 
 def _schema_files() -> dict[str, dict[str, Any]]:
@@ -34,20 +26,6 @@ def _schema_files() -> dict[str, dict[str, Any]]:
     )
     config_schema["$id"] = "https://github.com/ComEx-dev/ComEx-Worker/schemas/config.schema.json"
     files["config.schema.json"] = config_schema
-    for task_type, model in sorted(TASK_INPUT_MODELS.items()):
-        schema = model.model_json_schema(ref_template="#/$defs/{model}")
-        schema["$id"] = (
-            f"https://github.com/ComEx-dev/ComEx-Worker/schemas/task/{task_type}.input.schema.json"
-        )
-        schema["title"] = f"{task_type} input"
-        files[f"task.{_slug(task_type)}.input.schema.json"] = schema
-    for task_type, output_model in sorted(TASK_OUTPUT_MODELS.items()):
-        schema = output_model.model_json_schema(by_alias=True, ref_template="#/$defs/{model}")
-        schema["$id"] = (
-            f"https://github.com/ComEx-dev/ComEx-Worker/schemas/task/{task_type}.output.schema.json"
-        )
-        schema["title"] = f"{task_type} output"
-        files[f"task.{_slug(task_type)}.output.schema.json"] = schema
     return files
 
 

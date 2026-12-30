@@ -59,7 +59,7 @@ flowchart LR
 | Models | `src/comex_worker/processing/models.py` | `ColumnMeta`, `ArtifactSchema`, `ArtifactManifest`, normalization, compression validation |
 | Writers/readers | `src/comex_worker/processing/artifacts.py` | `ArtifactWriter`, typed conversion, byte limit wrapper, sha256, `iter_artifact_batches` |
 | Storage | `src/comex_worker/storage/manager.py` | Staging paths, disk precheck, local atomic commit, S3 upload/delete, stale staging cleanup, destination check |
-| Task handlers | `src/comex_worker/tasks/executor.py` | `comex.sql.extract`, `comex.sql.procedure`, transform/export handlers; manifest fields; watermark tracking |
+| Plugin task services | `src/comex_worker/plugins/runtime.py`, `src/comex_worker/plugin_api.py` | `runtime.sql.extract`, `runtime.sql.procedure`, `runtime.artifacts.transform/export` services; manifest fields; watermark tracking |
 | Transform/export | `src/comex_worker/tasks/transform.py` | Streaming filter/select/rename/limit over local artifact; export to destination |
 | Templates | `src/comex_worker/security/templates.py` | Template limits, keyset pagination, watermark declarations, placeholder validation |
 | Registry | `src/comex_worker/registry/store.py` | `artifacts` table, expiry index, delete record |
@@ -71,15 +71,15 @@ flowchart LR
 - Microsoft SQL Server via `pyodbc` + ODBC Driver 18; read-only grants and TLS trust are external `[V]` `docs/operations/corporate-dependencies.md`.
 - `pyarrow>=18,<24` for Parquet; `boto3>=1.35,<2` for S3; Python stdlib `json`, `csv`, `gzip`, `hashlib` for text formats `[V]` `pyproject.toml`, `processing/artifacts.py`.
 - Local filesystem with free space and atomic rename semantics on the destination root; S3-compatible endpoint reachable through approved corporate egress, with credentials supplied by secret references `[V]` `storage/manager.py`, `security/secrets.py`.
-- Conductor only receives a task result containing a manifest/ref; it never receives row bodies for artifact outputs `[V]` `tasks/executor.py`, `docs/architecture/architecture.md`.
+- Conductor only receives a task result containing a manifest/ref; it never receives row bodies for artifact outputs `[V]` `plugins/runtime.py`, `docs/architecture/architecture.md`.
 
 ## 8. Interfaces and integration contracts
 
 **Task inputs.** `comex.sql.extract`: `request_id`, `correlation_id`, `idempotency_key`, `resource_id`, one of `template_id`/`template_version`/`parameters` or restricted `sql`, `output_format` in `jsonl|csv|parquet` (default `parquet`), `compression`, `destination_id`, optional `expires_in_seconds`, `watermark` (`since`/`until`, template mode only), `limits.max_rows|max_bytes|timeout_seconds|batch_rows` `[V]` `tasks/models.py`. `comex.sql.procedure` may stream to a destination with `jsonl|csv|parquet`; without a destination it is inline JSON `[V]` `tasks/models.py`.
 
-**Task outputs.** Inline `comex.sql.query`/procedure returns `columns`, `rows`, `row_count`, `duration_ms` under inline caps `[V]` `tasks/executor.py`. Artifact handlers return the `ArtifactManifest` as `outputData`; JSON key alias is `schema` `[V]` `processing/models.py`.
+**Task outputs.** Inline SQL query/procedure results returned by the plugin runtime service include `columns`, `rows`, `row_count`, `duration_ms` under inline caps `[V]` `plugins/runtime.py`. Artifact services return the `ArtifactManifest` as `outputData`; JSON key alias is `schema` `[V]` `processing/models.py`.
 
-**Manifest fields.** `artifact_id`, `artifact_ref` (`comex-artifact://<destination_id>/<object_key>`), `destination_id`, `format`, `compression`, `row_count`, `size_bytes`, `sha256` (lowercase hex), `schema.columns[]` with `name`, `type`, optional `nullable/precision/scale`, `extracted_at`, `processing_duration_ms`, `expires_at`, optional `resource_id`, `request_id`, `template_id`, `template_version`, `procedure`, `mode`, `watermark`, `source_artifacts`, `operation`, `transform_operations` `[V]` `processing/models.py`, `tasks/executor.py`.
+**Manifest fields.** `artifact_id`, `artifact_ref` (`comex-artifact://<destination_id>/<object_key>`), `destination_id`, `format`, `compression`, `row_count`, `size_bytes`, `sha256` (lowercase hex), `schema.columns[]` with `name`, `type`, optional `nullable/precision/scale`, `extracted_at`, `processing_duration_ms`, `expires_at`, optional `resource_id`, `request_id`, `template_id`, `template_version`, `procedure`, `mode`, `watermark`, `source_artifacts`, `operation`, `transform_operations` `[V]` `processing/models.py`, `plugins/runtime.py`.
 
 **Artifact reference and key.** `artifact_id = art_ + sha256('<task_type>:<idempotency_key>')[:24]`; object key is `<scope>/<artifact_id>.<ext>` under the destination prefix; scope is `resource_id` when present else `data`; local staging is `<root>/.staging/<artifact_id>-<token>.<ext>.part`; S3 staging is `<state_dir>/tmp/artifacts/...` `[V]` `tasks/sql_engine.py` `artifact_id_for`, `storage/manager.py` `object_key`, `staging_path`. The local `.gz` extension is used for gzip JSONL/CSV; Parquet compression is a codec inside the file `[V]` `storage/manager.py` `_extension`, `processing/artifacts.py`.
 

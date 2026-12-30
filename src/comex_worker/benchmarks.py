@@ -13,21 +13,11 @@ from typing import Any
 import psutil
 import yaml
 
-from comex_worker.core.config import (
-    AppConfig,
-    SyntheticColumn,
-    SyntheticConfig,
-    load_config,
-)
-from comex_worker.core.constants import TASK_SQL_EXTRACT, TASK_SQL_QUERY
+from comex_worker.core.config import AppConfig, load_config
 from comex_worker.core.errors import ComexError
 from comex_worker.core.scaffold import dev_config
 from comex_worker.observability.logging import configure_logging
-from comex_worker.registry.store import Registry
-from comex_worker.security.secrets import SecretResolver
-from comex_worker.security.templates import load_templates
-from comex_worker.storage.manager import StorageManager
-from comex_worker.tasks.executor import TaskExecutor
+from comex_worker.plugins.runtime import RuntimeAdapter
 
 
 class _PeakRssSampler:
@@ -163,7 +153,7 @@ def _benchmark_config(root: Path, *, rows: int, concurrency: int) -> tuple[Path,
         {
             "id": "bench-worker-1",
             "name": "Benchmark Worker",
-            "task_types": ["comex.sql.query", "comex.sql.extract"],
+            "task_types": [],
             "concurrency": concurrency,
             "poll_interval_ms": 500,
             "max_poll_interval_ms": 10_000,
@@ -200,7 +190,7 @@ def _benchmark_config(root: Path, *, rows: int, concurrency: int) -> tuple[Path,
 
 
 async def _run_once(
-    executor: TaskExecutor,
+    adapter: RuntimeAdapter,
     profile: dict[str, Any],
     *,
     rows: int,
@@ -210,86 +200,54 @@ async def _run_once(
     started = time.perf_counter()
     max_rows = min(rows, 2_000_000)
     tasks = int(profile.get("tasks", 1)) if mode == "concurrent" else 1
-    results: list[Any] = []
-    base_payload: dict[str, Any] = {
-        "resource_id": "demo-sales",
-        "template_id": "bench_extract",
-        "parameters": {},
-        "limits": {
-            "max_rows": max_rows,
-            "timeout_seconds": 900,
-            "batch_rows": batch_rows,
-            "max_bytes": 2 * 1024**3,
-        },
+    limits = {
+        "max_rows": max_rows,
+        "timeout_seconds": 900,
+        "batch_rows": batch_rows,
+        "max_bytes": 2 * 1024**3,
     }
-    if mode == "extract":
-        base_payload.update(
-            {
-                "output_format": profile["format"],
-                "compression": profile["compression"],
-                "destination_id": "local-artifacts",
-                "expires_in_seconds": 3600,
-            }
-        )
-        task_type = TASK_SQL_EXTRACT
-    else:
-        duplicate = dict(base_payload)
-        duplicate.update(
-            {
-                "output_format": "json",
-                "limits": {**base_payload["limits"], "max_rows": min(rows, 1000)},
-            }
-        )
-        base_payload = duplicate
-        task_type = TASK_SQL_QUERY
-    if tasks == 1:
-        token = uuid.uuid4().hex[:16]
-        payload = {
-            **base_payload,
-            "request_id": f"bench-{token}",
-            "idempotency_key": f"bench-{token}",
-        }
-        results.append(
-            await executor.execute(
-                task_type,
-                payload,
-                task_id=f"bench-task-{token}",
-                workflow_id=f"bench-workflow-{token}",
-                correlation_id=f"bench-corr-{token}",
-                idempotency_key=f"bench-{token}",
-            )
-        )
-    else:
 
-        async def run_task(index: int) -> Any:
-            token = f"{uuid.uuid4().hex[:12]}-{index}"
-            payload = {
-                **base_payload,
-                "request_id": f"bench-{token}",
-                "idempotency_key": f"bench-{token}",
-            }
-            return await executor.execute(
-                task_type,
-                payload,
-                task_id=f"bench-task-{token}",
-                workflow_id=f"bench-workflow-{token}",
-                correlation_id=f"bench-corr-{token}",
+    async def run_task(index: int) -> tuple[dict[str, Any], float]:
+        token = f"{uuid.uuid4().hex[:12]}-{index}"
+        task_started = time.perf_counter()
+        if mode == "extract":
+            result = await adapter.sql_extract(
+                task_type="benchmark.extract",
                 idempotency_key=f"bench-{token}",
+                request_id=f"bench-{token}",
+                resource_id="demo-sales",
+                destination_id="local-artifacts",
+                template_id="bench_extract",
+                parameters={},
+                output_format=profile["format"],
+                compression=profile["compression"],
+                expires_in_seconds=3600,
+                limits=limits,
             )
+        else:
+            result = await adapter.sql_query(
+                "demo-sales",
+                template_id="bench_extract",
+                parameters={},
+                limits={**limits, "max_rows": min(rows, 1000)},
+            )
+        return result, (time.perf_counter() - task_started) * 1000.0
 
-        results = list(await asyncio.gather(*(run_task(i) for i in range(tasks))))
+    results = list(await asyncio.gather(*(run_task(i) for i in range(tasks))))
     duration_ms = (time.perf_counter() - started) * 1000.0
-    row_total = sum(outcome.rows for outcome in results)
-    byte_total = sum(outcome.bytes for outcome in results)
+    row_total = sum(int(result.get("row_count", 0) or 0) for result, _elapsed in results)
+    byte_total = sum(int(result.get("size_bytes", 0) or 0) for result, _elapsed in results)
     return {
         "tasks": tasks,
         "rows_processed": row_total,
         "bytes_processed": byte_total,
         "duration_ms": round(duration_ms, 3),
         "rows_per_second": round(row_total / (duration_ms / 1000.0), 2) if duration_ms > 0 else 0.0,
-        "task_durations_ms": [outcome.timings.get("total_ms", 0.0) for outcome in results],
-        "task_timings": [outcome.timings for outcome in results],
-        "artifact_ids": [outcome.artifact_id for outcome in results if outcome.artifact_id],
+        "task_durations_ms": [round(elapsed, 3) for _result, elapsed in results],
+        "task_timings": [{"total_ms": round(elapsed, 3)} for _result, elapsed in results],
+        "artifact_ids": [
+            result.get("artifact_id") for result, _elapsed in results if result.get("artifact_id")
+        ],
     }
 
 
@@ -315,41 +273,24 @@ async def _run_profile_async(
         _, config = _benchmark_config(
             root, rows=rows, concurrency=int(profile.get("concurrency", 1))
         )
-        templates = load_templates(config.host.queries_dir or root / "queries", config.sql_policies)
-        registry = Registry(config.host.state_dir / "registry.sqlite3")
-        storage = StorageManager(config, SecretResolver())
-        synthetic = SyntheticConfig(
-            rows=rows,
-            start_id=1,
-            columns=[
-                SyntheticColumn(name="sale_id", type="int64"),
-                SyntheticColumn(name="territory", type="string"),
-                SyntheticColumn(name="amount", type="decimal", precision=12, scale=2),
-                SyntheticColumn(name="sold_at", type="timestamp"),
-            ],
-        )
-        from comex_worker.connectors.synthetic import SyntheticConnector
-
-        connector = SyntheticConnector("demo-sales", synthetic)
-        executor = TaskExecutor(
+        worker = config.workers[0]
+        adapter = RuntimeAdapter(
             config,
-            config.workers[0],
-            config.host.id or "bench-host",
-            registry,
-            templates,
-            storage,
-            secrets=SecretResolver(),
-            connectors={"demo-sales": connector},
+            worker_id=worker.id,
+            worker_instance_id=config.host.id or "bench-host",
+            plugin_id="benchmark",
+            task_definition_name="benchmark.query",
         )
         sampler = _PeakRssSampler()
         sampler.start()
         started = time.perf_counter()
         try:
-            result = await _run_once(executor, profile, rows=rows, batch_rows=batch_rows)
+            result = await _run_once(adapter, profile, rows=rows, batch_rows=batch_rows)
         finally:
             peak_rss = sampler.stop()
             wall_ms = (time.perf_counter() - started) * 1000.0
-            await executor.aclose()
+            for resource_id in worker.resources:
+                await adapter.connector_close(resource_id)
         return {
             "profile": profile_name,
             "description": profile["description"],

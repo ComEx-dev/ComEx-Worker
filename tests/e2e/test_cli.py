@@ -11,7 +11,7 @@ from typer.testing import CliRunner
 
 from comex_worker.cli.app import app
 from comex_worker.core.config import load_config
-from tests.helpers import env_for_cli, write_project
+from tests.helpers import env_for_cli, write_installed_plugins, write_project
 
 pytestmark = pytest.mark.usefixtures("no_supervisor")
 runner = CliRunner()
@@ -149,8 +149,18 @@ def test_config_validate_accepts_plugin_task_type(tmp_path: Path) -> None:
         raw["workers"][0]["task_types"] = ["hello_work"]
 
     config_path = write_project(tmp_path, mutate=mutate)
+    write_installed_plugins(tmp_path / "state", {"cw.plugin.helloworld": ["hello_work"]})
     result = _invoke(config_path, "config", "validate")
     assert result.exit_code == 0, result.output
+
+    def unserve(raw: dict[str, Any]) -> None:
+        raw["workers"][0]["task_types"] = ["missed_plugin_task"]
+
+    unserved_path = write_project(tmp_path / "unserved", mutate=unserve)
+    rejected = _invoke(unserved_path, "config", "validate")
+    assert rejected.exit_code == 2, rejected.output
+    assert _json_output(rejected)["error"]["code"] == "E_CONFIG"
+    assert "not served by any installed plugin" in rejected.output
 
 
 def test_init_scaffold_uses_current_user_identity(
@@ -255,6 +265,10 @@ def test_sql_validate_template_and_restricted(tmp_path: Path) -> None:
 
 
 def test_task_validate_and_benchmark(dev_project: Any) -> None:
+    raw = yaml.safe_load(dev_project.config_path.read_text(encoding="utf-8"))
+    raw["workers"][0]["task_types"] = ["plugin.extract"]
+    dev_project.config_path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+    write_installed_plugins(dev_project.root / "state", {"cw.plugin.extract": ["plugin.extract"]})
     payload = {
         "request_id": "req-cli",
         "idempotency_key": "idem-cli",
@@ -269,28 +283,38 @@ def test_task_validate_and_benchmark(dev_project: Any) -> None:
         "task",
         "validate",
         "--task-type",
-        "comex.sql.extract",
+        "plugin.extract",
         "--input",
         json.dumps(payload),
     )
     assert result.exit_code == 0, result.output
     data = _json_output(result)["data"]
     assert data["valid"] is True
-    assert data["mode"] == "template"
+    assert data["mode"] == "plugin"
+    assert data["plugin_id"] == "cw.plugin.extract"
     assert data["worker_id"] == "dev-worker-1"
     invalid = _invoke(
         dev_project.config_path,
         "task",
         "validate",
         "--task-type",
-        "comex.sql.extract",
+        "plugin.extract",
         "--input",
-        json.dumps(
-            {"request_id": "x", "resource_id": "demo-sales", "template_id": "demo_sales_extract"}
-        ),
+        "not-json",
     )
     assert invalid.exit_code == 2
     assert _json_output(invalid)["error"]["code"] == "E_VALIDATION"
+    uninstalled = _invoke(
+        dev_project.config_path,
+        "task",
+        "validate",
+        "--task-type",
+        "plugin.missing",
+        "--input",
+        json.dumps(payload),
+    )
+    assert uninstalled.exit_code == 2
+    assert _json_output(uninstalled)["error"]["code"] == "E_VALIDATION"
     benchmark = _invoke(
         None, "benchmark", "--profile", "small-query", "--rows", "100", "--batch-rows", "50"
     )
@@ -455,3 +479,16 @@ def test_doctor_flags_identity_mismatch(tmp_path: Path) -> None:
     identity = next(check for check in data["checks"] if check["name"] == "service_account")
     assert identity["status"] == "fail"
     assert "some-other-account" in identity["detail"]
+
+
+def test_doctor_reports_unserved_configured_task_type(tmp_path: Path) -> None:
+    def mutate(raw: dict[str, Any]) -> None:
+        raw["workers"][0]["task_types"] = ["missing.plugin_task"]
+
+    config_path = write_project(tmp_path, mutate=mutate)
+    result = _invoke(config_path, "doctor", "--offline")
+    assert result.exit_code == 1, result.output
+    data = _json_output(result)["data"]
+    checks = {check["name"]: check for check in data["checks"]}
+    assert checks["task_types"]["status"] == "fail"
+    assert "missing.plugin_task" in checks["task_types"]["detail"]

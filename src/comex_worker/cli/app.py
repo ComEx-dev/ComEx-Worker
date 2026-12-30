@@ -206,9 +206,11 @@ def plugin_init(
 ) -> None:
     """Create an offline plugin scaffold in ./<repo-name>."""
     with error_boundary(ctx):
+        if not task_types:
+            raise RequestValidationError("At least one --task-type is required")
         result = scaffold_plugin(
             repo,
-            task_types=task_types or ("hello_work",),
+            task_types=task_types,
             entry_point=entry_point,
             force=force,
         )
@@ -721,7 +723,7 @@ def doctor(
 ) -> None:
     """Run local, proxy, TLS, Conductor, SQL Server and storage diagnostics."""
     with error_boundary(ctx):
-        config = load_app_config(ctx)
+        config = load_app_config(ctx, validate_task_types=False)
         result = asyncio.run(run_doctor(config, offline=offline, include_sql=not skip_sql))
         emit(ctx, result, _render_doctor)
         if not result["healthy"]:
@@ -750,7 +752,7 @@ def support_bundle(
 ) -> None:
     """Produce a redacted support bundle with config references, network facts and timings."""
     with error_boundary(ctx):
-        config = load_app_config(ctx)
+        config = load_app_config(ctx, validate_task_types=False)
         doctor_result = asyncio.run(run_doctor(config, offline=offline, include_sql=not skip_sql))
         bundle = build_support_bundle(config, doctor_result)
         if output is None:
@@ -2205,7 +2207,6 @@ def task_validate(
     """Validate a structured task request without executing it."""
     with error_boundary(ctx):
         config = load_app_config(ctx)
-        templates = load_templates_for(config)
         if input_file is not None and input_json is not None:
             raise RequestValidationError("Use only one of --file or --input")
         try:
@@ -2224,7 +2225,7 @@ def task_validate(
             data = json.loads(raw)
         except (OSError, json.JSONDecodeError) as exc:
             raise RequestValidationError("Task request is not valid JSON or is unreadable") from exc
-        result = validate_task_input(config, templates, task_type, data, worker_id=worker_id)
+        result = validate_task_input(config, task_type, data, worker_id=worker_id)
         emit(
             ctx,
             {"valid": True, **result},

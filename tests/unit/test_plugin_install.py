@@ -12,6 +12,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import pytest
+import yaml
 from typer.testing import CliRunner
 
 from comex_worker.cli.app import app
@@ -27,6 +28,7 @@ from tests.helpers import (
     free_port,
     wait_until,
     write_credential,
+    write_installed_plugins,
     write_project,
 )
 
@@ -822,7 +824,7 @@ def test_update_reports_commit_type_delta_assignments_and_preserves_unrelated(
 
     def mutate(raw: dict[str, Any]) -> None:
         _two_workers(raw)
-        raw["workers"][1]["task_types"] = ["comex.sql.query", "old_task"]
+        raw["workers"][1]["task_types"] = ["unrelated_task"]
 
     with FakeConductor(api_key=API_KEY) as conductor, _FakeGitHub(initial_files) as github:
         config_path = _api_key_config(
@@ -832,9 +834,14 @@ def test_update_reports_commit_type_delta_assignments_and_preserves_unrelated(
             mutate=mutate,
             slots=("dev-worker-1", "dev-worker-2"),
         )
+        write_installed_plugins(tmp_path / "state", {"cw.plugin.unrelated": ["unrelated_task"]})
         _use_github(monkeypatch, github)
         installed = _invoke(config_path, "plugin", "install", PLUGIN_ID, "--worker", "dev-worker-1")
         assert installed.exit_code == 0, installed.output
+        raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        raw["workers"][1]["task_types"].append("old_task")
+        raw["workers"][0]["task_types"].append("unrelated_task")
+        config_path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
         github.set_version(COMMIT_B, next_files)
         updated = _invoke(config_path, "plugin", "update", PLUGIN_ID)
         assert updated.exit_code == 0, updated.output
@@ -861,7 +868,7 @@ def test_update_reports_commit_type_delta_assignments_and_preserves_unrelated(
         types = by_id[worker_id].task_types
         assert "old_task" not in types
         assert {"hello_work", "second_task", "extra_task"}.issubset(types)
-        assert "comex.sql.query" in types
+        assert "unrelated_task" in types
     plugins_dir = tmp_path / "state" / "plugins"
     record = json.loads((plugins_dir / "installed.json").read_text(encoding="utf-8"))
     assert record["plugins"][PLUGIN_ID]["commit"] == COMMIT_B

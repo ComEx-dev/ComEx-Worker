@@ -534,11 +534,36 @@ def load_installed_plugins(state_dir: Path) -> dict[str, dict[str, Any]]:
 
 
 def installed_plugin_task_types(state_dir: Path) -> set[str]:
-    """Task-definition names owned by installed plugins; built-in runtime must not poll them."""
+    """Task-definition names owned by installed plugins."""
     names: set[str] = set()
     for plugin_id, record in load_installed_plugins(state_dir).items():
         names.update(record_task_types(record, plugin_id))
     return names
+
+
+def task_type_owners(config: AppConfig) -> dict[str, list[str]]:
+    owners: dict[str, list[str]] = {}
+    for plugin_id, record in load_installed_plugins(config.host.state_dir).items():
+        for task_type in record_task_types(record, plugin_id):
+            owners.setdefault(task_type, []).append(plugin_id)
+    return owners
+
+
+def validate_configured_task_types(config: AppConfig) -> None:
+    owners = task_type_owners(config)
+    for worker in config.workers:
+        for task_type in worker.task_types:
+            declared = sorted(owners.get(task_type, []))
+            if not declared:
+                raise ConfigError(
+                    f"Worker {worker.id!r} task type {task_type!r} is not served by any "
+                    "installed plugin"
+                )
+            if len(declared) > 1:
+                raise ConfigError(
+                    f"Worker {worker.id!r} task type {task_type!r} is served by multiple "
+                    "installed plugins: " + ", ".join(declared)
+                )
 
 
 def _atomic_replace_text(path: Path, text: str, *, validate_config: bool = False) -> None:
@@ -676,7 +701,7 @@ def install_plugin(
     worker_id: str | None = None,
 ) -> dict[str, Any]:
     config_path = Path(config_path).expanduser().resolve()
-    config = load_config(config_path)
+    config = load_config(config_path, validate_task_types=False)
     selected_worker = _select_worker_id(config, worker_id)
     raw = _read_raw_config(config_path)
     owner, name = _reference_parts(reference)
@@ -717,7 +742,7 @@ def install_plugin(
 
 def update_plugin(plugin_id: str, config_path: Path) -> dict[str, Any]:
     config_path = Path(config_path).expanduser().resolve()
-    config = load_config(config_path)
+    config = load_config(config_path, validate_task_types=False)
     raw = _read_raw_config(config_path)
     existing_plugins = load_installed_plugins(config.host.state_dir)
     record = existing_plugins.get(plugin_id)

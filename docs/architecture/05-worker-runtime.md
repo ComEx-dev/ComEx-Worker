@@ -1,5 +1,10 @@
 # W-05 - Worker Runtime
 
+> **Current status (#56):** the worker runtime no longer polls or executes
+> Conductor tasks and has no built-in task executor. Plugin runners perform all
+> task polling and completion; the worker process provides lifecycle,
+> heartbeat, status and maintenance for the assigned plugin task types.
+
 ## 1. Component identifier and name
 
 `W-05` - Host supervisor, worker processes and runtime lifecycle. Includes the

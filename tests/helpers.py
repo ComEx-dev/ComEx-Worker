@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import socket
 import time
@@ -30,17 +31,7 @@ def write_project(
     mutate: Callable[[dict[str, Any]], None] | None = None,
 ) -> Path:
     root.mkdir(parents=True, exist_ok=True)
-    raw = dev_config(
-        root,
-        task_types=(
-            "comex.sql.query",
-            "comex.sql.extract",
-            "comex.sql.healthcheck",
-            "comex.data.transform",
-            "comex.data.export",
-            "comex.worker.healthcheck",
-        ),
-    )
+    raw = dev_config(root)
     raw["conductor"]["username"] = "dev-worker-1"
     raw["workers"][0]["id"] = "dev-worker-1"
     raw["workers"][0]["name"] = "Development Worker"
@@ -82,6 +73,22 @@ def write_project(
     template_path = queries_dir / "demo_sales_extract.yaml"
     template_path.write_text(yaml.safe_dump(dev_template(), sort_keys=False), encoding="utf-8")
     return config_path
+
+
+def write_installed_plugins(state_dir: Path, plugins: dict[str, list[str]]) -> None:
+    path = state_dir / "plugins" / "installed.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    records = {
+        plugin_id: {
+            "plugin_id": plugin_id,
+            "repo": f"ComEx-dev/{plugin_id}",
+            "commit": "a" * 40,
+            "task_types": task_types,
+            "entry_point": "hello_world.py",
+        }
+        for plugin_id, task_types in plugins.items()
+    }
+    path.write_text(json.dumps({"plugins": records}, sort_keys=True) + "\n", encoding="utf-8")
 
 
 def set_worker_password(monkeypatch: Any) -> None:

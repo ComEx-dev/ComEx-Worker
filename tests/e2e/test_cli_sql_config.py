@@ -45,26 +45,6 @@ def test_sql_enable_flag_updates_resource_and_disables_probe(tmp_path: Path) -> 
     error = json.loads(probe.output)["error"]
     assert error["code"] == "E_AUTHORIZATION"
     assert "disabled" in error["message"].lower()
-    task_payload = {
-        "request_id": "req-disabled",
-        "idempotency_key": "idem-disabled",
-        "resource_id": "demo-sales",
-        "template_id": "demo_sales_extract",
-    }
-    task_validate = _invoke(
-        config_path,
-        "task",
-        "validate",
-        "--task-type",
-        "comex.sql.query",
-        "--input",
-        json.dumps(task_payload),
-    )
-    assert task_validate.exit_code == 3, task_validate.output
-    task_error = json.loads(task_validate.output)["error"]
-    assert task_error["code"] == "E_AUTHORIZATION"
-    assert "not enabled" in task_error["message"].lower()
-
     enabled = _invoke(config_path, "sql", "--enable", "TRUE")
     assert enabled.exit_code == 0, enabled.output
     assert json.loads(enabled.output)["data"]["enabled"] is True

@@ -69,9 +69,7 @@ def test_healthcheck_plugin_install_validate_and_supervisor_dispatch(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
     def mutate(raw: dict[str, Any]) -> None:
-        raw["workers"][0]["task_types"] = [
-            task for task in raw["workers"][0]["task_types"] if task != HEALTH_TASK
-        ]
+        raw["workers"][0]["task_types"] = []
         raw["supervisor"]["control_enabled"] = False
 
     with (
@@ -79,6 +77,7 @@ def test_healthcheck_plugin_install_validate_and_supervisor_dispatch(
         _FakeGitHub(_health_plugin_files(), repo_name=HEALTH_REPO_NAME) as github,
     ):
         config_path = _api_key_config(tmp_path, conductor.base_url, monkeypatch, mutate=mutate)
+        assert load_config(config_path).worker("dev-worker-1").task_types == []
         monkeypatch.setattr("comex_worker.plugins.install.GITHUB_API_URL", github.url)
         install = _invoke_json(config_path, "plugin", "install", HEALTH_PLUGIN_ID)
         assert install.exit_code == 0, install.output
@@ -103,6 +102,31 @@ def test_healthcheck_plugin_install_validate_and_supervisor_dispatch(
         assert data["task_type"] == HEALTH_TASK
         assert data["worker_id"] == "dev-worker-1"
         assert data["mode"] == "plugin"
+
+        uninstalled = _invoke_json(
+            config_path,
+            "task",
+            "validate",
+            "--task-type",
+            "comex.not_installed",
+            "--input",
+            json.dumps({"request_id": "req-uninstalled"}),
+        )
+        assert uninstalled.exit_code == 2, uninstalled.output
+        assert json.loads(uninstalled.output)["error"]["code"] == "E_VALIDATION"
+        assert "No installed plugin" in json.loads(uninstalled.output)["error"]["message"]
+
+        import importlib.util
+        from pathlib import Path as _Path
+
+        import comex_worker.tasks.models as task_models
+        from comex_worker.tasks import __file__ as tasks_init_file
+
+        assert not hasattr(task_models, "TASK_INPUT_MODELS")
+        assert not hasattr(task_models, "TASK_OUTPUT_MODELS")
+        assert importlib.util.find_spec("comex_worker.tasks.executor") is None
+        schema_dir = _Path(tasks_init_file).resolve().parents[1] / "schemas"
+        assert list(schema_dir.glob("task.*.schema.json")) == []
 
         config = load_config(config_path)
         identity = load_or_create_host_identity(config.host.state_dir, configured_id=config.host.id)

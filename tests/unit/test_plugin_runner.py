@@ -85,7 +85,7 @@ def _install_plugin_files(
     threads: int = 50,
     required_env: list[str] | None = None,
 ) -> Path:
-    config = load_config(config_path)
+    config = load_config(config_path, validate_task_types=False)
     plugins_dir = config.host.state_dir / "plugins"
     plugin_dir = plugins_dir / PLUGIN_ID
     plugin_dir.mkdir(parents=True, exist_ok=True)

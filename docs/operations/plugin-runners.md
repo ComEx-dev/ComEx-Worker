@@ -22,17 +22,20 @@ configuration, and the install-time registration verification.
   to the selected worker's configured `task_types`. Update adds newly declared types to
   workers that were assigned any old declared type and removes old types no longer
   declared, preserving unrelated configured types.
-- The supervisor spawns plugin runners alongside the built-in worker when the worker
-  starts (initial start, `worker start`, scale/restart), restarts crashed plugin
-  runners with the same backoff policy as workers, and forwards `DRAIN`/`STOP` to
-  plugin runners. Shutdown stops every plugin runner; none are left unmanaged.
+- The supervisor spawns plugin runners when the worker starts (initial start,
+  `worker start`, scale/restart), restarts crashed plugin runners with the same
+  backoff policy as workers, and forwards `DRAIN`/`STOP` to plugin runners.
+  Shutdown stops every plugin runner; none are left unmanaged. The supervisor
+  runs task work only through plugin runners; a worker with no configured task
+  types runs no task poller and has no plugin runner spawned.
 - `python -m comex_worker.plugins.runner <config> --worker-id <slot> --plugin-id <id>
   [--stdin-control] [--log-file <path>]` is the runner entry point. It supports
   `STOP`/`DRAIN`/`TERMINATE`/`QUIT` on stdin when `--stdin-control` is set, and
   SIGINT/SIGTERM.
-- The built-in worker runtime excludes plugin-owned task definitions from polling so
-  the two runtimes cannot double-claim the same task type. The configured
-  `task_types` list still reports the plugin type for enrollment/approval and status.
+- The worker runtime has no built-in task poller or executor: all Conductor task
+  polling and completion runs through plugin runners. The configured
+  `task_types` list reports plugin types for enrollment/approval and status, and
+  every configured type must be served by exactly one installed plugin.
 - Install starts a temporary runner to perform registration, verifies every enabled
   task definition through the worker-scoped read-back route, then stops that verification
   runner before returning. The host supervisor starts the long-running runner after
@@ -46,9 +49,10 @@ configuration, and the install-time registration verification.
   records and the selected worker's enabled `task_types`. Success reports `plugin_id`,
   `task_type`, `worker_id` and `mode: plugin`; types with no installed plugin owner are
   rejected with a clear error, types not enabled on the worker fail authorization, and
-  malformed JSON or a non-object request is rejected before plugin resolution. Built-in
-  validation continues for types without an installed plugin owner during this expand
-  step.
+  malformed JSON or a non-object request is rejected before plugin resolution.
+  Validation and dispatch are plugin-only: a type without an installed plugin
+  owner is rejected, and worker configuration validation rejects configured
+  types that no installed plugin serves (or that more than one plugin declares).
 
 The plugin-facing runtime API for connectors, secrets, storage, artifact state and
 result reporting is specified in [plugin runtime API](../contracts/plugin-runtime-api.md).

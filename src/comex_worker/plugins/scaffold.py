@@ -103,7 +103,7 @@ def _entry_point_source(task_types: list[str]) -> str:
 def scaffold_plugin(
     repo: str,
     *,
-    task_types: Sequence[str] = ("hello_work",),
+    task_types: Sequence[str],
     entry_point: str = "hello_world.py",
     force: bool = False,
 ) -> dict[str, Any]:

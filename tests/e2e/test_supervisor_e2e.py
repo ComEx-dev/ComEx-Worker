@@ -17,10 +17,6 @@ import pytest
 import yaml
 
 from comex_worker.core.config import load_config
-from comex_worker.core.constants import (
-    TASK_SQL_QUERY,
-    TASK_WORKER_HEALTHCHECK,
-)
 from comex_worker.core.errors import ComexError
 from comex_worker.supervisor.control import control_request
 from tests.fakes import FakeConductor
@@ -129,7 +125,7 @@ def test_supervisor_restart_loads_new_worker_without_reviving_stopped_worker(
                     {
                         "id": "dev-worker-3",
                         "name": "Development Worker 3",
-                        "task_types": ["comex.worker.healthcheck"],
+                        "task_types": [],
                         "resources": ["demo-sales"],
                         "policies": {"demo-sales": "demo-read"},
                     }
@@ -144,15 +140,9 @@ def test_supervisor_restart_loads_new_worker_without_reviving_stopped_worker(
                 started = _run_cli(config_path, "worker", "start", "dev-worker-1")
                 assert started.returncode == 0, started.stdout + started.stderr
                 old_worker = _wait_worker_ready(config_path, "dev-worker-1")
-                fake.hold_updates = True
-                task = fake.enqueue(TASK_WORKER_HEALTHCHECK, {"request_id": "e2e-during-reload"})
-                assert fake.update_held.wait(timeout=10)
-
                 restart = _run_cli(config_path, "supervisor", "restart")
                 assert restart.returncode == 0, restart.stdout + restart.stderr
                 assert _cli_data(restart) == {"restarting": True}
-                fake.release_update.set()
-                assert fake.wait_for_result(task["taskId"])["status"] == "COMPLETED"
                 after = _wait_cli_healthy(config_path)
                 workers = {worker["worker_id"]: worker for worker in after["workers"]}
                 assert workers["dev-worker-3"]["ready"] is True
@@ -191,14 +181,12 @@ def test_supervisor_multiworker_lifecycle_scale_recovery_and_shutdown(tmp_path: 
             raw["supervisor"]["max_sql_connections"] = 8
             raw["supervisor"]["control_port"] = free_port()
             raw["supervisor"]["shutdown_timeout_seconds"] = 6.0
+            raw["workers"][0]["task_types"] = []
             raw["workers"].append(
                 {
                     "id": "dev-worker-2",
                     "name": "Development Worker 2",
-                    "task_types": [
-                        "comex.sql.query",
-                        "comex.worker.healthcheck",
-                    ],
+                    "task_types": [],
                     "concurrency": 1,
                     "poll_interval_ms": 100,
                     "max_poll_interval_ms": 500,
@@ -247,34 +235,23 @@ def test_supervisor_multiworker_lifecycle_scale_recovery_and_shutdown(tmp_path: 
                 "dev-worker-2",
             }
 
-            # Stop worker 2 so worker 1 must consume the shared task type.
+            # Workers run no built-in task poller, so queued tasks are never claimed.
+            task = fake.enqueue("unused_task", {"request_id": "e2e-no-poller"})
+            await_time = time.monotonic() + 1.0
+            while time.monotonic() < await_time:
+                assert fake.claimed == []
+                assert fake.results.get(task["taskId"]) is None
+                time.sleep(0.2)
+
+            # Stop worker 2; worker 1 stays ready.
             stop2 = _run_cli(config_path, "worker", "stop", "dev-worker-2")
             assert stop2.returncode == 0, stop2.stdout + stop2.stderr
             _wait_worker_ready(config_path, "dev-worker-1")
-            task1 = fake.enqueue(
-                TASK_SQL_QUERY,
-                {
-                    "request_id": "e2e-q1",
-                    "idempotency_key": "e2e-q1",
-                    "resource_id": "demo-sales",
-                    "template_id": "demo_sales_extract",
-                    "parameters": {},
-                },
-            )
-            result1 = fake.wait_for_result(task1["taskId"], timeout=10)
-            assert result1["status"] == "COMPLETED"
-            execs = _cli_data(_run_cli(config_path, "host", "inspect"))["recent_executions"]
-            assert execs[0]["worker_id"] == "dev-worker-1"
 
-            # Start worker 2 and stop worker 1 so worker 2 consumes the same task type.
+            # Start worker 2 and stop worker 1; worker state follows the control plane.
             assert _run_cli(config_path, "worker", "start", "dev-worker-2").returncode == 0
             _wait_worker_ready(config_path, "dev-worker-2")
             assert _run_cli(config_path, "worker", "stop", "dev-worker-1").returncode == 0
-            task2 = fake.enqueue(TASK_WORKER_HEALTHCHECK, {"request_id": "e2e-h2"})
-            result2 = fake.wait_for_result(task2["taskId"], timeout=10)
-            assert result2["status"] == "COMPLETED"
-            execs = _cli_data(_run_cli(config_path, "host", "inspect"))["recent_executions"]
-            assert execs[0]["worker_id"] == "dev-worker-2"
 
             # Start worker 1, scale it down, and verify the PID changes.
             assert _run_cli(config_path, "worker", "start", "dev-worker-1").returncode == 0
@@ -300,8 +277,6 @@ def test_supervisor_multiworker_lifecycle_scale_recovery_and_shutdown(tmp_path: 
                 time.sleep(0.25)
             assert restarted is not None, "Worker was not restarted after kill"
             assert restarted["restart_count"] >= 1
-            task3 = fake.enqueue(TASK_WORKER_HEALTHCHECK, {"request_id": "e2e-after-restart"})
-            assert fake.wait_for_result(task3["taskId"], timeout=10)["status"] == "COMPLETED"
 
             # Drain/stop all workers through the control plane, then shut down gracefully.
             assert _run_cli(config_path, "worker", "drain").returncode == 0
