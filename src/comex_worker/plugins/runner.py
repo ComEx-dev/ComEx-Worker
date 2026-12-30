@@ -29,6 +29,7 @@ from comex_worker.observability.logging import configure_logging
 from comex_worker.plugins.install import (
     installed_plugin_required_env,
     load_installed_plugins,
+    record_task_schemas,
     record_task_types,
     require_plugin_env,
 )
@@ -152,6 +153,7 @@ def load_plugin_workers(
     connector_lock: threading.Lock | None = None,
 ) -> list[Any]:
     from conductor.client.automator.task_handler import _decorated_functions
+    from conductor.client.http.models.task_def import TaskDef
     from conductor.client.worker.worker import Worker
 
     require_plugin_env(installed_plugin_required_env(record), ConfigError)
@@ -163,6 +165,7 @@ def load_plugin_workers(
         for task_type in record_task_types(record, plugin_id)
         if task_type in worker.task_types
     ]
+    task_schemas = record_task_schemas(record, plugin_id)
     if not task_types:
         raise ConfigError(
             f"Plugin {plugin_id!r} declares no task type configured for worker {worker_id!r}"
@@ -196,6 +199,16 @@ def load_plugin_workers(
         for (name, _domain), definition in matches:
             thread_count = int(definition.get("thread_count") or 1)
             thread_count = min(max(1, thread_count), MAX_PLUGIN_POLL_COUNT)
+            task_def_template = definition.get("task_def")
+            overwrite_task_def = bool(definition.get("overwrite_task_def", True))
+            schema = task_schemas.get(task_name)
+            if task_def_template is None and schema is not None:
+                task_def_template = TaskDef(
+                    name=name,
+                    input_keys=list(schema["input_keys"]),
+                    output_keys=list(schema["output_keys"]),
+                )
+                overwrite_task_def = False
             workers.append(
                 Worker(
                     task_definition_name=name,
@@ -207,8 +220,8 @@ def load_plugin_workers(
                     register_task_def=bool(definition.get("register_task_def", False)),
                     poll_timeout=int(definition.get("poll_timeout", 100)),
                     lease_extend_enabled=bool(definition.get("lease_extend_enabled", False)),
-                    task_def_template=definition.get("task_def"),
-                    overwrite_task_def=bool(definition.get("overwrite_task_def", True)),
+                    task_def_template=task_def_template,
+                    overwrite_task_def=overwrite_task_def,
                     strict_schema=bool(definition.get("strict_schema", False)),
                     register_schema=bool(definition.get("register_schema", False)),
                 )

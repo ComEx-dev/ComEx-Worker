@@ -3,8 +3,12 @@
 This is the supported interface between an installed ComEx-Worker plugin and the
 worker process that runs it. A plugin is operator-installed code; the manifest
 declares `id`, `repo`, `task_types`, `entry_point`, `version`,
-`inputs`, `outputs`, `dependencies` and optional `required_env` (see
-`docs/plugins/plugin-lifecycle.md` in Worker Management for the full schema).
+`inputs`, `outputs`, `dependencies` and optional `required_env` and
+`task_schemas` (see `docs/plugins/plugin-lifecycle.md` in Worker Management for
+the full schema). `task_schemas` maps every declared task type to its
+`input_keys` and `output_keys` lists, either as a JSON object or a YAML string;
+when present, the worker uses it as the SDK `TaskDef` template for
+`register_task_def` and does not overwrite an existing Conductor definition.
 Dependencies are declarative for author-side `uv sync`; worker install does not
 install them into the worker environment.
 

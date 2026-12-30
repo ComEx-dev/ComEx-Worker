@@ -44,6 +44,8 @@ PLUGIN_RECORD_FILENAME = "installed.json"
 
 _REPO_PART_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 _TASK_DEFINITION_RE = re.compile(r"^[a-z][a-z0-9_.]{0,63}$")
+_TASK_SCHEMA_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+_TASK_SCHEMA_FIELDS = ("input_keys", "output_keys")
 _VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _MANIFEST_REQUIRED_FIELDS = (
@@ -56,7 +58,7 @@ _MANIFEST_REQUIRED_FIELDS = (
     "outputs",
     "dependencies",
 )
-_MANIFEST_OPTIONAL_FIELDS = ("required_env",)
+_MANIFEST_OPTIONAL_FIELDS = ("required_env", "task_schemas")
 _TASK_PROBE_MARKER = "__COMEX_PLUGIN_TASKS__"
 _TASK_PROBE_SCRIPT = (
     "import importlib.util, json, sys\n"
@@ -239,6 +241,59 @@ def _valid_task_types(value: Any) -> bool:
     )
 
 
+def _normalize_task_schemas(value: Any, task_types: list[str]) -> dict[str, dict[str, list[str]]]:
+    if isinstance(value, str):
+        try:
+            value = yaml.safe_load(value)
+        except yaml.YAMLError as exc:
+            raise RequestValidationError("Plugin manifest task_schemas is not valid YAML") from exc
+    if not isinstance(value, dict):
+        raise RequestValidationError("Plugin manifest task_schemas must be a mapping")
+    expected = set(task_types)
+    actual = set(value)
+    if actual != expected:
+        parts = []
+        missing = [task_type for task_type in task_types if task_type not in actual]
+        if missing:
+            parts.append("missing task type(s): " + ", ".join(missing))
+        extra = sorted(str(task_type) for task_type in actual - expected)
+        if extra:
+            parts.append("unexpected task type(s): " + ", ".join(extra))
+        raise RequestValidationError("Plugin manifest task_schemas: " + "; ".join(parts))
+    normalized: dict[str, dict[str, list[str]]] = {}
+    for task_type in task_types:
+        entry = value[task_type]
+        if not isinstance(entry, dict) or set(entry) != set(_TASK_SCHEMA_FIELDS):
+            raise RequestValidationError(
+                f"Plugin manifest task_schemas for {task_type!r} must contain input_keys and output_keys"
+            )
+        item: dict[str, list[str]] = {}
+        for field in _TASK_SCHEMA_FIELDS:
+            keys = entry[field]
+            if (
+                not isinstance(keys, list)
+                or not all(isinstance(key, str) and _TASK_SCHEMA_KEY_RE.fullmatch(key) for key in keys)
+            ):
+                raise RequestValidationError(
+                    f"Plugin manifest task_schemas for {task_type!r} has an invalid {field}"
+                )
+            if len(set(keys)) != len(keys):
+                raise RequestValidationError(
+                    f"Plugin manifest task_schemas for {task_type!r} has duplicate {field}"
+                )
+            item[field] = list(keys)
+        normalized[task_type] = item
+    return normalized
+
+def record_task_schemas(record: dict[str, Any], plugin_id: str) -> dict[str, dict[str, list[str]]]:
+    value = record.get("task_schemas")
+    if value is None or value == {}:
+        return {}
+    try:
+        return _normalize_task_schemas(value, record_task_types(record, plugin_id))
+    except RequestValidationError as exc:
+        raise ConfigError(f"Installed plugin {plugin_id!r} has invalid task_schemas") from exc
+
 def record_task_types(record: dict[str, Any], plugin_id: str) -> list[str]:
     value = record.get("task_types")
     if not _valid_task_types(value):
@@ -319,6 +374,12 @@ def _validate_manifest(root: Path, expected_id: str, expected_repo: str) -> dict
     if not all(_TASK_DEFINITION_RE.fullmatch(item) for item in task_types):
         raise RequestValidationError("Plugin manifest task_types contains an invalid task type")
     manifest["task_types"] = list(task_types)
+    if "task_schemas" in payload:
+        manifest["task_schemas"] = _normalize_task_schemas(
+            payload["task_schemas"], manifest["task_types"]
+        )
+    else:
+        manifest["task_schemas"] = {}
     if not _VERSION_RE.fullmatch(manifest["version"]):
         raise RequestValidationError(
             "Plugin manifest version must be a semantic version (MAJOR.MINOR.PATCH)"
@@ -816,6 +877,7 @@ def _replace_installed_plugin(
         "repo": repository["full_name"],
         "commit": commit,
         "task_types": list(task_types),
+        "task_schemas": manifest["task_schemas"],
         "entry_point": manifest["entry_point"],
         "version": manifest["version"],
         "inputs": manifest["inputs"],

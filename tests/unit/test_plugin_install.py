@@ -349,12 +349,39 @@ def test_install_accepts_reference_forms_and_persists_state(
         "outputs": ["result: dict"],
         "dependencies": ["conductor-python==2.1.0"],
         "required_env": [],
+        "task_schemas": {},
     }
     config = load_config(config_path)
     assert "hello_work" in config.workers[0].task_types
     assert any(path.endswith("/commits/main") for path in request_paths)
     assert any(path.endswith(f"/zipball/{COMMIT_A}") for path in request_paths)
 
+
+@pytest.mark.parametrize(
+    "schemas_input",
+    [
+        {"hello_work": {"input_keys": ["name"], "output_keys": ["result"]}},
+        "hello_work:\n  input_keys: [name]\n  output_keys: [result]\n",
+    ],
+)
+def test_install_persists_task_schemas_and_runner_uses_task_def_template(
+    tmp_path: Path, monkeypatch: Any, schemas_input: Any
+) -> None:
+    files = _plugin_files()
+    files["plugin.json"] = _manifest(task_schemas=schemas_input)
+    with FakeConductor(api_key=API_KEY) as conductor, _FakeGitHub(files) as github:
+        config_path = _api_key_config(tmp_path, conductor.base_url, monkeypatch)
+        _use_github(monkeypatch, github)
+        result = _invoke(config_path, "plugin", "install", PLUGIN_ID)
+    assert result.exit_code == 0, result.output
+    record = json.loads(
+        (tmp_path / "state" / "plugins" / "installed.json").read_text(encoding="utf-8")
+    )["plugins"][PLUGIN_ID]
+    assert record["task_schemas"] == {
+        "hello_work": {"input_keys": ["name"], "output_keys": ["result"]}
+    }
+    assert conductor.task_defs["hello_work"]["inputKeys"] == ["name"]
+    assert conductor.task_defs["hello_work"]["outputKeys"] == ["result"]
 
 def test_install_starts_runner_registers_task_def_without_leaking_secrets(
     tmp_path: Path, monkeypatch: Any
@@ -456,6 +483,16 @@ def _rejection_scenario(
     if kind == "bad_required_env_duplicate":
         files["plugin.json"] = _manifest(required_env=["A", "A"])
         return files, None, "required_env must be a list of unique environment variable names"
+    if kind == "bad_task_schemas":
+        files["plugin.json"] = _manifest(
+            task_schemas={"other_task": {"input_keys": ["name"], "output_keys": ["result"]}}
+        )
+        return files, None, "missing task type(s): hello_work"
+    if kind == "bad_task_schemas_keys":
+        files["plugin.json"] = _manifest(
+            task_schemas={"hello_work": {"input_keys": ["bad-key"], "output_keys": ["result"]}}
+        )
+        return files, None, "invalid input_keys"
     if kind == "id_mismatch":
         files["plugin.json"] = _manifest(plugin_id="cw.plugin.other")
         return files, None, "id does not match"
@@ -525,6 +562,8 @@ def _rejection_scenario(
         "bad_dependencies",
         "bad_required_env",
         "bad_required_env_duplicate",
+        "bad_task_schemas",
+        "bad_task_schemas_keys",
         "old_task_definition_name_field",
         "empty_task_types",
         "non_list_task_types",
