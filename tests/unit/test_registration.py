@@ -24,6 +24,7 @@ from comex_worker.core.errors import (
     ConfigError,
     ConflictError,
     NetworkError,
+    RequestValidationError,
     StorageError,
 )
 from comex_worker.credentials.store import CredentialRecord, CredentialStore, fingerprint_for
@@ -247,10 +248,29 @@ def test_scaffold_worker_default_uses_current_user_not_constant(
     from comex_worker.core.scaffold import dev_config
 
     monkeypatch.setattr("comex_worker.core.scaffold.getpass.getuser", lambda: "Alice Admin")
-    raw = dev_config(tmp_path)
+    raw = dev_config(tmp_path, task_types=("comex.sql.query",))
     assert raw["workers"][0]["id"] == "alice-admin"
     assert raw["workers"][0]["name"] == "Alice Admin"
     assert raw["conductor"]["username"] == "alice-admin"
+    assert "workers" not in dev_config(tmp_path)
+
+
+def test_enrollment_request_uses_only_configured_task_types(tmp_path: Path) -> None:
+    def mutate(raw: dict[str, Any]) -> None:
+        raw["workers"][0]["task_types"] = ["hello_work", "comex.worker.healthcheck"]
+
+    config_path = write_project(tmp_path, mutate=mutate)
+    request = build_enrollment_request(load_config(config_path))
+    assert request.requested_task_types == ["comex.worker.healthcheck", "hello_work"]
+
+
+def test_enrollment_request_requires_configured_task_types(tmp_path: Path) -> None:
+    def mutate(raw: dict[str, Any]) -> None:
+        raw["workers"] = []
+
+    config_path = write_project(tmp_path, mutate=mutate)
+    with pytest.raises(RequestValidationError, match="No task types configured"):
+        build_enrollment_request(load_config(config_path))
 
 
 def test_enrollment_request_explicit_name_overrides_worker_config(tmp_path: Path) -> None:

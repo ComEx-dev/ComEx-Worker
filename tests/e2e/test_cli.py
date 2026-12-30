@@ -74,6 +74,15 @@ def test_init_scaffold_and_config_validate(tmp_path: Path) -> None:
     assert {key: raw["supervisor"][key] for key in capacity} == capacity
     assert not (tmp_path / ".comex" / "queries" / "demo_sales_extract.yaml").exists()
     assert "workers" not in raw
+    for legacy in (
+        "comex.sql.query",
+        "comex.sql.extract",
+        "comex.sql.healthcheck",
+        "comex.data.transform",
+        "comex.data.export",
+        "comex.worker.healthcheck",
+    ):
+        assert legacy not in config_path.read_text(encoding="utf-8")
     assert "resources" not in raw
     assert "sql_policies" not in raw
     assert raw["host"]["template_source"] == "worker_management"
@@ -89,6 +98,15 @@ def test_init_scaffold_and_config_validate(tmp_path: Path) -> None:
     assert _json_output(again)["error"]["code"] == "E_CONFLICT"
     forced = _invoke(None, "init", "--force", home=tmp_path)
     assert forced.exit_code == 0
+
+
+def test_config_validate_accepts_plugin_task_type(tmp_path: Path) -> None:
+    def mutate(raw: dict[str, Any]) -> None:
+        raw["workers"][0]["task_types"] = ["hello_work"]
+
+    config_path = write_project(tmp_path, mutate=mutate)
+    result = _invoke(config_path, "config", "validate")
+    assert result.exit_code == 0, result.output
 
 
 def test_init_scaffold_uses_current_user_identity(

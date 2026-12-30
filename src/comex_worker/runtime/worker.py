@@ -43,6 +43,7 @@ from comex_worker.core.resilience import backoff_seconds
 from comex_worker.credentials.rotate import CredentialProvider
 from comex_worker.credentials.store import CredentialStore
 from comex_worker.observability.tracing import TracingHandle
+from comex_worker.plugins.install import installed_plugin_task_types
 from comex_worker.registry.store import Registry
 from comex_worker.security.secrets import SecretResolver
 from comex_worker.security.templates import load_templates
@@ -158,6 +159,7 @@ class WorkerRuntime:
         self._rows_total = 0
         self._bytes_total = 0
         self._last_poll_ms = 0.0
+        self._poll_task_types = self._refresh_poll_task_types()
         self._process: psutil.Process | None = None
         self._seen_lock = threading.Lock()
         self._control_attached = False
@@ -168,6 +170,14 @@ class WorkerRuntime:
         self._maintenance_task: asyncio.Task[None] | None = None
         self._template_refresh_task: asyncio.Task[None] | None = None
         self.tracing = TracingHandle(config.tracing)
+
+    def _refresh_poll_task_types(self) -> list[str]:
+        excluded = installed_plugin_task_types(self.config.host.state_dir)
+        return [task_type for task_type in self.worker.task_types if task_type not in excluded]
+
+    def _claim_next_allowed(self) -> bool:
+        excluded = installed_plugin_task_types(self.config.host.state_dir)
+        return not any(task_type in excluded for task_type in self.worker.task_types)
 
     # ---- Public control ---------------------------------------------------
     def request_drain(self) -> None:
@@ -239,6 +249,7 @@ class WorkerRuntime:
         logger.info(
             "worker.starting",
             task_types=list(self.worker.task_types),
+            poll_task_types=list(self._poll_task_types),
             concurrency=self.concurrency,
             version=VERSION,
         )
@@ -441,7 +452,6 @@ class WorkerRuntime:
         self._push_heartbeat()
 
     async def _poll_loop(self) -> None:
-        task_types = list(self.worker.task_types)
         index = 0
         empty_attempts = 0
         error_attempts = 0
@@ -456,6 +466,23 @@ class WorkerRuntime:
                 continue
             was_blocked = self._compatibility_reason is not None
             self._clear_compatibility_block()
+            previous_poll_task_types = self._poll_task_types
+            self._poll_task_types = self._refresh_poll_task_types()
+            if self._poll_task_types != previous_poll_task_types:
+                index = 0
+                logger.info(
+                    "worker.poll_task_types_changed",
+                    poll_task_types=list(self._poll_task_types),
+                )
+            task_types = self._poll_task_types
+            if not task_types:
+                self._loop_ready = True
+                self._conductor_connected = True
+                self._last_error_code = None
+                self.runtime_status["status"] = self._compute_status()
+                self.runtime_status["conductor_connected"] = True
+                await self._sleep_or_drain(1.0)
+                continue
             available = self.concurrency - len(self._active)
             if available <= 0:
                 self._slot_event.clear()
@@ -556,7 +583,7 @@ class WorkerRuntime:
                             task_type=task.task_type,
                         )
                         break
-                    if task.task_type not in self.worker.task_types:
+                    if task.task_type not in self._poll_task_types:
                         logger.warning(
                             "worker.poll_unexpected_task_type",
                             task_id=task.task_id,
@@ -624,7 +651,7 @@ class WorkerRuntime:
                     logger.warning("worker.next_task_duplicate", task_id=next_task.task_id)
                     current = None
                     break
-                if next_task.task_type not in self.worker.task_types:
+                if next_task.task_type not in self._poll_task_types:
                     logger.warning(
                         "worker.next_task_type_mismatch",
                         task_id=next_task.task_id,
@@ -1076,7 +1103,9 @@ class WorkerRuntime:
             elapsed = (time.perf_counter() - started) * 1000.0
             return None, elapsed, False, ErrorCode.WORKER_RUNTIME.value
         try:
-            claim_next = not (self._drain_requested or self._stopping)
+            claim_next = not (
+                self._drain_requested or self._stopping or not self._claim_next_allowed()
+            )
             next_task = await self.conductor.update_task(payload, claim_next=claim_next)
         except asyncio.CancelledError:
             self._store_pending(task, status, output, reason)

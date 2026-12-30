@@ -1,0 +1,6 @@
+{
+  "id": "cw.plugin.dataexport",
+  "repo": "ComEx-dev/CW.Plugin.DataExport",
+  "task_definition_name": "comex.data.export",
+  "entry_point": "data_export.py"
+}

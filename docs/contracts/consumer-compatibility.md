@@ -215,10 +215,19 @@ lint, mypy, drift checks, pytest, Windows tests, Docker smoke [V]): [P]
 12. **Resolved TaskResult field:** adapter accepts optional
     `supportsCancellation` and passes it through; current worker may keep
     sending it. [V] canonical decision / [P] adapter.
-13. **Resolved task-type naming:** target task types are dotted
-    `comex.sql.healthcheck`, `comex.sql.query`, `comex.sql.extract`,
-    `comex.sql.procedure`, `comex.data.transform`, `comex.data.export`,
-    `comex.worker.healthcheck`; legacy `comex_sql_probe` is historical only. [V]
+13. **Resolved task-type naming:** the live Conductor task-definition catalog
+    (`GET /api/metadata/taskdefs`, read by Worker Management at
+    enrollment/approval) is the task-type source of truth; any valid identifier
+    matching `^[a-z][a-z0-9_.]{0,63}$` (for example plugin type `hello_work`)
+    is accepted by worker config, scaffold and enrollment. Retained template
+    definitions `comex.sql.healthcheck`, `comex.sql.query` and
+    `comex.worker.healthcheck` keep working where already provided;
+    `comex.sql.extract`, `comex.sql.procedure`, `comex.data.transform`,
+    `comex.data.export` and the SQL mutation types are plugin-provided going
+    forward; legacy `comex_sql_probe` is historical only. Old names stay
+    syntactically valid but need a plugin or retained template definition; when
+    absent from the live catalog enrollment fails with `UNKNOWN_TASK_TYPE`
+    and message guidance to install the plugin or use the template definition. [V]
 14. **Resolved inline output cap:** target inline output <=65536 bytes
     serialized; worker migrated `inline_max_bytes` from 1 MiB to a 32 KiB
     default with 61440-byte policy maximum (4096-byte envelope/column reserve),

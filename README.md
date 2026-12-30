@@ -247,11 +247,24 @@ Inspected source tag `conductor-oss/conductor@v3.34.12` and pinned
 | SDK 2.1.0 is synchronous and injects Basic auth via private `default_headers` | Runtime uses async HTTPX adapter; SDK stays pinned as a dev compatibility check. See [ADR-0001](docs/adr/0001-conductor-rest-transport.md) |
 | No worker registration/heartbeat/progress API on the gateway | Host identity, registry, heartbeats and control are implemented locally in ComEx-Worker |
 
-The worker does **not** register task definitions on startup. Publish
-[conductor/task-definitions](conductor/task-definitions/) through an approved admin
-identity and add [conductor/workflows](conductor/workflows/) the same way.
+The built-in worker does **not** register task definitions on startup. Installed
+plugin runners register and run their own decorated task definition through the
+worker-scoped metadata route; see [Plugin runners](docs/operations/plugin-runners.md)
+and the [plugin runtime API](docs/contracts/plugin-runtime-api.md).
+For built-in tasks, publish [conductor/task-definitions](conductor/task-definitions/)
+through an approved admin identity and add [conductor/workflows](conductor/workflows/)
+the same way.
 
 ## Example task contracts
+
+Task-type identifiers are accepted dynamically by worker configuration
+(`^[a-z][a-z0-9_.]{0,63}$`); Worker Management validates enrollment, approval
+and delegation against the live Conductor task-definition catalog. Scaffold and
+enrollment emit only explicitly configured or installed task types. Old built-in
+names remain syntactically valid but are no longer built in: add a plugin that
+provides the name or rely on the retained template definitions
+(`comex.sql.healthcheck`, `comex.sql.query`, `comex.worker.healthcheck`);
+enrollment fails with `UNKNOWN_TASK_TYPE` when the definition is absent.
 
 | Task | Output |
 |---|---|

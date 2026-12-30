@@ -30,7 +30,17 @@ def write_project(
     mutate: Callable[[dict[str, Any]], None] | None = None,
 ) -> Path:
     root.mkdir(parents=True, exist_ok=True)
-    raw = dev_config(root)
+    raw = dev_config(
+        root,
+        task_types=(
+            "comex.sql.query",
+            "comex.sql.extract",
+            "comex.sql.healthcheck",
+            "comex.data.transform",
+            "comex.data.export",
+            "comex.worker.healthcheck",
+        ),
+    )
     raw["conductor"]["username"] = "dev-worker-1"
     raw["workers"][0]["id"] = "dev-worker-1"
     raw["workers"][0]["name"] = "Development Worker"

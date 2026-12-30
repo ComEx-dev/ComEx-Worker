@@ -106,12 +106,18 @@ sequenceDiagram
 | `comex.data.export` | local artifact + destination/format | New artifact manifest | [V] |
 | `comex.worker.healthcheck` | none | Worker identity/status/task types/resources/readiness | [V] |
 
-Target task type catalog is the dotted set `comex.sql.healthcheck`,
-`comex.sql.query`, `comex.sql.extract`, `comex.sql.procedure`,
-`comex.data.transform`, `comex.data.export`, `comex.worker.healthcheck`;
-the legacy deployment task definition `comex_sql_probe` is historical only.
-Approval delegates a subset; worker executes only types approved for its
-identity and in local config. [V] contract / [P] brief §99; catalog source open.
+The task-type catalog source is the live Conductor task-definition catalog
+(`GET /api/metadata/taskdefs`), which includes plugin-registered definitions.
+The three template-related types `comex.sql.healthcheck`, `comex.sql.query`
+and `comex.worker.healthcheck` remain available as built-in task-definition
+templates; other built-in names (`comex.data.export`,
+`comex.data.transform`, `comex.sql.extract`, SQL mutation/procedure types)
+are supplied by plugins and need a plugin or retained template definition when
+kept in configuration. The legacy deployment task definition `comex_sql_probe`
+is historical only. Worker config accepts any valid identifier
+`^[a-z][a-z0-9_.]{0,63}$` and no longer validates against a fixed allowlist.
+Approval delegates a wildcard or explicit subset; the worker executes only
+types approved for its identity and in local config. [V] contract / [P] brief §99.
 
 ### 8.2 Poll response intake
 
@@ -441,9 +447,11 @@ Target tests: [P]
 3. Whether/how to send periodic `IN_PROGRESS`/`extendLease` for long tasks to
    avoid lease expiry while task runs; `supportsCancellation` itself is resolved
    as optional accepted/pass-through by the adapter. [O] policy / [P] field.
-4. Task type catalog source and allowed task-type subsets/approval delegation;
-   naming is resolved to the dotted `comex.sql.*`/`comex.data.*`/
-   `comex.worker.healthcheck` set (legacy `comex_sql_probe` historical only). [V] naming / [O] catalog source
+4. ~~Task type catalog source and allowed task-type subsets/approval delegation~~
+   — **Resolved:** live Conductor task-definition metadata is the catalog source;
+   Worker Management delegates `*` (all catalog types) or an explicit subset;
+   old names stay syntactically valid but need a plugin or retained template
+   definition. [V]
 5. Worker mapping of adapter errors to outbox vs terminal failure (which codes
    are retryable for result delivery). [O]
 6. Heartbeat `active_tasks` semantics relative to claim-next slot. [O]

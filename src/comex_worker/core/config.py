@@ -28,7 +28,6 @@ from comex_worker.core.constants import (
     DEFAULT_ALLOWED_FUNCTIONS,
     DEFAULT_INLINE_MAX_BYTES,
     HARD_DENIED_FUNCTIONS,
-    KNOWN_TASK_TYPES,
     MAX_INLINE_POLICY_BYTES,
 )
 from comex_worker.core.errors import ConfigError
@@ -42,7 +41,7 @@ _WORKER_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,31}$")
 _SERVER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$")
 _HOST_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$")
 _HOSTNAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$")
-_TASK_TYPE_RE = re.compile(r"^[a-z][a-z0-9_.-]{2,127}$")
+_TASK_TYPE_RE = re.compile(r"^[a-z][a-z0-9_.]{0,63}$")
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _TEMPLATE_ALLOW_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,127}(@[1-9][0-9]{0,5})?$")
 _PROC_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_$#@]{0,127}\.[A-Za-z_][A-Za-z0-9_$#@]{0,127}$")
@@ -626,8 +625,8 @@ class WorkerConfig(BaseModel):
         if len(set(value)) != len(value):
             raise ValueError("worker task_types contains duplicates")
         for task_type in value:
-            if task_type not in KNOWN_TASK_TYPES:
-                raise ValueError(f"unknown task type {task_type!r}")
+            if not _TASK_TYPE_RE.fullmatch(task_type):
+                raise ValueError(f"invalid task type {task_type!r}")
         return value
 
     @field_validator("task_domain")

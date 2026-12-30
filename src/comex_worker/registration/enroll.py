@@ -17,7 +17,6 @@ from pydantic import ValidationError
 
 from comex_worker import __version__
 from comex_worker.core.config import AppConfig, WorkerConfig, load_config
-from comex_worker.core.constants import KNOWN_TASK_TYPES
 from comex_worker.core.errors import (
     AuthorizationError,
     ConfigError,
@@ -138,7 +137,12 @@ def build_enrollment_request(
     elif config.workers:
         task_types = sorted({task for item in config.workers for task in item.task_types})
     else:
-        task_types = list(KNOWN_TASK_TYPES)
+        task_types = []
+    if not task_types:
+        raise RequestValidationError(
+            "No task types configured for enrollment; set workers[].task_types or install a plugin "
+            "that provides the task type"
+        )
     resolved_name = _safe_worker_name(config, hostname, worker, name)
     if (
         name is None
@@ -290,7 +294,7 @@ def update_enrolled_worker_config(
                 {
                     "id": route_worker_id,
                     "name": worker_name,
-                    "task_types": task_types or list(KNOWN_TASK_TYPES),
+                    "task_types": task_types or [],
                     "resources": [],
                     "policies": {},
                 }

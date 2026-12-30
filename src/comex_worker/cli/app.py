@@ -66,6 +66,8 @@ from comex_worker.credentials.store import CredentialStore
 from comex_worker.observability.diagnostics import build_support_bundle, run_doctor
 from comex_worker.observability.logging import configure_logging
 from comex_worker.observability.metrics import compute_metrics, render_prometheus
+from comex_worker.plugins.install import install_plugin
+from comex_worker.plugins.scaffold import scaffold_plugin
 from comex_worker.registration.enroll import enroll_worker
 from comex_worker.registration.inventory import (
     MAX_CURSOR_LENGTH,
@@ -121,6 +123,7 @@ sql_app = typer.Typer(
 task_app = typer.Typer(help="Validate structured task requests.")
 supervisor_app = typer.Typer(help="Run or gracefully restart the host supervisor.")
 server_app = typer.Typer(help="Register and select Conductor servers.")
+plugin_app = typer.Typer(help="Scaffold and install worker task-type plugins.")
 app.add_typer(config_app, name="config")
 app.add_typer(host_app, name="host")
 app.add_typer(worker_app, name="worker")
@@ -129,6 +132,7 @@ app.add_typer(sql_app, name="sql")
 app.add_typer(task_app, name="task")
 app.add_typer(supervisor_app, name="supervisor")
 app.add_typer(server_app, name="server")
+app.add_typer(plugin_app, name="plugin")
 
 
 @app.callback()
@@ -178,6 +182,69 @@ def init(
             Console().print("Next steps:")
             for step in data["next_steps"]:
                 Console().print(f"  - {step}")
+
+        emit(ctx, result, render)
+
+
+@plugin_app.command("init")
+def plugin_init(
+    ctx: typer.Context,
+    repo: str = typer.Argument(..., help="Plugin repository in owner/repo form."),
+    task_definition_name: str = typer.Option(
+        "hello_work",
+        "--task-definition-name",
+        help="Conductor task definition name declared by the plugin.",
+    ),
+    entry_point: str = typer.Option(
+        "hello_world.py",
+        "--entry-point",
+        help="Repo-relative path of the Python entry point.",
+    ),
+    force: bool = typer.Option(
+        False, "--force", help="Overwrite files in an existing non-empty directory."
+    ),
+) -> None:
+    """Create an offline plugin scaffold in ./<repo-name>."""
+    with error_boundary(ctx):
+        result = scaffold_plugin(
+            repo,
+            task_definition_name=task_definition_name,
+            entry_point=entry_point,
+            force=force,
+        )
+
+        def render(data: dict[str, Any]) -> None:
+            Console().print(f"Initialized plugin scaffold in {data['root']}")
+            for key in ("plugin_id", "task_definition_name", "entry_point", "files"):
+                Console().print(f"  {key}: {data[key]}")
+
+        emit(ctx, result, render)
+
+
+@plugin_app.command("install")
+def plugin_install(
+    ctx: typer.Context,
+    reference: str = typer.Argument(..., help="GitHub URL, owner/repo, or plugin id."),
+    worker: str | None = typer.Option(
+        None,
+        "--worker",
+        help="Target worker id when multiple workers are configured.",
+    ),
+) -> None:
+    """Install a plugin from GitHub into this worker host."""
+    with error_boundary(ctx):
+        result = install_plugin(reference, state_from(ctx).config_path, worker_id=worker)
+
+        def render(data: dict[str, Any]) -> None:
+            Console().print(f"Installed plugin {data['plugin_id']} from {data['repo']}")
+            for key in (
+                "commit",
+                "task_definition_name",
+                "entry_point",
+                "worker_id",
+                "installed_path",
+            ):
+                Console().print(f"  {key}: {data[key]}")
 
         emit(ctx, result, render)
 

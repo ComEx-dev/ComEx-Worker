@@ -33,16 +33,6 @@ TASK_DATA_TRANSFORM = "comex.data.transform"
 TASK_DATA_EXPORT = "comex.data.export"
 TASK_WORKER_HEALTHCHECK = "comex.worker.healthcheck"
 
-KNOWN_TASK_TYPES: tuple[str, ...] = (
-    TASK_SQL_QUERY,
-    TASK_SQL_EXTRACT,
-    TASK_SQL_PROCEDURE,
-    TASK_SQL_HEALTHCHECK,
-    TASK_DATA_TRANSFORM,
-    TASK_DATA_EXPORT,
-    TASK_WORKER_HEALTHCHECK,
-)
-
 ARTIFACT_FORMATS = ("jsonl", "csv", "parquet")
 COMPRESSIONS = ("none", "gzip", "zstd", "snappy")
 INLINE_OUTPUT_FORMAT = "json"

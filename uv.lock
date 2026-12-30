@@ -265,6 +265,7 @@ version = "0.5.0"
 source = { editable = "." }
 dependencies = [
     { name = "boto3" },
+    { name = "conductor-python" },
     { name = "httpx" },
     { name = "opentelemetry-api" },
     { name = "opentelemetry-exporter-otlp-proto-http" },
@@ -283,7 +284,6 @@ dependencies = [
 
 [package.optional-dependencies]
 dev = [
-    { name = "conductor-python" },
     { name = "mypy" },
     { name = "pip-audit" },
     { name = "pytest" },
@@ -301,7 +301,7 @@ windows = [
 [package.metadata]
 requires-dist = [
     { name = "boto3", specifier = ">=1.35,<2" },
-    { name = "conductor-python", marker = "extra == 'dev'", specifier = "==2.1.0" },
+    { name = "conductor-python", specifier = "==2.1.0" },
     { name = "httpx", specifier = ">=0.28,<1" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.14,<2" },
     { name = "opentelemetry-api", specifier = ">=1.29,<2" },
