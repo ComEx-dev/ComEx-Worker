@@ -984,6 +984,11 @@
     "SQLPolicyConfig": {
       "additionalProperties": false,
       "properties": {
+        "allow_deletes": {
+          "default": false,
+          "title": "Allow Deletes",
+          "type": "boolean"
+        },
         "allow_procedures": {
           "default": false,
           "title": "Allow Procedures",
@@ -992,6 +997,16 @@
         "allow_restricted_sql": {
           "default": false,
           "title": "Allow Restricted Sql",
+          "type": "boolean"
+        },
+        "allow_updates": {
+          "default": false,
+          "title": "Allow Updates",
+          "type": "boolean"
+        },
+        "allow_upserts": {
+          "default": false,
+          "title": "Allow Upserts",
           "type": "boolean"
         },
         "allowed_functions": {

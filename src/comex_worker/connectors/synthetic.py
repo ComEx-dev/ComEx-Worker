@@ -10,6 +10,7 @@ from typing import Any
 
 from comex_worker.connectors.base import PoolStats, QueryBatch, QueryTimings, SqlConnector
 from comex_worker.core.config import SyntheticColumn, SyntheticConfig
+from comex_worker.core.errors import SqlExecutionError
 from comex_worker.processing.models import ColumnMeta
 
 
@@ -105,3 +106,17 @@ class SyntheticConnector(SqlConnector):
 
     async def aclose(self) -> None:
         return None
+
+    async def execute_write(
+        self,
+        sql: str,
+        params: Sequence[Any],
+        *,
+        timeout_seconds: int,
+        timings: QueryTimings | None = None,
+    ) -> int:
+        del params, timeout_seconds, timings
+        await asyncio.sleep(0)
+        if not sql.lstrip().upper().startswith(("UPDATE ", "DELETE ", "MERGE ")):
+            raise SqlExecutionError("Synthetic connector accepts only mutation statements")
+        return 1

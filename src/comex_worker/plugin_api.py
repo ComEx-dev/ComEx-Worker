@@ -260,6 +260,28 @@ class SqlService:
             limits=limits,
         )
 
+    async def mutate(
+        self,
+        *,
+        operation: str,
+        resource_id: str,
+        table: str,
+        key: dict[str, Any],
+        values: dict[str, Any] | None = None,
+        limits: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return await self._backend.sql_mutate(
+            operation=operation,
+            resource_id=resource_id,
+            table=table,
+            key=key,
+            values=values,
+            limits=limits,
+        )
+
+    async def healthcheck(self, resource_id: str) -> dict[str, Any]:
+        return await self._backend.sql_healthcheck(resource_id)
+
 
 class PluginRuntime:
     def __init__(self, backend: Any, context: TaskContext) -> None:

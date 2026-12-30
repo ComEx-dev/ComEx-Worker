@@ -182,8 +182,38 @@ compression="none", expires_in_seconds=None, limits=None) -> dict`
   `request_id` and `correlation_id`. With a `destination_id`, applies the same
   destination/format/compression validation, deterministic artifact ID, limits
   and cleanup rules as `extract` and returns the manifest dict.
-- `runtime.sql` does not expose mutations; update/upsert/delete remain separate
-  follow-up services.
+
+`await healthcheck(resource_id) -> dict`
+
+- Runs the fixed read-only connectivity probe against an enabled resource bound
+  to the current worker slot and its SQL policy. Returns `resource_id`,
+  `sql_ok` (`true` when the probe succeeded) and `latency_ms` (rounded probe
+  latency). Unauthorized resources and probe failures raise `PluginError`
+  (`E_AUTHORIZATION`, `E_DB_CONNECTION`, `E_SQL_EXECUTION`, `E_TLS`).
+
+`await mutate(*, operation, resource_id, table, key, values=None, limits=None) -> dict`
+
+- `operation` is `update`, `upsert` or `delete`. `resource_id` must be enabled
+  and authorized for the worker; `table` must be a `schema.name` listed in the
+  policy's `allowed_tables`. `key` is a non-empty column-to-scalar object for
+  the `WHERE` (or MERGE match) predicate; `values` is the non-empty
+  column-to-scalar payload required for `update`/`upsert` and forbidden for
+  `delete`. Column identifiers are restricted to SQL identifiers and all values
+  are bound parameters; raw SQL is never accepted.
+- Permission gates fail closed before any connector is opened:
+  `allow_updates` for `update`, `allow_upserts` for `upsert`, `allow_deletes`
+  for `delete`; a disabled gate or disallowed table raises
+  `PluginError(E_SQL_POLICY)`. `upsert` builds a parameterized T-SQL `MERGE`
+  with a key match list and an insert/update branch; `key` and `values`
+  columns must not overlap.
+- `limits` accepts only `timeout_seconds` (bounded by the policy
+  `timeout_seconds` and worker `max_task_seconds`; callers cannot raise it).
+  Execution runs one statement with a bounded cursor timeout. Returns
+  `resource_id`, `operation`, `table`, `affected_rows` and `duration_ms`;
+  connector failures raise the worker error code (for example
+  `E_SQL_EXECUTION`, `E_QUERY_TIMEOUT`, `E_DB_CONNECTION`).
+- `runtime.sql` is the only policy-checked mutation path; the raw
+  `runtime.connectors` handle remains read-only and cannot bypass these gates.
 
 ### Storage — `runtime.storage`
 
@@ -253,17 +283,18 @@ Named migrated task types not ported in this ticket:
 
 - `comex.data.transform` — needs a documented transform-operation contract on
   top of artifact batches.
-- `comex.sql.update`, `comex.sql.upsert`, `comex.sql.delete` — need policy-aware
-  mutation planning and affected-row reporting.
 
-`comex.sql.query`, `comex.sql.extract` and `comex.sql.procedure` are delivered
-by the `cw.plugin.tasks` plugin repository through `runtime.sql`; each preserves
-its existing request/output contract.
+`comex.sql.query`, `comex.sql.extract`, `comex.sql.procedure`,
+`comex.sql.update`, `comex.sql.upsert`, `comex.sql.delete` and
+`comex.sql.healthcheck` are delivered by the `cw.plugin.tasks` plugin repository
+through `runtime.sql`; each preserves its request/output contract. The
+mutation task types were defined by this ticket because the current HEAD had
+only seven built-in task types and did not include the three mutation names.
 
 Current API gaps and follow-up scope:
 
-- No policy-aware mutation planning for `comex.sql.update`, `comex.sql.upsert`
-  and `comex.sql.delete`.
+- No bulk/multi-statement mutation service beyond one structured single-table
+  UPDATE/MERGE/DELETE with bounded timeout.
 - Artifact reads are local-only; remote/S3 artifact reads and artifact deletion
   are not exposed.
 - No plugin task metrics/trace service beyond result reporting; future work may

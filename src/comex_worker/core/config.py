@@ -553,6 +553,9 @@ class SQLPolicyConfig(BaseModel):
     allowed_templates: list[str] = Field(default_factory=list)
     allow_restricted_sql: bool = False
     allow_procedures: bool = False
+    allow_updates: bool = False
+    allow_upserts: bool = False
+    allow_deletes: bool = False
     allowed_procedures: list[ProcedurePolicy] = Field(default_factory=list)
     allowed_functions: list[str] = Field(default_factory=lambda: list(DEFAULT_ALLOWED_FUNCTIONS))
     max_rows: int = Field(default=100_000, ge=1, le=100_000_000)
@@ -634,6 +637,9 @@ class SQLPolicyConfig(BaseModel):
             not self.allow_restricted_sql
             and not self.allow_procedures
             and not self.allowed_templates
+            and not self.allow_updates
+            and not self.allow_upserts
+            and not self.allow_deletes
         ):
             raise ValueError("policy enables no SQL access mode")
         return self

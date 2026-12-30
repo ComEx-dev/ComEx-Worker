@@ -32,6 +32,11 @@ from comex_worker.plugin_api import (
 from comex_worker.processing.models import ArtifactManifest, ColumnMeta
 from comex_worker.registry.store import Registry
 from comex_worker.security.secrets import SecretResolver
+from comex_worker.security.sql_mutation import (
+    MutationLimits,
+    MutationRequest,
+    build_mutation_plan,
+)
 from comex_worker.security.templates import TemplateRegistry, load_templates
 from comex_worker.storage.manager import StorageManager
 from comex_worker.tasks.models import (
@@ -522,6 +527,86 @@ class RuntimeAdapter:
         except ComexError as exc:
             raise _translate(exc) from None
         return manifest.model_dump(mode="json", by_alias=True)
+
+    async def sql_mutate(
+        self,
+        *,
+        operation: str,
+        resource_id: str,
+        table: str,
+        key: dict[str, Any],
+        values: dict[str, Any] | None = None,
+        limits: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if operation not in ("update", "upsert", "delete"):
+            raise PluginError("INVALID_INPUT", "operation must be update, upsert or delete")
+        if not isinstance(resource_id, str):
+            raise PluginError("INVALID_INPUT", "resource_id is required")
+        if limits is not None and not isinstance(limits, dict):
+            raise PluginError("INVALID_INPUT", "limits must be an object")
+        try:
+            request = MutationRequest(
+                resource_id=resource_id,
+                table=table,
+                key=key,
+                values=values,
+                limits=MutationLimits.model_validate(limits or {}),
+            )
+        except ValidationError as exc:
+            raise _sql_request_error(exc) from None
+        policy, policy_id = self._policy_and_resource(resource_id)
+        try:
+            plan = build_mutation_plan(
+                request,
+                operation=cast(Any, operation),
+                policy=policy,
+                policy_id=policy_id,
+            )
+        except ComexError as exc:
+            raise _translate(exc) from None
+        timeout = max(
+            1,
+            min(
+                request.limits.timeout_seconds or policy.timeout_seconds,
+                policy.timeout_seconds,
+                self.config.limits.max_task_seconds,
+            ),
+        )
+        connector = self._connector(resource_id)
+        timings = QueryTimings()
+        started = time.perf_counter()
+        try:
+            affected = await connector.execute_write(
+                plan.sql,
+                plan.bound,
+                timeout_seconds=timeout,
+                timings=timings,
+            )
+        except ComexError as exc:
+            raise _translate(exc) from None
+        duration_ms = round((time.perf_counter() - started) * 1000.0, 3)
+        return {
+            "resource_id": plan.resource_id,
+            "operation": plan.operation,
+            "table": plan.table,
+            "affected_rows": int(affected),
+            "duration_ms": duration_ms,
+        }
+
+    async def sql_healthcheck(self, resource_id: str) -> dict[str, Any]:
+        if not isinstance(resource_id, str) or not resource_id:
+            raise PluginError("INVALID_INPUT", "resource_id is required")
+        self._policy_and_resource(resource_id)
+        connector = self._connector(resource_id)
+        try:
+            latency_ms = await connector.probe()
+        except ComexError as exc:
+            raise _translate(exc) from None
+        return {
+            "resource_id": resource_id,
+            "sql_ok": True,
+            "latency_ms": round(latency_ms, 3),
+        }
 
     def describe_storage(self, destination_id: str) -> dict[str, Any]:
         try:

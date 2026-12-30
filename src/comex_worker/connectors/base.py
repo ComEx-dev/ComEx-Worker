@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from comex_worker.core.errors import SqlExecutionError
 from comex_worker.processing.models import ColumnMeta
 
 
@@ -60,6 +61,18 @@ class SqlConnector(ABC):
         timings: QueryTimings,
     ) -> AsyncIterator[QueryBatch]:
         """Stream a bounded result set. First batch always carries columns."""
+
+    async def execute_write(
+        self,
+        sql: str,
+        params: Sequence[Any],
+        *,
+        timeout_seconds: int,
+        timings: QueryTimings | None = None,
+    ) -> int:
+        """Execute one policy-checked mutation and return affected rows."""
+        del sql, params, timeout_seconds, timings
+        raise SqlExecutionError("SQL connector does not support write operations")
 
     @abstractmethod
     def pool_stats(self) -> PoolStats:
