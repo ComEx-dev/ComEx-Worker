@@ -71,15 +71,77 @@ All services are attributes of the object returned by `get_runtime()`.
 
 `resolve(ref: str, *, label: str = "secret") -> str`
 
-- Resolves a worker secret reference (`env:NAME`, `file:/absolute/path`,
-  `systemd:NAME`, `dpapi:/absolute/path`, or `wm:TARGET` when worker management
-  is enabled for this worker slot) using the worker's resolver.
-- Returns the secret value to the plugin for the duration of the task. The value
-  is registered with the worker redactor. Plugins must not print, log, include
-  in task input/output, or persist secret values; report results through
-  `runtime.result.report`.
-- Missing/unsupported references raise `PluginError` with safe messages; no
-  secret value is copied into the error.
+Resolve the secret when the task runs; the manifest carries no secret values
+and no secret references. `plugin.json` can only declare `required_env`:
+environment variable names that must be set when the plugin is installed and
+when the plugin runner starts. Every other reference lives in plugin code or
+is mapped from a fixed allowlist before use; never build a reference directly
+from untrusted task input.
+
+Reference schemes:
+
+| Reference | Resolves from |
+|---|---|
+| `env:NAME` | The worker process environment. |
+| `file:/absolute/path` | An absolute file; UTF-8, trailing CR/LF stripped. |
+| `systemd:NAME` | `$CREDENTIALS_DIRECTORY/NAME`; the variable must be set. |
+| `dpapi:/absolute/path` | A Windows DPAPI machine-scope blob; Windows only. |
+| `wm:NAME` | A Worker Management managed secret assigned to this worker; `NAME` matches `^[a-z][a-z0-9_-]{0,63}$`. |
+
+`wm:` requires worker management to be enabled for the worker slot; the plugin
+runner enables it. The worker fetches the secret with its worker credential,
+reuses it for `host.managed_secret_cache_seconds` (default 60), and keeps a
+protected last-known-good cache for temporary fetch failures. The secret must
+exist and be assigned to the worker in Worker Management.
+
+```python
+runtime = get_runtime()
+token = runtime.secrets.resolve("env:REPORTS_API_TOKEN", label="reports api token")
+```
+
+`resolve` is synchronous. Keep the returned value in a local variable for the
+operation that needs it. The value is registered with the worker redactor, but
+that is a safety net: do not log it, return it through `runtime.result.report`
+or task output, put it in task input, or persist it. A missing, invalid,
+unreadable, unsupported, unassigned or unavailable reference raises
+`PluginError` with code `E_CONFIG` and a safe message; the secret value is
+never copied into the error. `label` is the safe name included in that message.
+
+### Templates — `runtime.sql`
+
+There is no `runtime.templates` service. A plugin cannot list, fetch or render
+a template definition directly; it passes a template id to `runtime.sql` and
+the worker resolves, validates and renders the SQL.
+
+```python
+runtime = get_runtime()
+result = await runtime.sql.query(
+    resource_id,
+    template_id="sales_daily",
+    template_version=2,
+    parameters={"region": "north"},
+)
+```
+
+- `runtime.sql.query` returns inline rows; `runtime.sql.extract` writes the
+  rendered template result to an artifact destination. Both accept
+  `resource_id`, `template_id`, optional `template_version` (latest when
+  omitted), `parameters`, and exactly one of `template_id` or `sql`.
+- The worker resolves the template for the resource's SQL policy, checks that
+  the policy lists it in `allowed_templates`, validates `parameters` against
+  the template's declared parameters, and renders the SQL with bound values.
+  The plugin never renders SQL or reads template files. Unknown parameters,
+  missing required parameters, or caller-supplied worker-managed pagination
+  parameters raise `PluginError` with code `E_VALIDATION`; an unknown template
+  raises `E_NOT_FOUND`; a template not allowed by the policy raises
+  `E_SQL_POLICY`.
+- `runtime.sql.extract` also accepts a template `watermark` (`since`/`until`)
+  when the template declares watermark parameters; `runtime.sql.query` has no
+  `watermark` argument.
+- The plugin runtime loads templates from `host.queries_dir` (set to
+  `<config directory>/queries` when omitted). `host.template_source:
+  worker_management` is not wired into the plugin runtime in this revision;
+  place templates in the worker's query directory.
 
 ### Worker health — `runtime.health`
 
