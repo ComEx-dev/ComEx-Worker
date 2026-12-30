@@ -16,6 +16,11 @@ a Changelog and the project uses semantic versioning.
 
 ### Added
 
+- `comex-worker task validate` resolves plugin-backed task types from installed plugin
+  ownership and the selected worker's enabled types, reporting `plugin_id`, task type,
+  worker and `mode: plugin`, while rejecting uninstalled types, unassigned workers and
+  malformed/non-object input before resolution; built-in validation remains for types
+  without an installed plugin owner.
 - `comex-worker plugin update <plugin-id>` atomically updates an installed plugin to
   the repository's current commit, adjusts affected workers for added/removed declared
   task types while preserving unrelated types, reports old/new commit, type delta,

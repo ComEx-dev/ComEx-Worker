@@ -2231,6 +2231,11 @@ def task_validate(
             lambda payload: Console().print(
                 f"[green]Task valid[/green] task_type={payload['task_type']} "
                 f"worker={payload['worker_id']} mode={payload.get('mode')}"
+                + (
+                    f" plugin_id={payload['plugin_id']}"
+                    if payload.get("plugin_id") is not None
+                    else ""
+                )
             ),
         )
 

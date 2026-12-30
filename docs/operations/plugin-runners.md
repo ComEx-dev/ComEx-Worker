@@ -42,6 +42,13 @@ configuration, and the install-time registration verification.
   worker configuration, stops old plugin runners for the plugin, and starts them again
   against the new code/types. If no supervisor is reachable the update succeeds and the
   CLI reports the restart as required/pending.
+- `comex-worker task validate` resolves a plugin-backed task type from installed plugin
+  records and the selected worker's enabled `task_types`. Success reports `plugin_id`,
+  `task_type`, `worker_id` and `mode: plugin`; types with no installed plugin owner are
+  rejected with a clear error, types not enabled on the worker fail authorization, and
+  malformed JSON or a non-object request is rejected before plugin resolution. Built-in
+  validation continues for types without an installed plugin owner during this expand
+  step.
 
 The plugin-facing runtime API for connectors, secrets, storage, artifact state and
 result reporting is specified in [plugin runtime API](../contracts/plugin-runtime-api.md).
