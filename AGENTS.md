@@ -84,8 +84,9 @@ Key modules:
 - Python 3.12+, `src/` layout, `uv` lockfile. Use `from __future__ import annotations`.
 - Type-annotate all production functions; `mypy` must pass with `disallow_untyped_defs`.
 - Ruff (line length 100, selected security/async rules) must pass; run `ruff format`.
-- Use Pydantic v2 models for config, task inputs/outputs and manifests; use
-  `ConfigDict(extra="forbid")` for untrusted task/config input.
+- Use Pydantic v2 models for config, shared service request models and
+  manifests; use `ConfigDict(extra="forbid")` for untrusted config and shared
+  service input. Each plugin owns validation of its task input.
 - Raise `ComexError` subclasses with safe messages. Do not embed raw driver
   output, SQL text, connection strings, payloads or secrets in exceptions/logs.
 - Use `structlog` context fields; never add raw payload/SQL/secret values.
@@ -145,9 +146,11 @@ Never run destructive tests against production systems.
   Resolve at runtime; never log values. `file:` paths must be absolute. Prefer
   DPAPI or file ACLs for Windows service secrets; systemd credentials/file for
   Linux; mounted file/credential volume for Docker (never API-key/SQL env).
-- **Task input**: validate with Pydantic before use; reject extra fields.
-  `requester`, `correlation_id` and templates are untrusted labels/identifiers.
-  Do not use them for authorization.
+- **Task input**: plugins own deep validation of their task input and reject
+  unknown fields. `task validate` checks JSON-object shape and installed
+  plugin ownership/worker assignment; shared services validate typed inputs
+  with Pydantic before use. `requester`, `correlation_id` and templates are
+  untrusted labels/identifiers. Do not use them for authorization.
 - **SQL**: templates are registered/versioned and policy-checked; procedures
   must be explicitly named in the policy; restricted SQL only when
   `allow_restricted_sql: true`; database grants are the final boundary.

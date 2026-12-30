@@ -68,7 +68,7 @@ updates. A local record never dispatches tasks to another worker.
 | Artifacts | `processing/` | Streaming JSONL/CSV/Parquet writers/readers, type preservation, hashing, manifest |
 | Storage | `storage/manager.py` | Staging, local atomic commit, S3 upload, deletion, stale staging cleanup, destination checks |
 | Transform | `tasks/transform.py` | Typed streaming filter/select/rename/limit and local artifact export |
-| Task runtime | `tasks/executor.py` | Input/output contract validation and handler dispatch |
+| Plugin runtime | `plugins/runner.py`, `plugins/runtime.py`, `plugin_api.py` | Plugin task loading, dispatch and documented runtime services |
 | Worker | `runtime/worker.py` | Poll loop, concurrency, heartbeat, idempotency, outbox, cancellation, drain |
 | Supervisor | `supervisor/` | Host identity, singleton lock, subprocess control, restart backoff, control/status, launcher |
 | Registry | `registry/store.py` | SQLite/WAL metadata, idempotency, artifacts, pending updates, execution timings |

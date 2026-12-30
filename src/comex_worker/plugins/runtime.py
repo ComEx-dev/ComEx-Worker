@@ -38,6 +38,7 @@ from comex_worker.security.sql_mutation import (
     build_mutation_plan,
 )
 from comex_worker.security.templates import TemplateRegistry, load_templates
+from comex_worker.security.worker_management import ManagedTemplateSource
 from comex_worker.storage.manager import StorageManager
 from comex_worker.tasks.models import (
     DataExportRequest,
@@ -112,6 +113,10 @@ class RuntimeAdapter:
         worker_instance_id: str,
         plugin_id: str,
         task_definition_name: str,
+        templates: TemplateRegistry | None = None,
+        connector_cache: dict[str, SqlConnector] | None = None,
+        connector_lock: threading.Lock | None = None,
+        connection_shares: int = 1,
     ) -> None:
         self.config = config
         self.worker_id = worker_id
@@ -123,9 +128,12 @@ class RuntimeAdapter:
         self.secrets_resolver = SecretResolver()
         self.secrets_resolver.enable_worker_management(config, worker_id)
         self.storage = StorageManager(config, self.secrets_resolver)
-        self._connectors: dict[str, SqlConnector] = {}
-        self._connector_lock = threading.Lock()
-        self._templates: TemplateRegistry | None = None
+        self._connectors: dict[str, SqlConnector] = (
+            connector_cache if connector_cache is not None else {}
+        )
+        self._connector_lock = connector_lock if connector_lock is not None else threading.Lock()
+        self._connection_shares = max(1, int(connection_shares))
+        self._templates: TemplateRegistry | None = templates
 
     def runtime_for_task(
         self,
@@ -171,6 +179,11 @@ class RuntimeAdapter:
                 return connector
             try:
                 resource = self.config.resource(resource_id)
+                if self._connection_shares > 1:
+                    share = max(1, resource.pool.max_connections // self._connection_shares)
+                    resource = resource.model_copy(
+                        update={"pool": resource.pool.model_copy(update={"max_connections": share})}
+                    )
                 connector = create_connector(resource_id, resource, self.secrets_resolver)
             except ComexError as exc:
                 raise _translate(exc) from None
@@ -242,8 +255,13 @@ class RuntimeAdapter:
 
     def _template_registry(self) -> TemplateRegistry:
         if self._templates is None:
-            directory = self.config.host.queries_dir or (self.config.host.state_dir / "queries")
-            self._templates = load_templates(directory, self.config.sql_policies)
+            if self.config.host.template_source == "worker_management":
+                source = ManagedTemplateSource(self.config, self.worker_id)
+                source.load_or_refresh()
+                self._templates = source
+            else:
+                directory = self.config.host.queries_dir or (self.config.host.state_dir / "queries")
+                self._templates = load_templates(directory, self.config.sql_policies)
         return self._templates
 
     def _policy_and_resource(self, resource_id: str) -> tuple[SQLPolicyConfig, str]:

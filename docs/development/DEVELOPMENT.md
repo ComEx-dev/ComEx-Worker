@@ -34,14 +34,19 @@ self-signed TLS security tests (skipped when unavailable).
 
 ## Common workflows
 
-### Add/modify a task contract
+### Add/modify a task type
 
-1. Edit `tasks/models.py` input/output models + constants.
-2. Add handler branch in `tasks/executor.py`; validate output contract.
-3. Update `TASK_INPUT_MODELS`/`TASK_OUTPUT_MODELS`.
-4. `uv run python scripts/generate_schemas.py`.
-5. Add/update `conductor/task-definitions/*.json` and validate metadata.
-6. Add tests (model validation, execution, error classification, idempotency).
+1. Create or extend a plugin (`comex-worker plugin init`) with a `plugin.json`
+   declaring every served task type and a decorated worker using only
+   `comex_worker.plugin_api`.
+2. Implement deep input/output validation inside the plugin; the worker ships
+   no built-in task models, handlers, poller or generated task schemas.
+3. Install with `comex-worker plugin install <repo>`; install assigns the
+   declared task types to the selected worker and records ownership.
+4. Add/update `conductor/task-definitions/*.json` when Conductor needs
+   deployment metadata, then validate metadata.
+5. Add tests for plugin manifest, policy boundaries, worker assignment and
+   plugin-runner dispatch.
 
 ### Change a query template or SQL policy rule
 

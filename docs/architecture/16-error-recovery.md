@@ -25,7 +25,7 @@
 |---|---|---|
 | Error model | Typed `ErrorCode`, safe message, retryable, IDs, timestamp, `diagnostic_ref`; CLI exit codes | `core/errors.py` |
 | Retry/backoff/circuit | Poll/update backoff+jitter, update retries, circuit breaker | `core/resilience.py`, `conductor/client.py` |
-| Task failure classification | Map SQL/TLS/auth/storage to retryable/terminal status; no re-execution | `connectors/mssql/connector.py`, `tasks/executor.py`, `runtime/worker.py` |
+| Task failure classification | Map SQL/TLS/auth/storage to retryable/terminal status; no re-execution | `connectors/mssql/connector.py`, `plugins/runtime.py`, `runtime/worker.py` |
 | Outbox | Persist result payload on report failure; replay via v1 without claim | `registry/store.py`, `runtime/worker.py` `_report_result`, `_pending_reporter_loop` |
 | Idempotency | Reserve/complete/fail keys; cached output; stale takeover | `registry/store.py`, `runtime/worker.py` `_execute_one` |
 | Supervision | Crash detection, restart backoff, drain/stop, stale heartbeat, lock release | `supervisor/supervisor.py`, `supervisor/status.py` |
@@ -182,7 +182,7 @@ stateDiagram-v2
 
 **Zscaler/proxy/TLS outage:** `E_PROXY`/`E_NETWORK` retryable; `E_TLS` nonretryable but poll loop still backs off with DEGRADED; update TLS failure -> outbox; operator fixes bundle/proxy, never disables verification; doctor gives owner/remediation `[V]` `conductor/client.py`, `security/tls.py`, `comex-infrastructure/docs/guildes/conductor-worker-connectivity.md` `[O]` live outage test.
 
-**SQL outage:** connection/pool timeout retryable -> task `FAILED` (Conductor retries); query timeout retryable; deadlock/transient mapped retryable; TLS/auth/policy/permission nonretryable; broken connections discarded; pool recreates lazily; probe/doctor separate from tasks `[V]` `connectors/mssql/connector.py`, `tasks/executor.py` `[O]` real SQL outage.
+**SQL outage:** connection/pool timeout retryable -> task `FAILED` (Conductor retries); query timeout retryable; deadlock/transient mapped retryable; TLS/auth/policy/permission nonretryable; broken connections discarded; pool recreates lazily; probe/doctor separate from tasks `[V]` `connectors/mssql/connector.py`, `plugins/runtime.py` `[O]` real SQL outage.
 
 **Disk full:** staging precheck `_check_disk` uses free minus expected minus `min_free_disk_bytes`; write ENOSPC (errno 28 or 122) -> `E_RESOURCE_LIMIT`; partial files aborted/removed; maintenance deletes expired artifacts and stale staging (>3600 s) each cleanup interval; SQLite/registry write failures when disk full can break state/idempotency/outbox writes (outbox store failure only logged) -> result loss risk; operator frees space or increases approved disk; no destructive auto-purge `[V]` `storage/manager.py`, `processing/artifacts.py`, `runtime/worker.py` `_maintenance_once` `[O]` state-volume full untested.
 

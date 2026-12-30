@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -165,6 +166,78 @@ def test_runtime_adapter_services_connectors_secrets_storage_and_result(
         assert missing_resource.value.code == "RESOURCE_UNAUTHORIZED"
 
     asyncio.run(scenario())
+
+
+def test_runtime_adapter_uses_managed_template_source(tmp_path: Path, monkeypatch: Any) -> None:
+    config = load_config(write_project(tmp_path))
+    config = config.model_copy(
+        update={"host": config.host.model_copy(update={"template_source": "worker_management"})}
+    )
+    created: list[tuple[Any, str]] = []
+
+    class FakeManagedTemplateSource:
+        def __init__(self, source_config: Any, worker_id: str) -> None:
+            created.append((source_config, worker_id))
+            self.loaded = False
+
+        def load_or_refresh(self) -> None:
+            self.loaded = True
+
+    monkeypatch.setattr(
+        "comex_worker.plugins.runtime.ManagedTemplateSource", FakeManagedTemplateSource
+    )
+    adapter = RuntimeAdapter(
+        config,
+        worker_id="dev-worker-1",
+        worker_instance_id=WORKER_UUID,
+        plugin_id="cw.plugin.probe",
+        task_definition_name="probe_task",
+    )
+    registry = adapter._template_registry()
+    assert isinstance(registry, FakeManagedTemplateSource)
+    assert registry.loaded is True
+    assert created == [(config, "dev-worker-1")]
+    assert adapter._template_registry() is registry
+
+
+def test_runtime_adapter_shares_connection_budget_and_cache(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    config = load_config(write_project(tmp_path))
+    created: list[tuple[str, int]] = []
+    connector = object()
+
+    def fake_create_connector(resource_id: str, resource: Any, secrets: Any) -> Any:
+        created.append((resource_id, resource.pool.max_connections))
+        return connector
+
+    monkeypatch.setattr("comex_worker.plugins.runtime.create_connector", fake_create_connector)
+    cache: dict[str, Any] = {}
+    lock = threading.Lock()
+    first = RuntimeAdapter(
+        config,
+        worker_id="dev-worker-1",
+        worker_instance_id=WORKER_UUID,
+        plugin_id="cw.plugin.probe",
+        task_definition_name="probe_task",
+        connector_cache=cache,
+        connector_lock=lock,
+        connection_shares=2,
+    )
+    second = RuntimeAdapter(
+        config,
+        worker_id="dev-worker-1",
+        worker_instance_id=WORKER_UUID,
+        plugin_id="cw.plugin.probe",
+        task_definition_name="second_task",
+        connector_cache=cache,
+        connector_lock=lock,
+        connection_shares=2,
+    )
+    assert first._connector("demo-sales") is connector
+    assert second._connector("demo-sales") is connector
+    expected = max(1, config.resource("demo-sales").pool.max_connections // 2)
+    assert created == [("demo-sales", expected)]
 
 
 def test_reference_data_export_plugin_runs_through_install_and_runner(
