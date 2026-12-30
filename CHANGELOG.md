@@ -14,6 +14,20 @@ a Changelog and the project uses semantic versioning.
 - `backoff_seconds` caps the exponent before float math, so a high restart
   count no longer raises `OverflowError` and kills the monitor/watcher loop.
 
+### Added
+
+- `comex-worker init` now emits an explicit top-level `worker_management` section
+  (`base_url`, `ca_bundle`, `allow_cert`, `client_cert`, `client_key`, `proxy`,
+  `trust_env`) targeting the canonical Worker Management worker API, with default
+  TLS/proxy values that preserve current behavior and remain operator-editable.
+- Optional top-level `worker_management` config section (`base_url`, `ca_bundle`,
+  `allow_cert`, `client_cert`, `client_key`, `proxy`, `trust_env`) for managed
+  templates and `wm:` managed secrets. Explicit values override; omitted values
+  fall back to `registration.base_url` (endpoint) and matching `conductor`
+  TLS/proxy settings. Production enforces the canonical
+  `https://worker.hecvncomex.com/api/worker/v1` endpoint; TLS verification stays
+  mandatory.
+
 ## [0.5.0] - 2026-12-29
 
 ### Added

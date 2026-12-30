@@ -27,6 +27,7 @@ from comex_worker.core.constants import (
     CANONICAL_MANAGEMENT_URL,
     CANONICAL_REGISTRATION_URL,
     CANONICAL_SERVER_URL,
+    CANONICAL_WORKER_MANAGEMENT_URL,
     COMPATIBILITY_GUIDANCE,
     CONTRACT_VERSION,
     SUPPORTED_WORKER_VERSION_MAX_EXCLUSIVE,
@@ -216,6 +217,7 @@ async def _network_checks(
         "conductor_url": _sanitized_url(conductor.base_url),
         "heartbeat_url": _sanitized_url(conductor.heartbeat_url),
         "registration_url": _sanitized_url(config.registration.base_url),
+        "worker_management_url": _sanitized_url(config.worker_management_base_url),
         "host": host,
         "port": port,
         "via_proxy": via_proxy,
@@ -842,6 +844,11 @@ def _fixed_endpoints_check(config: AppConfig, collector: _Collector) -> None:
         ("conductor.heartbeat_url", config.conductor.heartbeat_url, CANONICAL_HEARTBEAT_URL),
         ("registration.base_url", config.registration.base_url, CANONICAL_REGISTRATION_URL),
         (
+            "worker_management.base_url",
+            config.worker_management_base_url,
+            CANONICAL_WORKER_MANAGEMENT_URL,
+        ),
+        (
             "registration.management_url",
             config.registration.management_url,
             CANONICAL_MANAGEMENT_URL,
@@ -861,7 +868,8 @@ def _fixed_endpoints_check(config: AppConfig, collector: _Collector) -> None:
             remediation=(
                 "Use the fixed worker endpoints: "
                 f"{CANONICAL_SERVER_URL}, {CANONICAL_HEARTBEAT_URL}, "
-                f"{CANONICAL_REGISTRATION_URL}; do not derive URLs from WM_* env."
+                f"{CANONICAL_REGISTRATION_URL}, {CANONICAL_WORKER_MANAGEMENT_URL}; "
+                "do not derive URLs from WM_* env."
             ),
         )
     else:

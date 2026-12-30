@@ -59,6 +59,14 @@ override. New scaffolds set `supervisor.max_workers: 8`, a cap on `workers[]`,
 not a minimum. The separate limits `max_concurrent_tasks` and
 `max_sql_connections` both default to 32 in new scaffolds.
 
+The generated file includes a top-level `worker_management` section with
+explicit keys `base_url: https://worker.hecvncomex.com/api/worker/v1`,
+`ca_bundle: null`, `allow_cert: false`, `client_cert: null`, `client_key: null`,
+`proxy: null` and `trust_env: true`. Edit these TLS/proxy fields when Worker
+Management needs its own CA bundle, client certificate/key, proxy or ambient
+environment handling instead of inheriting the matching `conductor` settings;
+production keeps the canonical endpoint and TLS verification stays mandatory.
+
 For production, edit at least:
 
 - `host.environment: production`, `host.state_dir`, `host.queries_dir` and
@@ -67,6 +75,11 @@ For production, edit at least:
   (`api_key` with `credential_ref: credential:default`, or `basic` with
   `username` and `password_ref` during the migration window), `verify: true`,
   `http2: false`, and `ca_bundle` when an approved corporate bundle is required;
+- `worker_management` for the Worker Management connection (managed templates and
+  `wm:` managed secrets): `base_url`, `ca_bundle`, `allow_cert`, `client_cert`,
+  `client_key`, `proxy`, `trust_env`. Explicit values override; omitted values fall
+  back to `conductor` for TLS/proxy and to `registration.base_url` for the endpoint.
+  Production enforces `https://worker.hecvncomex.com/api/worker/v1`;
 - `resources`, `sql_policies`, `storage.destinations` and query templates;
 - `workers[].id`, `task_types`, `concurrency`, `resources` and `policies`.
   Every worker id must match `[a-z0-9][a-z0-9._-]{1,31}` and be unique.

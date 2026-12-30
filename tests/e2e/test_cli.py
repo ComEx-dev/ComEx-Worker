@@ -10,6 +10,7 @@ import yaml
 from typer.testing import CliRunner
 
 from comex_worker.cli.app import app
+from comex_worker.core.config import load_config
 from tests.helpers import env_for_cli, write_project
 
 pytestmark = pytest.mark.usefixtures("no_supervisor")
@@ -72,6 +73,39 @@ def test_init_scaffold_and_config_validate(tmp_path: Path) -> None:
     assert raw["conductor"]["base_url"] == "https://worker.hecvncomex.com/api"
     capacity = {"max_workers": 8, "max_concurrent_tasks": 32, "max_sql_connections": 32}
     assert {key: raw["supervisor"][key] for key in capacity} == capacity
+    text = config_path.read_text(encoding="utf-8")
+    assert text.startswith(
+        "# ComEx-Worker scaffold. Resources, templates and secrets are managed through Worker Management.\n"
+    )
+    assert "password" not in text.lower()
+    assert raw["worker_management"] == {
+        "base_url": "https://worker.hecvncomex.com/api/worker/v1",
+        "ca_bundle": None,
+        "allow_cert": False,
+        "client_cert": None,
+        "client_key": None,
+        "proxy": None,
+        "trust_env": True,
+    }
+    assert list(raw["worker_management"]) == [
+        "base_url",
+        "ca_bundle",
+        "allow_cert",
+        "client_cert",
+        "client_key",
+        "proxy",
+        "trust_env",
+    ]
+    assert list(raw).index("conductor") < list(raw).index("worker_management")
+    loaded = load_config(config_path)
+    effective = loaded.resolved_worker_management()
+    assert effective.base_url == "https://worker.hecvncomex.com/api/worker/v1"
+    assert effective.ca_bundle is None
+    assert effective.allow_cert is False
+    assert effective.client_cert is None
+    assert effective.client_key is None
+    assert effective.proxy is None
+    assert effective.trust_env is True
     assert not (tmp_path / ".comex" / "queries" / "demo_sales_extract.yaml").exists()
     assert "workers" not in raw
     for legacy in (
@@ -92,6 +126,16 @@ def test_init_scaffold_and_config_validate(tmp_path: Path) -> None:
     validated = _json_output(validate)
     assert validated["data"]["valid"] is True
     assert validated["data"]["templates"] == []
+    assert payload["data"]["next_steps"] == [
+        "Configure workers[].task_types or install a plugin, then: comex-worker register --name <worker name>",
+        "Run: comex-worker config validate",
+        "Run: comex-worker doctor --offline",
+    ]
+    env_example = tmp_path / ".comex" / ".env.example"
+    assert env_example.is_file()
+    assert env_example.read_text(encoding="utf-8") == (
+        "HTTP_PROXY=\nHTTPS_PROXY=\nNO_PROXY=127.0.0.1,localhost\nSSL_CERT_FILE=\n"
+    )
     # Refusing to overwrite without --force is a stable conflict exit code.
     again = _invoke(None, "init", home=tmp_path)
     assert again.exit_code == 5

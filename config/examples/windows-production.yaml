@@ -54,6 +54,14 @@ registration:
   base_url: https://worker.hecvncomex.com/registration
   management_url: https://conductor.hecvncomex.com/workers
   worker_id: null
+worker_management:
+  base_url: https://worker.hecvncomex.com/api/worker/v1
+  ca_bundle: C:/ProgramData/ComEx/Worker/instances/default/trust/approved-ca-bundle.pem
+  allow_cert: false
+  client_cert: null
+  client_key: null
+  proxy: null
+  trust_env: true
 resources:
   sales-reporting:
     type: mssql

@@ -109,7 +109,12 @@ comex-worker task validate \
 
 `init` writes a worker-free configuration to `~/.comex/config.yaml` with
 Worker Management templates enabled. The generated `conductor.base_url` is
-`https://worker.hecvncomex.com/api`. For local onboarding, enroll a worker,
+`https://worker.hecvncomex.com/api`. It also emits an explicit top-level
+`worker_management` section (`base_url: https://worker.hecvncomex.com/api/worker/v1`,
+`ca_bundle: null`, `allow_cert: false`, `client_cert: null`, `client_key: null`,
+`proxy: null`, `trust_env: true`) that can be edited for Worker Management
+TLS/proxy settings without changing Conductor's connection settings. For local
+onboarding, enroll a worker,
 start the supervisor, and check its status:
 
 ```bash
@@ -196,6 +201,16 @@ Start from:
 Secrets are always references (`env:`, `file:`, `systemd:`, `dpapi:`) resolved by
 `SecretResolver`; they are never placed in YAML, task payloads, logs or artifacts.
 `config show` prints references only. See [configuration conventions](AGENTS.md#configuration-conventions).
+
+The Worker Management connection (managed templates and `wm:` managed secrets) has
+its own optional top-level `worker_management` section: `base_url`, `ca_bundle`,
+`allow_cert`, `client_cert`, `client_key`, `proxy` and `trust_env`. Explicit values
+take precedence. An omitted `base_url` derives `https://<host>/api/worker/v1` from
+`registration.base_url`; omitted TLS/proxy values fall back to the matching
+`conductor` fields, so existing configs without the section behave unchanged.
+Production enforces the canonical `https://worker.hecvncomex.com/api/worker/v1`;
+development may target a local endpoint. TLS verification is always on, and the
+worker credential remains `conductor.credential_ref`.
 
 Validate before rollout:
 

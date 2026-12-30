@@ -16,6 +16,7 @@ CANONICAL_SERVER_URL = "https://worker.hecvncomex.com/api"
 CANONICAL_MANAGEMENT_URL = "https://conductor.hecvncomex.com/workers"
 CANONICAL_REGISTRATION_URL = "https://worker.hecvncomex.com/registration"
 CANONICAL_HEARTBEAT_URL = "https://worker.hecvncomex.com/heartbeat/v1"
+CANONICAL_WORKER_MANAGEMENT_URL = "https://worker.hecvncomex.com/api/worker/v1"
 CONTRACT_VERSION = "1.0.0"
 SUPPORTED_WORKER_VERSION_MIN = "0.2.0"
 SUPPORTED_WORKER_VERSION_MAX_EXCLUSIVE: str | None = None

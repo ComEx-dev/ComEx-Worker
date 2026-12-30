@@ -382,3 +382,120 @@ def test_registration_worker_id_and_urls_validate(tmp_path: Path) -> None:
     bad_heartbeat["conductor"]["heartbeat_url"] = "ftp://worker.hecvncomex.com/heartbeat/v1"
     with pytest.raises(ConfigError, match="heartbeat_url"):
         load_config(_write_raw(tmp_path, bad_heartbeat))
+
+
+def _production_without_resources(tmp_path: Path) -> dict[str, Any]:
+    raw = dev_config(tmp_path, task_types=())
+    raw["host"]["environment"] = "production"
+    raw["conductor"]["base_url"] = "https://worker.hecvncomex.com/api"
+    raw.pop("resources", None)
+    raw.pop("sql_policies", None)
+    raw.pop("storage", None)
+    raw.pop("workers", None)
+    return raw
+
+
+def test_worker_management_defaults_fall_back_to_legacy_sources(tmp_path: Path) -> None:
+    raw = dev_config(tmp_path)
+    raw["conductor"]["ca_bundle"] = str(tmp_path / "conductor-ca.pem")
+    raw["conductor"]["allow_cert"] = True
+    raw["conductor"]["proxy"] = "http://proxy.example:8080"
+    raw["conductor"]["trust_env"] = False
+    config = load_config(_write_raw(tmp_path, raw))
+    assert config.worker_management.model_dump() == {
+        "base_url": None,
+        "ca_bundle": None,
+        "allow_cert": None,
+        "client_cert": None,
+        "client_key": None,
+        "proxy": None,
+        "trust_env": None,
+    }
+    effective = config.resolved_worker_management()
+    assert effective.base_url == "https://worker.hecvncomex.com/api/worker/v1"
+    assert effective.ca_bundle == (tmp_path / "conductor-ca.pem").resolve()
+    assert effective.allow_cert is True
+    assert effective.proxy == "http://proxy.example:8080"
+    assert effective.trust_env is False
+
+    raw["registration"] = {"base_url": "https://local.example:9443/registration"}
+    legacy = load_config(_write_raw(tmp_path, raw))
+    assert legacy.resolved_worker_management().base_url == (
+        "https://local.example:9443/api/worker/v1"
+    )
+
+
+def test_worker_management_explicit_values_take_precedence(tmp_path: Path) -> None:
+    raw = dev_config(tmp_path)
+    raw["conductor"].update(
+        {
+            "ca_bundle": str(tmp_path / "conductor-ca.pem"),
+            "allow_cert": False,
+            "proxy": "http://proxy.example:8080",
+            "trust_env": True,
+            "client_cert": str(tmp_path / "conductor-cert.pem"),
+            "client_key": str(tmp_path / "conductor-key.pem"),
+        }
+    )
+    raw["worker_management"] = {
+        "base_url": "https://127.0.0.1:9443/api/worker/v1/",
+        "ca_bundle": "wm-ca.pem",
+        "allow_cert": True,
+        "client_cert": str(tmp_path / "wm-cert.pem"),
+        "client_key": str(tmp_path / "wm-key.pem"),
+        "proxy": "http://wm-proxy.example:3128",
+        "trust_env": False,
+    }
+    config = load_config(_write_raw(tmp_path, raw))
+    effective = config.resolved_worker_management()
+    assert effective.base_url == "https://127.0.0.1:9443/api/worker/v1"
+    assert effective.ca_bundle == (tmp_path / "wm-ca.pem").resolve()
+    assert effective.allow_cert is True
+    assert effective.client_cert == (tmp_path / "wm-cert.pem").resolve()
+    assert effective.client_key == (tmp_path / "wm-key.pem").resolve()
+    assert effective.proxy == "http://wm-proxy.example:3128"
+    assert effective.trust_env is False
+
+
+@pytest.mark.parametrize(
+    ("mutation", "message"),
+    [
+        ({"base_url": "ftp://worker.example.com/api/worker/v1"}, "http or https"),
+        ({"base_url": "https://user:pass@worker.example.com/api/worker/v1"}, "credentials"),
+        ({"base_url": "https://worker.example.com/api/worker/v1?x=1"}, "query or fragment"),
+        ({"base_url": "https://worker.example.com/api"}, "/api/worker/v1"),
+        ({"proxy": "http://user:pass@proxy.example:8080"}, "proxy credentials"),
+        ({"verify": False}, "Extra inputs"),
+        ({"unknown": True}, "Extra inputs"),
+        ({"client_cert": "cert.pem"}, "configured together"),
+    ],
+)
+def test_worker_management_config_validation(
+    tmp_path: Path, mutation: dict[str, Any], message: str
+) -> None:
+    raw = dev_config(tmp_path)
+    raw["worker_management"] = mutation
+    with pytest.raises(ConfigError) as exc_info:
+        load_config(_write_raw(tmp_path, raw))
+    assert message.lower() in str(exc_info.value).lower()
+
+
+def test_worker_management_production_requires_canonical_endpoint(tmp_path: Path) -> None:
+    raw = _production_without_resources(tmp_path)
+    config = load_config(_write_raw(tmp_path, raw))
+    assert config.worker_management_base_url == ("https://worker.hecvncomex.com/api/worker/v1")
+    raw["worker_management"] = {"base_url": "https://worker.hecvncomex.com/api/worker/v1"}
+    assert load_config(_write_raw(tmp_path, raw)).resolved_worker_management().base_url == (
+        "https://worker.hecvncomex.com/api/worker/v1"
+    )
+    raw["worker_management"] = {"base_url": "https://other.example.com/api/worker/v1"}
+    with pytest.raises(ConfigError, match="fixed worker endpoint"):
+        load_config(_write_raw(tmp_path, raw))
+    raw["worker_management"] = {"base_url": "http://worker.hecvncomex.com/api/worker/v1"}
+    with pytest.raises(ConfigError, match="https"):
+        load_config(_write_raw(tmp_path, raw))
+    local = dev_config(tmp_path)
+    local["worker_management"] = {"base_url": "http://127.0.0.1:9443/api/worker/v1"}
+    assert load_config(_write_raw(tmp_path, local)).worker_management_base_url == (
+        "http://127.0.0.1:9443/api/worker/v1"
+    )

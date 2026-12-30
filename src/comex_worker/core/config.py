@@ -25,6 +25,7 @@ from comex_worker.core.constants import (
     CANONICAL_MANAGEMENT_URL,
     CANONICAL_REGISTRATION_URL,
     CANONICAL_SERVER_URL,
+    CANONICAL_WORKER_MANAGEMENT_URL,
     DEFAULT_ALLOWED_FUNCTIONS,
     DEFAULT_INLINE_MAX_BYTES,
     HARD_DENIED_FUNCTIONS,
@@ -326,6 +327,55 @@ class ConductorConfig(BaseModel):
             raise ValueError("conductor.backoff_max_seconds must be >= backoff_initial_seconds")
         if (self.client_cert is None) != (self.client_key is None):
             raise ValueError("conductor.client_cert and client_key must be configured together")
+        return self
+
+
+class WorkerManagementConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    base_url: str | None = None
+    ca_bundle: OptionalConfigPath = None
+    allow_cert: bool | None = None
+    client_cert: OptionalConfigPath = None
+    client_key: OptionalConfigPath = None
+    proxy: str | None = None
+    trust_env: bool | None = None
+
+    @field_validator("base_url")
+    @classmethod
+    def validate_base_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        raw = value.strip().rstrip("/")
+        parts = urlsplit(raw)
+        if parts.scheme not in ("http", "https"):
+            raise ValueError("worker_management.base_url must use http or https")
+        if not parts.hostname or parts.username or parts.password:
+            raise ValueError("worker_management.base_url must not contain credentials")
+        if parts.query or parts.fragment:
+            raise ValueError("worker_management.base_url must not contain a query or fragment")
+        if not parts.path.rstrip("/").endswith("/api/worker/v1"):
+            raise ValueError("worker_management.base_url must end with /api/worker/v1")
+        return urlunsplit((parts.scheme, parts.netloc, parts.path.rstrip("/"), "", ""))
+
+    @field_validator("proxy")
+    @classmethod
+    def validate_proxy(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        parts = urlsplit(value)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError("worker_management.proxy must be an http or https proxy URL")
+        if parts.username or parts.password:
+            raise ValueError("put proxy credentials in environment variables, not in YAML")
+        return value.strip()
+
+    @model_validator(mode="after")
+    def validate_worker_management(self) -> WorkerManagementConfig:
+        if (self.client_cert is None) != (self.client_key is None):
+            raise ValueError(
+                "worker_management.client_cert and client_key must be configured together"
+            )
         return self
 
 
@@ -811,6 +861,7 @@ class AppConfig(BaseModel):
     limits: LimitsConfig = Field(default_factory=LimitsConfig)
     conductor: ConductorConfig
     registration: RegistrationConfig = Field(default_factory=RegistrationConfig)
+    worker_management: WorkerManagementConfig = Field(default_factory=WorkerManagementConfig)
     servers: dict[str, ConductorServerConfig] = Field(default_factory=dict)
     active_server: str | None = None
     resources: dict[str, ResourceConfig] = Field(default_factory=dict)
@@ -857,6 +908,13 @@ class AppConfig(BaseModel):
                 raise ValueError(
                     "registration.base_url must equal the fixed worker endpoint "
                     f"{CANONICAL_REGISTRATION_URL}"
+                )
+            if urlsplit(self.worker_management_base_url).scheme != "https":
+                raise ValueError("worker_management.base_url must use https outside development")
+            if self.worker_management_base_url != CANONICAL_WORKER_MANAGEMENT_URL:
+                raise ValueError(
+                    "worker_management.base_url must equal the fixed worker endpoint "
+                    f"{CANONICAL_WORKER_MANAGEMENT_URL}"
                 )
             if self.registration.management_url != CANONICAL_MANAGEMENT_URL:
                 raise ValueError(
@@ -937,6 +995,38 @@ class AppConfig(BaseModel):
             if worker.id == worker_id:
                 return worker
         raise ConfigError(f"Unknown worker {worker_id!r}")
+
+    @property
+    def worker_management_base_url(self) -> str:
+        if self.worker_management.base_url is not None:
+            return self.worker_management.base_url
+        parts = urlsplit(self.registration.base_url)
+        return f"{parts.scheme}://{parts.netloc}/api/worker/v1"
+
+    def resolved_worker_management(self) -> WorkerManagementConfig:
+        settings = self.worker_management
+        conductor = self.conductor
+        return settings.model_copy(
+            update={
+                "base_url": self.worker_management_base_url,
+                "ca_bundle": settings.ca_bundle
+                if settings.ca_bundle is not None
+                else conductor.ca_bundle,
+                "allow_cert": conductor.allow_cert
+                if settings.allow_cert is None
+                else settings.allow_cert,
+                "client_cert": settings.client_cert
+                if settings.client_cert is not None
+                else conductor.client_cert,
+                "client_key": settings.client_key
+                if settings.client_key is not None
+                else conductor.client_key,
+                "proxy": settings.proxy if settings.proxy is not None else conductor.proxy,
+                "trust_env": conductor.trust_env
+                if settings.trust_env is None
+                else settings.trust_env,
+            }
+        )
 
     def policy_for(self, worker_id: str, resource_id: str) -> tuple[SQLPolicyConfig, str]:
         worker = self.worker(worker_id)

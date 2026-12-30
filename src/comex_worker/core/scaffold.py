@@ -9,7 +9,11 @@ from typing import Any
 import yaml
 
 from comex_worker.core.config import SupervisorConfig
-from comex_worker.core.constants import CANONICAL_SERVER_URL, default_config_path
+from comex_worker.core.constants import (
+    CANONICAL_SERVER_URL,
+    CANONICAL_WORKER_MANAGEMENT_URL,
+    default_config_path,
+)
 from comex_worker.core.errors import ConflictError
 from comex_worker.core.identity import load_or_create_host_identity
 from comex_worker.core.paths import comex_home
@@ -201,6 +205,18 @@ def dev_template() -> dict[str, Any]:
     }
 
 
+def worker_management_config() -> dict[str, Any]:
+    return {
+        "base_url": CANONICAL_WORKER_MANAGEMENT_URL,
+        "ca_bundle": None,
+        "allow_cert": False,
+        "client_cert": None,
+        "client_key": None,
+        "proxy": None,
+        "trust_env": True,
+    }
+
+
 def init_project(*, force: bool = False) -> dict[str, Any]:
     config_path = default_config_path()
     root = comex_home()
@@ -231,6 +247,12 @@ def init_project(*, force: bool = False) -> dict[str, Any]:
     config["conductor"].pop("password_ref", None)
     config["conductor"]["auth_mode"] = "api_key"
     config["conductor"]["credential_ref"] = "credential:default"
+    ordered: dict[str, Any] = {}
+    for key, value in config.items():
+        ordered[key] = value
+        if key == "conductor":
+            ordered["worker_management"] = worker_management_config()
+    config = ordered
     config_path.write_text(
         "# ComEx-Worker scaffold. Resources, templates and secrets are managed through Worker Management.\n"
         + yaml.safe_dump(config, sort_keys=False),

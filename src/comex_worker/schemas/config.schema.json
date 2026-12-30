@@ -1579,6 +1579,100 @@
       ],
       "title": "WorkerConfig",
       "type": "object"
+    },
+    "WorkerManagementConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "allow_cert": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Allow Cert"
+        },
+        "base_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Base Url"
+        },
+        "ca_bundle": {
+          "anyOf": [
+            {
+              "format": "path",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ca Bundle"
+        },
+        "client_cert": {
+          "anyOf": [
+            {
+              "format": "path",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Client Cert"
+        },
+        "client_key": {
+          "anyOf": [
+            {
+              "format": "path",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Client Key"
+        },
+        "proxy": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Proxy"
+        },
+        "trust_env": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Trust Env"
+        }
+      },
+      "title": "WorkerManagementConfig",
+      "type": "object"
     }
   },
   "$id": "https://github.com/ComEx-dev/ComEx-Worker/schemas/config.schema.json",
@@ -1659,6 +1753,9 @@
     },
     "tracing": {
       "$ref": "#/$defs/TracingConfig"
+    },
+    "worker_management": {
+      "$ref": "#/$defs/WorkerManagementConfig"
     },
     "workers": {
       "items": {

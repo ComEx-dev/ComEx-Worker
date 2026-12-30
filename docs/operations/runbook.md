@@ -321,6 +321,15 @@ with the OS tooling; do not set `TrustServerCertificate=yes`). `doctor` surfaces
 proxy, DNS, TCP, TLS, CA bundle, SQL network/TLS and clock-skew failures with
 owner/remediation and never disables verification or prints secret values.
 
+Worker Management (`worker_management.base_url`, `ca_bundle`, `allow_cert`,
+`client_cert`, `client_key`, `proxy`, `trust_env`) has the same TLS/proxy
+semantics for managed-template and `wm:` managed-secret requests. Explicit values
+override `conductor`; omitted values fall back to the matching `conductor`
+fields, and an omitted `base_url` derives the endpoint from
+`registration.base_url`. Outside development `worker_management.base_url` must
+equal `https://worker.hecvncomex.com/api/worker/v1`. TLS verification cannot be
+disabled; the worker credential stays `conductor.credential_ref`.
+
 `INSTANCE_ID=sales-a ./deploy/linux/uninstall.sh` removes only that instance's
 unit and keeps config/state/logs unless `PURGE=1`; with peer configs present,
 shared install/config/log directories remain. Real systemd installation,
