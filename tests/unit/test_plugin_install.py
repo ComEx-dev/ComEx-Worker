@@ -55,6 +55,10 @@ def _manifest(
         "repo": repo,
         "task_definition_name": task_name,
         "entry_point": entry_point,
+        "version": "0.1.0",
+        "inputs": ["name: str"],
+        "outputs": ["result: dict"],
+        "dependencies": ["conductor-python==2.1.0"],
     }
     data.update(extra)
     return json.dumps(data, indent=2).encode()
@@ -297,6 +301,11 @@ def test_install_accepts_reference_forms_and_persists_state(
         "commit": COMMIT_A,
         "task_definition_name": "hello_work",
         "entry_point": "hello_world.py",
+        "version": "0.1.0",
+        "inputs": ["name: str"],
+        "outputs": ["result: dict"],
+        "dependencies": ["conductor-python==2.1.0"],
+        "required_env": [],
     }
     config = load_config(config_path)
     assert "hello_work" in config.workers[0].task_types
@@ -383,7 +392,27 @@ def _rejection_scenario(
         return files, None, "not valid JSON"
     if kind == "extra_manifest_field":
         files["plugin.json"] = _manifest(description="extra")
-        return files, None, "exactly id"
+        return files, None, "unsupported field(s): description"
+    if kind == "missing_manifest_field":
+        manifest = json.loads(_manifest())
+        manifest.pop("inputs")
+        files["plugin.json"] = json.dumps(manifest).encode()
+        return files, None, "missing required field(s): inputs"
+    if kind == "bad_version":
+        files["plugin.json"] = _manifest(version="v1")
+        return files, None, "version must be a semantic version"
+    if kind == "bad_inputs":
+        files["plugin.json"] = _manifest(inputs="name: str")
+        return files, None, "inputs must be a list of non-empty strings"
+    if kind == "bad_dependencies":
+        files["plugin.json"] = _manifest(dependencies=[""])
+        return files, None, "dependencies must be a list of non-empty strings"
+    if kind == "bad_required_env":
+        files["plugin.json"] = _manifest(required_env=["BAD-NAME"])
+        return files, None, "required_env must be a list of unique environment variable names"
+    if kind == "bad_required_env_duplicate":
+        files["plugin.json"] = _manifest(required_env=["A", "A"])
+        return files, None, "required_env must be a list of unique environment variable names"
     if kind == "id_mismatch":
         files["plugin.json"] = _manifest(plugin_id="cw.plugin.other")
         return files, None, "id does not match"
@@ -418,6 +447,12 @@ def _rejection_scenario(
         "missing_manifest",
         "malformed_manifest",
         "extra_manifest_field",
+        "missing_manifest_field",
+        "bad_version",
+        "bad_inputs",
+        "bad_dependencies",
+        "bad_required_env",
+        "bad_required_env_duplicate",
         "id_mismatch",
         "repo_mismatch",
         "invalid_task_name",
@@ -609,3 +644,34 @@ def test_install_rejects_task_definition_collision_with_another_installed_plugin
         assert config_path.read_text(encoding="utf-8") == original_config
         assert not (plugins_dir / "cw.plugin.other").exists()
         assert [path.name for path in plugins_dir.iterdir() if path.name.startswith(".")] == []
+
+
+def test_install_requires_declared_env_and_lists_missing_names_without_values(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    missing_names = ["COMEX_PLUGIN_TEST_TOKEN", "COMEX_PLUGIN_TEST_SECOND"]
+    for name in missing_names:
+        monkeypatch.delenv(name, raising=False)
+    files = _plugin_files()
+    files["plugin.json"] = _manifest(required_env=missing_names)
+    with FakeConductor(api_key=API_KEY) as conductor, _FakeGitHub(files) as github:
+        config_path = _api_key_config(tmp_path, conductor.base_url, monkeypatch)
+        _use_github(monkeypatch, github)
+        result = _invoke(config_path, "plugin", "install", PLUGIN_ID)
+        assert result.exit_code == 2, result.output
+        payload = json.loads(result.output)
+        assert payload["error"]["code"] == "E_VALIDATION"
+        assert "environment variable(s) that are not set" in payload["error"]["message"]
+        for name in missing_names:
+            assert name in payload["error"]["message"]
+        assert not (tmp_path / "state" / "plugins").exists()
+        monkeypatch.setenv(missing_names[0], "token-value-must-not-leak")
+        monkeypatch.setenv(missing_names[1], "second-value-must-not-leak")
+        ok = _invoke(config_path, "plugin", "install", PLUGIN_ID)
+        assert ok.exit_code == 0, ok.output
+        assert "token-value-must-not-leak" not in ok.output
+        assert "second-value-must-not-leak" not in ok.output
+    record = json.loads(
+        (tmp_path / "state" / "plugins" / "installed.json").read_text(encoding="utf-8")
+    )
+    assert record["plugins"][PLUGIN_ID]["required_env"] == missing_names

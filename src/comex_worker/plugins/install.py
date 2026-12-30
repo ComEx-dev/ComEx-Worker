@@ -28,6 +28,7 @@ from comex_worker.core.config import (
     load_config,
 )
 from comex_worker.core.errors import (
+    ComexError,
     ConfigError,
     ConflictError,
     NetworkError,
@@ -43,6 +44,19 @@ PLUGIN_RECORD_FILENAME = "installed.json"
 
 _REPO_PART_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 _TASK_DEFINITION_RE = re.compile(r"^[a-z][a-z0-9_.]{0,63}$")
+_VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
+_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_MANIFEST_REQUIRED_FIELDS = (
+    "id",
+    "repo",
+    "task_definition_name",
+    "entry_point",
+    "version",
+    "inputs",
+    "outputs",
+    "dependencies",
+)
+_MANIFEST_OPTIONAL_FIELDS = ("required_env",)
 _TASK_PROBE_MARKER = "__COMEX_PLUGIN_TASKS__"
 _TASK_PROBE_SCRIPT = (
     "import importlib.util, json, sys\n"
@@ -190,7 +204,34 @@ def _validate_entry_point(entry_point: str) -> PurePosixPath:
     return path
 
 
-def _validate_manifest(root: Path, expected_id: str, expected_repo: str) -> dict[str, str]:
+def _string_list(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) and item.strip() for item in value)
+
+
+def _valid_env_names(value: Any) -> bool:
+    return (
+        _string_list(value)
+        and all(_ENV_NAME_RE.fullmatch(name) for name in value)
+        and len(set(value)) == len(value)
+    )
+
+
+def require_plugin_env(required_env: list[str], error_cls: type[ComexError]) -> None:
+    missing = [name for name in required_env if not os.environ.get(name)]
+    if missing:
+        raise error_cls(
+            "Plugin requires environment variable(s) that are not set: " + ", ".join(missing)
+        )
+
+
+def installed_plugin_required_env(record: dict[str, Any]) -> list[str]:
+    value = record.get("required_env", [])
+    if not _valid_env_names(value):
+        raise ConfigError("Installed plugin record has an invalid required_env value")
+    return list(value)
+
+
+def _validate_manifest(root: Path, expected_id: str, expected_repo: str) -> dict[str, Any]:
     manifest_path = root / "plugin.json"
     if not manifest_path.is_file():
         raise RequestValidationError("Plugin manifest plugin.json is missing")
@@ -200,13 +241,25 @@ def _validate_manifest(root: Path, expected_id: str, expected_repo: str) -> dict
         raise RequestValidationError("Plugin manifest plugin.json is not valid JSON") from exc
     if not isinstance(payload, dict):
         raise RequestValidationError("Plugin manifest must be a JSON object")
-    fields = ("id", "repo", "task_definition_name", "entry_point")
-    if set(payload) != set(fields):
+    keys = set(payload)
+    missing = [field for field in _MANIFEST_REQUIRED_FIELDS if field not in keys]
+    if missing:
         raise RequestValidationError(
-            "Plugin manifest must contain exactly id, repo, task_definition_name and entry_point"
+            "Plugin manifest is missing required field(s): " + ", ".join(missing)
         )
-    manifest: dict[str, str] = {}
-    for field in fields:
+    unsupported = sorted(keys - set(_MANIFEST_REQUIRED_FIELDS) - set(_MANIFEST_OPTIONAL_FIELDS))
+    if unsupported:
+        raise RequestValidationError(
+            "Plugin manifest contains unsupported field(s): " + ", ".join(unsupported)
+        )
+    manifest: dict[str, Any] = {}
+    for field in (
+        "id",
+        "repo",
+        "task_definition_name",
+        "entry_point",
+        "version",
+    ):
         value = payload[field]
         if not isinstance(value, str) or not value:
             raise RequestValidationError(f"Plugin manifest {field} must be a non-empty string")
@@ -217,9 +270,25 @@ def _validate_manifest(root: Path, expected_id: str, expected_repo: str) -> dict
         raise RequestValidationError("Plugin manifest repo does not match resolved repository")
     if not _TASK_DEFINITION_RE.fullmatch(manifest["task_definition_name"]):
         raise RequestValidationError("Plugin manifest task_definition_name is invalid")
+    if not _VERSION_RE.fullmatch(manifest["version"]):
+        raise RequestValidationError(
+            "Plugin manifest version must be a semantic version (MAJOR.MINOR.PATCH)"
+        )
     entry_path = _validate_entry_point(manifest["entry_point"])
     if not (root / entry_path).is_file():
         raise RequestValidationError("Plugin manifest entry_point does not exist")
+    for field in ("inputs", "outputs", "dependencies"):
+        if not _string_list(payload[field]):
+            raise RequestValidationError(
+                f"Plugin manifest {field} must be a list of non-empty strings"
+            )
+        manifest[field] = list(payload[field])
+    required_env = payload.get("required_env", [])
+    if not _valid_env_names(required_env):
+        raise RequestValidationError(
+            "Plugin manifest required_env must be a list of unique environment variable names"
+        )
+    manifest["required_env"] = list(required_env)
     return manifest
 
 
@@ -509,6 +578,7 @@ def install_plugin(
         root = _extract_archive(archive, destination)
         plugin_id = plugin_id_for_repo(repository["name"])
         manifest = _validate_manifest(root, plugin_id, repository["full_name"])
+        require_plugin_env(manifest["required_env"], RequestValidationError)
         _verify_decorated_worker(root, manifest["entry_point"], manifest["task_definition_name"])
         task_definition_name = manifest["task_definition_name"]
         new_config_text = _updated_config_text(config, raw, selected_worker, task_definition_name)
@@ -537,6 +607,11 @@ def install_plugin(
             "commit": commit,
             "task_definition_name": task_definition_name,
             "entry_point": manifest["entry_point"],
+            "version": manifest["version"],
+            "inputs": manifest["inputs"],
+            "outputs": manifest["outputs"],
+            "dependencies": manifest["dependencies"],
+            "required_env": manifest["required_env"],
         }
         updated_plugins = dict(existing_plugins)
         updated_plugins[plugin_id] = record

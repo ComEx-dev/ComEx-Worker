@@ -236,12 +236,22 @@ def test_reference_plugin_manifest_and_imports_use_only_documented_api() -> None
         Path(__file__).resolve().parents[2] / "examples" / "plugins" / "cw.plugin.dataexport"
     )
     manifest = json.loads((directory / "plugin.json").read_text(encoding="utf-8"))
-    assert set(manifest) == {"id", "repo", "task_definition_name", "entry_point"}
+    assert set(manifest) == {
+        "id",
+        "repo",
+        "task_definition_name",
+        "entry_point",
+        "version",
+        "inputs",
+        "outputs",
+        "dependencies",
+    }
     assert manifest["id"] == REFERENCE_PLUGIN_ID
     assert manifest["repo"] == f"ComEx-dev/{REFERENCE_REPO_NAME}"
     assert manifest["task_definition_name"] == "comex.data.export"
     assert {path.name for path in directory.iterdir() if path.is_file()} == {
         "plugin.json",
+        "pyproject.toml",
         "data_export.py",
         "README.md",
     }
@@ -267,6 +277,11 @@ def test_secret_is_redacted_from_logs_cli_output_and_task_result(
         "repo": "ComEx-dev/CW.Plugin.SecretProbe",
         "task_definition_name": "secret_probe",
         "entry_point": "secret_probe.py",
+        "version": "0.1.0",
+        "inputs": ["value: str"],
+        "outputs": ["result: dict"],
+        "dependencies": ["conductor-python==2.1.0"],
+        "required_env": ["COMEX_PLUGIN_TEST_SECRET"],
     }
     entry = (
         "import logging\n"

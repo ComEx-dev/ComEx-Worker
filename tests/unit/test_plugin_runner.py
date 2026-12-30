@@ -10,8 +10,10 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 
 from comex_worker.core.config import load_config
+from comex_worker.core.errors import ConfigError
 from comex_worker.core.identity import load_or_create_host_identity
 from comex_worker.plugins import runner as plugin_runner
 from comex_worker.registry.store import Registry
@@ -70,6 +72,7 @@ def _install_plugin_files(
     *,
     task: str = TASK_NAME,
     threads: int = 50,
+    required_env: list[str] | None = None,
 ) -> Path:
     config = load_config(config_path)
     plugins_dir = config.host.state_dir / "plugins"
@@ -80,6 +83,11 @@ def _install_plugin_files(
         "repo": REPO,
         "task_definition_name": task,
         "entry_point": "hello_world.py",
+        "version": "0.1.0",
+        "inputs": ["name: str"],
+        "outputs": ["result: dict"],
+        "dependencies": ["conductor-python==2.1.0"],
+        "required_env": required_env or [],
     }
     (plugin_dir / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
     (plugin_dir / "hello_world.py").write_bytes(_entry_source(task, threads))
@@ -91,6 +99,11 @@ def _install_plugin_files(
                 "commit": COMMIT,
                 "task_definition_name": task,
                 "entry_point": "hello_world.py",
+                "version": "0.1.0",
+                "inputs": ["name: str"],
+                "outputs": ["result: dict"],
+                "dependencies": ["conductor-python==2.1.0"],
+                "required_env": required_env or [],
             }
         }
     }
@@ -102,6 +115,26 @@ def _runner_env() -> dict[str, str]:
     env = dict(os.environ)
     env["PYTHONUNBUFFERED"] = "1"
     return env
+
+
+def test_runner_load_requires_declared_env(tmp_path: Path, monkeypatch: Any) -> None:
+    config_path = _api_key_config(tmp_path, "http://127.0.0.1:1/api", monkeypatch)
+    _install_plugin_files(config_path, required_env=["COMEX_PLUGIN_TEST_TOKEN"])
+    config = load_config(config_path)
+    records_dir = config.host.state_dir / "plugins"
+    record = json.loads((records_dir / "installed.json").read_text(encoding="utf-8"))["plugins"][
+        PLUGIN_ID
+    ]
+    monkeypatch.delenv("COMEX_PLUGIN_TEST_TOKEN", raising=False)
+    with pytest.raises(ConfigError) as excinfo:
+        plugin_runner.load_plugin_workers(config, record, WORKER_UUID, worker_id="dev-worker-1")
+    assert "COMEX_PLUGIN_TEST_TOKEN" in excinfo.value.message
+    assert "environment variable(s) that are not set" in excinfo.value.message
+    monkeypatch.setenv("COMEX_PLUGIN_TEST_TOKEN", "token-value-must-not-leak")
+    workers = plugin_runner.load_plugin_workers(
+        config, record, WORKER_UUID, worker_id="dev-worker-1"
+    )
+    assert workers and workers[0].task_definition_name == TASK_NAME
 
 
 def test_sdk_configuration_honors_apikey_tls_proxy_and_http1_no_redirects(

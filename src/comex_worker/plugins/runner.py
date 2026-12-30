@@ -25,7 +25,11 @@ from comex_worker.core.errors import (
 )
 from comex_worker.credentials.store import CredentialStore
 from comex_worker.observability.logging import configure_logging
-from comex_worker.plugins.install import load_installed_plugins
+from comex_worker.plugins.install import (
+    installed_plugin_required_env,
+    load_installed_plugins,
+    require_plugin_env,
+)
 from comex_worker.plugins.runtime import RuntimeAdapter, wrap_plugin_function
 from comex_worker.security.tls import build_ssl_context, resolve_ca_bundle
 
@@ -124,6 +128,7 @@ def load_plugin_workers(
     from conductor.client.automator.task_handler import _decorated_functions
     from conductor.client.worker.worker import Worker
 
+    require_plugin_env(installed_plugin_required_env(record), ConfigError)
     plugin_id = _record_text(record, "plugin_id")
     entry_point = _record_text(record, "entry_point")
     task_name = _record_text(record, "task_definition_name")
