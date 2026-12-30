@@ -1,0 +1,33 @@
+{
+  "name": "comex.sql.update",
+  "description": "Bounded SQL UPDATE on an allowlisted table, gated by the SQL policy allow_updates permission.",
+  "ownerEmail": "comex-ops@hecvncomex.com",
+  "retryCount": 0,
+  "retryLogic": "FIXED",
+  "retryDelaySeconds": 15,
+  "timeoutPolicy": "RETRY",
+  "timeoutSeconds": 120,
+  "responseTimeoutSeconds": 90,
+  "pollTimeoutSeconds": 60,
+  "concurrentExecLimit": 2,
+  "inputKeys": [
+    "request_id",
+    "correlation_id",
+    "idempotency_key",
+    "requester",
+    "resource_id",
+    "table",
+    "key",
+    "values",
+    "limits"
+  ],
+  "outputKeys": [
+    "request_id",
+    "correlation_id",
+    "resource_id",
+    "operation",
+    "table",
+    "affected_rows",
+    "duration_ms"
+  ]
+}
