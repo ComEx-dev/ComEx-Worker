@@ -5,6 +5,15 @@ a Changelog and the project uses semantic versioning.
 
 ## [Unreleased]
 
+### Fixed
+
+- Supervisor no longer crash-loops a worker that exits with a deterministic
+  config/validation code (2): it records `CRASHED`/`E_CONFIG`, stops the
+  worker's desired state, and waits for an operator to fix the environment
+  and start it again.
+- `backoff_seconds` caps the exponent before float math, so a high restart
+  count no longer raises `OverflowError` and kills the monitor/watcher loop.
+
 ## [0.5.0] - 2026-12-29
 
 ### Added

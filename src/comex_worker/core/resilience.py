@@ -18,7 +18,10 @@ def backoff_seconds(
     rng: random.Random | None = None,
 ) -> float:
     """Exponential backoff with bounded jitter. attempt is zero-based."""
-    base = min(maximum, initial * (2 ** max(0, attempt)))
+    # Cap the exponent before float math: 2 ** ~1024 overflows to inf and
+    # initial * inf raises OverflowError, killing the caller's retry loop.
+    exponent = min(max(0, attempt), 64)
+    base = min(maximum, initial * (2**exponent))
     random_source = rng or random.SystemRandom()
     return max(0.0, base * (1.0 + random_source.uniform(-jitter, jitter)))
 

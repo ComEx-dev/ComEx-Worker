@@ -112,6 +112,39 @@ def test_status_marks_process_dead_while_ready_state_reported(tmp_path: Path) ->
     assert worker["ready"] is False
 
 
+class _ConfigExitProcess:
+    returncode: int | None = None
+
+    async def wait(self) -> int:
+        self.returncode = 2
+        return 2
+
+
+async def test_supervisor_stops_retrying_config_crash(tmp_path: Path) -> None:
+    config_path = write_project(tmp_path)
+    config = load_config(config_path)
+    identity = load_or_create_host_identity(config.host.state_dir, configured_id=config.host.id)
+    supervisor = Supervisor(config, identity, config_path)
+    worker = config.workers[0]
+    supervisor.registry.ensure_worker(
+        worker.id,
+        worker_name=worker.name,
+        host_id=supervisor.host_id,
+        task_types=list(worker.task_types),
+        concurrency=worker.concurrency,
+    )
+    proc = _ConfigExitProcess()
+    supervisor._processes[worker.id] = proc
+    await supervisor._watch_worker(worker, proc, worker.concurrency)
+    assert worker.id not in supervisor._next_restart
+    assert supervisor._restart_attempts.get(worker.id, 0) == 0
+    assert supervisor.registry.get_desired_state(worker.id) == "stopped"
+    row = supervisor.registry.get_worker(worker.id)
+    assert row is not None
+    assert row["service_status"] == "CRASHED"
+    assert row["error_code"] == "E_CONFIG"
+
+
 async def test_supervisor_scale_rejects_capacity(tmp_path: Path) -> None:
     config_path = write_project(
         tmp_path,

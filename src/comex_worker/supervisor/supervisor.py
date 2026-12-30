@@ -14,6 +14,7 @@ import structlog
 from comex_worker.core.config import AppConfig, WorkerConfig, load_config
 from comex_worker.core.constants import VERSION, WorkerState
 from comex_worker.core.errors import (
+    EXIT_CODES,
     ComexError,
     ConfigError,
     ConflictError,
@@ -655,6 +656,25 @@ class Supervisor:
                         last_heartbeat=time.time(),
                     )
             logger.info("supervisor.worker_stopped", worker_id=worker_id, exit_code=code)
+        elif code == EXIT_CODES[ErrorCode.CONFIG]:
+            # Config/validation exit codes (2) are deterministic: retrying the
+            # child would crash-loop forever until an operator fixes the env.
+            self._restart_attempts.pop(worker_id, None)
+            self._next_restart.pop(worker_id, None)
+            with suppress(ComexError):
+                self.registry.set_desired_state(worker_id, "stopped")
+                self.registry.set_worker_status(
+                    worker_id,
+                    WorkerState.CRASHED.value,
+                    process_alive=False,
+                    error_code=ErrorCode.CONFIG.value,
+                )
+            logger.error(
+                "supervisor.worker_failed_permanently",
+                worker_id=worker_id,
+                exit_code=code,
+                error_code=ErrorCode.CONFIG.value,
+            )
         else:
             attempts = self._restart_attempts.get(worker_id, 0)
             delay = self._schedule_restart(worker_id)
