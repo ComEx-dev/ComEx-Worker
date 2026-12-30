@@ -1,0 +1,196 @@
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Iterable, Sequence
+from contextvars import ContextVar, Token
+from dataclasses import dataclass
+from typing import Any
+
+
+class PluginError(Exception):
+    """Safe, structured error raised by the documented plugin runtime services."""
+
+    def __init__(self, code: str, message: str, *, retryable: bool = False) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.retryable = retryable
+
+
+@dataclass(slots=True, frozen=True)
+class TaskContext:
+    plugin_id: str
+    worker_id: str
+    worker_instance_id: str
+    task_definition_name: str
+    task_id: str
+    workflow_id: str
+    idempotency_key: str
+    correlation_id: str | None = None
+
+
+@dataclass(slots=True)
+class PluginBatch:
+    columns: list[dict[str, Any]]
+    rows: list[list[Any]]
+
+
+class SecretsService:
+    def __init__(self, backend: Any) -> None:
+        self._backend = backend
+
+    def resolve(self, ref: str, *, label: str = "secret") -> str:
+        return self._backend.resolve_secret(ref, label=label)
+
+
+class ConnectorHandle:
+    def __init__(self, backend: Any, resource_id: str) -> None:
+        self._backend = backend
+        self.resource_id = resource_id
+
+    async def probe(self) -> float:
+        return await self._backend.connector_probe(self.resource_id)
+
+    async def stream(
+        self,
+        sql: str,
+        params: Sequence[Any] = (),
+        *,
+        batch_rows: int = 1000,
+        timeout_seconds: int = 120,
+    ) -> AsyncIterator[PluginBatch]:
+        async for batch in self._backend.connector_stream(
+            self.resource_id,
+            sql,
+            params,
+            batch_rows=batch_rows,
+            timeout_seconds=timeout_seconds,
+        ):
+            yield batch
+
+    async def execute(
+        self,
+        sql: str,
+        params: Sequence[Any] = (),
+        *,
+        timeout_seconds: int = 120,
+    ) -> int:
+        return await self._backend.connector_execute(
+            self.resource_id, sql, params, timeout_seconds=timeout_seconds
+        )
+
+    async def close(self) -> None:
+        await self._backend.connector_close(self.resource_id)
+
+
+class ConnectorsService:
+    def __init__(self, backend: Any) -> None:
+        self._backend = backend
+
+    async def open(self, resource_id: str) -> ConnectorHandle:
+        await self._backend.validate_connector(resource_id)
+        return ConnectorHandle(self._backend, resource_id)
+
+
+class StorageService:
+    def __init__(self, backend: Any) -> None:
+        self._backend = backend
+
+    def describe(self, destination_id: str) -> dict[str, Any]:
+        return self._backend.describe_storage(destination_id)
+
+    async def write_bytes(
+        self,
+        destination_id: str,
+        object_key: str,
+        data: bytes,
+        *,
+        format_name: str = "jsonl",
+        sha256: str | None = None,
+    ) -> str:
+        return await self._backend.write_storage_bytes(
+            destination_id,
+            object_key,
+            data,
+            format_name=format_name,
+            sha256=sha256,
+        )
+
+
+class ArtifactsService:
+    def __init__(self, backend: Any) -> None:
+        self._backend = backend
+
+    async def get(self, artifact_id: str) -> dict[str, Any]:
+        return await self._backend.artifact_manifest(artifact_id)
+
+    async def read_batches(
+        self, artifact_id: str, *, batch_rows: int = 1000
+    ) -> AsyncIterator[PluginBatch]:
+        async for batch in self._backend.artifact_batches(artifact_id, batch_rows=batch_rows):
+            yield batch
+
+    async def write(
+        self,
+        *,
+        task_type: str,
+        idempotency_key: str,
+        destination_id: str,
+        format_name: str,
+        compression: str = "none",
+        batches: AsyncIterator[PluginBatch] | Iterable[PluginBatch],
+        resource_id: str | None = None,
+        manifest_fields: dict[str, Any] | None = None,
+        ttl_seconds: int | None = None,
+        limits: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return await self._backend.write_artifact(
+            task_type=task_type,
+            idempotency_key=idempotency_key,
+            destination_id=destination_id,
+            format_name=format_name,
+            compression=compression,
+            batches=batches,
+            resource_id=resource_id,
+            manifest_fields=manifest_fields,
+            ttl_seconds=ttl_seconds,
+            limits=limits,
+        )
+
+
+class ResultService:
+    def __init__(self, backend: Any) -> None:
+        self._backend = backend
+
+    def report(self, output: dict[str, Any]) -> dict[str, Any]:
+        return self._backend.report_result(output)
+
+
+class PluginRuntime:
+    def __init__(self, backend: Any, context: TaskContext) -> None:
+        self.context = context
+        self.secrets = SecretsService(backend)
+        self.connectors = ConnectorsService(backend)
+        self.storage = StorageService(backend)
+        self.artifacts = ArtifactsService(backend)
+        self.result = ResultService(backend)
+
+
+_runtime_var: ContextVar[PluginRuntime | None] = ContextVar("comex_plugin_runtime", default=None)
+
+
+def get_runtime() -> PluginRuntime:
+    runtime = _runtime_var.get()
+    if runtime is None:
+        raise PluginError(
+            "NO_RUNTIME_CONTEXT",
+            "Plugin runtime is only available inside a plugin task invocation",
+        )
+    return runtime
+
+
+def _bind_runtime(runtime: PluginRuntime) -> Token[PluginRuntime | None]:
+    return _runtime_var.set(runtime)
+
+
+def _reset_runtime(token: Token[PluginRuntime | None]) -> None:
+    _runtime_var.reset(token)

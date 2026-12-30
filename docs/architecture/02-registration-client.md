@@ -136,8 +136,12 @@ contract §2, §10. User code is a lookup handle, not an authorization secret. [
 
 `name` 1-128 chars; `hostname` 1-255 self-reported; `platform` enum
 `windows|linux|darwin|docker`; `worker_version` SemVer; `requested_task_types`
-1-16 unique `^[a-z][a-z0-9_]{0,63}$`, each in the approved task-type catalog
-(unknown -> 400 `UNKNOWN_TASK_TYPE`). Additional fields rejected. [V] contract §3.
+1-16 unique `^[a-z][a-z0-9_.]{0,63}$`, each present in the live Conductor
+task-definition catalog read by Worker Management (unknown -> 400
+`UNKNOWN_TASK_TYPE`; old built-in names need a plugin or retained template
+definition). Worker config and enrollment emit only explicitly configured or
+installed task types, never the removed six legacy defaults. Additional fields
+rejected. [V] contract §3.
 Docker containers must report `platform: docker` explicitly (platform enum maps
 Docker containers to `docker`, not host-detected `linux`). [V] contract / [P]
 Each local `workers[]` entry enrolls separately (request `name` distinguishes
@@ -467,11 +471,10 @@ Target tests (mock registration server, no live platform dependency): [P]
 3. Resolved by ADR-0010: adoption is hot reload at the next credentialed
    request; default stores need no restart, static read-only mounts require
    operator replacement + service/container restart. [V]
-4. Task-type catalog source and requested-task-type trimming rules; naming is
-   resolved to the dotted set `comex.sql.healthcheck`, `comex.sql.query`,
-   `comex.sql.extract`, `comex.sql.procedure`, `comex.data.transform`,
-   `comex.data.export`, `comex.worker.healthcheck` (legacy `comex_sql_probe`
-   historical only). [V] naming / [O] catalog source.
+4. ~~Task-type catalog source~~ — **Resolved:** Worker Management reads the live
+   Conductor task-definition catalog (`GET /api/metadata/taskdefs`) and worker
+   config accepts any valid identifier `^[a-z][a-z0-9_.]{0,63}$`; the three
+   retained template types remain definitions, not a worker allowlist. [V]
 5. Library/algorithm for zeroizing device secret in Python memory (best effort).
    [O]
 6. Headless/CI registration beyond the 600 s window (no device-secret

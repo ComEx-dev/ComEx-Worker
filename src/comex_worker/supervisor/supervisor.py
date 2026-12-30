@@ -77,6 +77,12 @@ class Supervisor:
         self._restart_attempts: dict[str, int] = {}
         self._expected_stop: set[str] = set()
         self._action_locks: dict[str, asyncio.Lock] = {}
+        self._plugin_processes: dict[tuple[str, str], asyncio.subprocess.Process] = {}
+        self._plugin_watchers: dict[tuple[str, str], asyncio.Task[None]] = {}
+        self._plugin_started_at: dict[tuple[str, str], float] = {}
+        self._plugin_next_restart: dict[tuple[str, str], float] = {}
+        self._plugin_restart_attempts: dict[tuple[str, str], int] = {}
+        self._plugin_expected_stop: set[tuple[str, str]] = set()
         self._stopping = False
         self._shutdown_started = False
         self._credential_loader = credential_loader or (
@@ -266,22 +272,33 @@ class Supervisor:
 
     async def _stop_all_processes(self) -> None:
         items = list(self._processes.items())
-        if not items:
+        plugin_items = list(self._plugin_processes.items())
+        if not items and not plugin_items:
             return
         for worker_id, proc in items:
             if proc.returncode is None:
                 self._expected_stop.add(worker_id)
                 await self._send_control(proc, "STOP")
+        for key, proc in plugin_items:
+            if proc.returncode is None:
+                self._plugin_expected_stop.add(key)
+                await self._send_control(proc, "STOP")
         deadline = time.monotonic() + self.config.supervisor.shutdown_timeout_seconds + 5.0
         while time.monotonic() < deadline:
-            if all(proc.returncode is not None for _worker_id, proc in items):
+            if all(proc.returncode is not None for _worker_id, proc in items) and all(
+                proc.returncode is not None for _key, proc in plugin_items
+            ):
                 break
             await asyncio.sleep(0.1)
         for worker_id, proc in items:
             if proc.returncode is None:
                 self._expected_stop.add(worker_id)
                 await self._terminate(proc)
-        watchers = list(self._watchers.values())
+        for key, proc in plugin_items:
+            if proc.returncode is None:
+                self._plugin_expected_stop.add(key)
+                await self._terminate(proc)
+        watchers = list(self._watchers.values()) + list(self._plugin_watchers.values())
         if watchers:
             with suppress(Exception):
                 await asyncio.wait_for(
@@ -332,6 +349,219 @@ class Supervisor:
             self._action_locks[worker_id] = lock
         return lock
 
+    def _installed_plugin_records(self) -> dict[str, dict[str, Any]]:
+        from comex_worker.plugins.install import load_installed_plugins
+
+        try:
+            return load_installed_plugins(self.config.host.state_dir)
+        except ComexError as exc:
+            logger.warning("supervisor.plugin_records_unavailable", error_code=exc.code.value)
+            return {}
+
+    def _plugin_assignments(self, worker: WorkerConfig) -> list[tuple[str, dict[str, Any]]]:
+        return [
+            (plugin_id, record)
+            for plugin_id, record in self._installed_plugin_records().items()
+            if record.get("task_definition_name") in worker.task_types
+        ]
+
+    def _schedule_plugin_restart(self, key: tuple[str, str]) -> float:
+        attempts = self._plugin_restart_attempts.get(key, 0)
+        delay = backoff_seconds(
+            attempts,
+            initial=self.config.supervisor.restart_initial_seconds,
+            maximum=self.config.supervisor.restart_max_seconds,
+            jitter=0.2,
+        )
+        self._plugin_restart_attempts[key] = attempts + 1
+        self._plugin_next_restart[key] = time.monotonic() + delay
+        return delay
+
+    async def _spawn_plugin_runner(
+        self, worker: WorkerConfig, plugin_id: str, record: dict[str, Any]
+    ) -> None:
+        key = (worker.id, plugin_id)
+        proc = self._plugin_processes.get(key)
+        if proc is not None and proc.returncode is None:
+            return
+        command = [
+            sys.executable,
+            "-m",
+            "comex_worker.plugins.runner",
+            str(self.config_path),
+            "--worker-id",
+            worker.id,
+            "--plugin-id",
+            plugin_id,
+            "--stdin-control",
+        ]
+        log_file = worker_log_file(self.config.logging.file, f"{worker.id}-plugin-{plugin_id}")
+        if log_file is not None:
+            command.extend(["--log-file", str(log_file)])
+        env = dict(os.environ)
+        env["PYTHONUNBUFFERED"] = "1"
+        proc = await asyncio.create_subprocess_exec(
+            *command,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=None,
+            stderr=None,
+            env=env,
+            cwd=str(self.config_path.parent),
+        )
+        self._plugin_processes[key] = proc
+        self._plugin_started_at[key] = time.monotonic()
+        self._plugin_expected_stop.discard(key)
+        watcher = asyncio.create_task(self._watch_plugin_runner(worker, plugin_id, proc))
+        self._plugin_watchers[key] = watcher
+        logger.info(
+            "supervisor.plugin_runner_spawned",
+            worker_id=worker.id,
+            plugin_id=plugin_id,
+            task_definition_name=record.get("task_definition_name"),
+            pid=proc.pid,
+        )
+
+    async def _spawn_worker_plugins(self, worker: WorkerConfig) -> None:
+        for plugin_id, record in self._plugin_assignments(worker):
+            key = (worker.id, plugin_id)
+            if key in self._plugin_processes:
+                continue
+            try:
+                await self._spawn_plugin_runner(worker, plugin_id, record)
+            except Exception as exc:
+                delay = self._schedule_plugin_restart(key)
+                logger.error(
+                    "supervisor.plugin_runner_spawn_failed",
+                    worker_id=worker.id,
+                    plugin_id=plugin_id,
+                    error_type=type(exc).__name__,
+                    retry_delay_seconds=round(delay, 3),
+                )
+
+    async def _watch_plugin_runner(
+        self,
+        worker: WorkerConfig,
+        plugin_id: str,
+        proc: asyncio.subprocess.Process,
+    ) -> None:
+        key = (worker.id, plugin_id)
+        try:
+            code = await proc.wait()
+        except asyncio.CancelledError:
+            with suppress(Exception):
+                if self._plugin_processes.get(key) is proc:
+                    self._plugin_processes.pop(key, None)
+                self._plugin_watchers.pop(key, None)
+            raise
+        if self._plugin_processes.get(key) is proc:
+            self._plugin_processes.pop(key, None)
+        self._plugin_started_at.pop(key, None)
+        current_worker = next((item for item in self.config.workers if item.id == worker.id), None)
+        assigned = current_worker is not None and plugin_id in {
+            item_id for item_id, _record in self._plugin_assignments(current_worker)
+        }
+        expected = (
+            self._stopping
+            or key in self._plugin_expected_stop
+            or self.registry.get_desired_state(worker.id) != "running"
+            or not assigned
+        )
+        self._plugin_expected_stop.discard(key)
+        if expected:
+            self._plugin_restart_attempts.pop(key, None)
+            self._plugin_next_restart.pop(key, None)
+            logger.info(
+                "supervisor.plugin_runner_stopped",
+                worker_id=worker.id,
+                plugin_id=plugin_id,
+                exit_code=code,
+            )
+        else:
+            attempts = self._plugin_restart_attempts.get(key, 0)
+            delay = self._schedule_plugin_restart(key)
+            logger.error(
+                "supervisor.plugin_runner_crashed",
+                worker_id=worker.id,
+                plugin_id=plugin_id,
+                exit_code=code,
+                restart_delay_seconds=round(delay, 3),
+                restart_attempt=attempts + 1,
+            )
+        self._plugin_watchers.pop(key, None)
+        self._notify_heartbeat()
+
+    async def _ensure_plugin_runners(self) -> None:
+        records = self._installed_plugin_records()
+        assigned: dict[tuple[str, str], tuple[WorkerConfig, dict[str, Any]]] = {}
+        for worker in self.config.workers:
+            for plugin_id, record in records.items():
+                if record.get("task_definition_name") in worker.task_types:
+                    assigned[(worker.id, plugin_id)] = (worker, record)
+        for key, (worker, record) in assigned.items():
+            if self._stopping:
+                return
+            if self.registry.get_desired_state(worker.id) != "running":
+                continue
+            if key in self._plugin_processes:
+                continue
+            if time.monotonic() < self._plugin_next_restart.get(key, 0.0):
+                continue
+            async with self._action_lock(worker.id):
+                if key in self._plugin_processes:
+                    continue
+                if self.registry.get_desired_state(worker.id) != "running":
+                    continue
+                try:
+                    await self._spawn_plugin_runner(worker, key[1], record)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    delay = self._schedule_plugin_restart(key)
+                    logger.error(
+                        "supervisor.plugin_runner_spawn_failed",
+                        worker_id=worker.id,
+                        plugin_id=key[1],
+                        error_type=type(exc).__name__,
+                        retry_delay_seconds=round(delay, 3),
+                    )
+        for key, proc in list(self._plugin_processes.items()):
+            if key in assigned or proc.returncode is not None:
+                continue
+            self._plugin_expected_stop.add(key)
+            await self._send_control(proc, "STOP")
+
+    async def _stop_worker_plugin_runners(self, worker_id: str, *, command: str) -> None:
+        keys = [key for key in self._plugin_processes if key[0] == worker_id]
+        if not keys:
+            return
+        for key in keys:
+            proc = self._plugin_processes.get(key)
+            if proc is not None and proc.returncode is None:
+                self._plugin_expected_stop.add(key)
+                await self._send_control(proc, command)
+        deadline = time.monotonic() + self.config.supervisor.shutdown_timeout_seconds + 5.0
+        while time.monotonic() < deadline:
+            if all(
+                (self._plugin_processes.get(key) is None)
+                or self._plugin_processes[key].returncode is not None
+                for key in keys
+            ):
+                break
+            await asyncio.sleep(0.1)
+        for key in keys:
+            proc = self._plugin_processes.get(key)
+            if proc is not None and proc.returncode is None:
+                self._plugin_expected_stop.add(key)
+                await self._terminate(proc)
+        for key in keys:
+            watcher = self._plugin_watchers.get(key)
+            if watcher is not None:
+                with suppress(Exception):
+                    await asyncio.gather(watcher, return_exceptions=True)
+            self._plugin_restart_attempts.pop(key, None)
+            self._plugin_next_restart.pop(key, None)
+            self._plugin_expected_stop.discard(key)
+
     async def _spawn_worker(self, worker: WorkerConfig) -> None:
         effective = self._effective_concurrency(worker)
         self.registry.ensure_worker(
@@ -373,6 +603,7 @@ class Supervisor:
         self.registry.prepare_worker_launch(worker.id, pid=proc.pid, concurrency=effective)
         watcher = asyncio.create_task(self._watch_worker(worker, proc, effective))
         self._watchers[worker.id] = watcher
+        await self._spawn_worker_plugins(worker)
         self._notify_heartbeat()
         logger.info(
             "supervisor.worker_spawned",
@@ -453,6 +684,7 @@ class Supervisor:
                 self._mark_stale_workers()
                 self._reset_stable_attempts()
                 await self._ensure_workers()
+                await self._ensure_plugin_runners()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -520,6 +752,19 @@ class Supervisor:
                 self._restart_attempts[worker_id] = 0
                 self._next_restart.pop(worker_id, None)
                 logger.info("supervisor.worker_stable", worker_id=worker_id)
+        for key, started in list(self._plugin_started_at.items()):
+            if (
+                self._plugin_restart_attempts.get(key, 0)
+                and key in self._plugin_processes
+                and now - started >= self.config.supervisor.stable_seconds
+            ):
+                self._plugin_restart_attempts[key] = 0
+                self._plugin_next_restart.pop(key, None)
+                logger.info(
+                    "supervisor.plugin_runner_stable",
+                    worker_id=key[0],
+                    plugin_id=key[1],
+                )
 
     async def _ensure_workers(self) -> None:
         for worker in self.config.workers:
@@ -629,6 +874,7 @@ class Supervisor:
             if not exited:
                 await self._terminate(proc)
         await self._await_watcher(worker.id)
+        await self._stop_worker_plugin_runners(worker.id, command=command)
         if worker.id not in self._processes:
             with suppress(ComexError):
                 self.registry.set_worker_status(

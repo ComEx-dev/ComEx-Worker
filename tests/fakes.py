@@ -112,9 +112,35 @@ class _FakeHandler(BaseHTTPRequestHandler):
             return None
         return data if isinstance(data, dict) else None
 
+    def _record(self, path: str) -> None:
+        self.fake.request_paths.append(path)
+        self.fake.request_api_keys.append((path, self.headers.get("apikey", "")))
+
     def do_GET(self) -> None:
         parts = urlsplit(self.path)
-        self.fake.request_paths.append(parts.path)
+        self._record(parts.path)
+        if parts.path.startswith("/api/metadata/taskdefs/"):
+            if not self._auth_ok():
+                self.fake.auth_challenges += 1
+                self._challenge()
+                return
+            if not self.fake.allow_auth:
+                self._send(401, "Unauthorized", content_type="text/plain")
+                return
+            if self.fake.metadata_read_status is not None:
+                self._send(
+                    self.fake.metadata_read_status,
+                    {"error": {"code": "UPSTREAM_ERROR"}},
+                )
+                return
+            name = unquote(parts.path.rsplit("/", 1)[-1])
+            with self.fake.lock:
+                doc = self.fake.task_defs.get(name)
+            if doc is None:
+                self._send(404, {"code": "TASK_TYPE_NOT_FOUND"})
+                return
+            self._send(200, doc)
+            return
         if parts.path.startswith("/api/tasks/poll/batch/"):
             if not self._auth_ok():
                 self.fake.auth_challenges += 1
@@ -142,9 +168,21 @@ class _FakeHandler(BaseHTTPRequestHandler):
                     del delay
                 else:
                     task_type = unquote(parts.path.rsplit("/", 1)[-1])
+                    if task_type in self.fake.blocked_poll_task_types:
+                        self._send(
+                            403,
+                            {
+                                "error": {
+                                    "code": "TASK_TYPE_NOT_ALLOWED",
+                                    "message": "Task type is not allowed",
+                                }
+                            },
+                        )
+                        return
                     query = parse_qs(parts.query)
                     count = int(query.get("count", ["1"])[0])
                     self.fake.worker_ids.add(query.get("workerid", [""])[0])
+                    self.fake.poll_counts.append(count)
                     if count <= 0:
                         status, payload = 200, []
                     else:
@@ -168,7 +206,39 @@ class _FakeHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parts = urlsplit(self.path)
-        self.fake.request_paths.append(parts.path)
+        self._record(parts.path)
+        if parts.path == "/api/metadata/taskdefs":
+            if not self._auth_ok():
+                self.fake.auth_challenges += 1
+                self._challenge()
+                return
+            if not self.fake.allow_auth:
+                self._send(401, "Unauthorized", content_type="text/plain")
+                return
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            raw = self.rfile.read(length) if length else b""
+            try:
+                body = json.loads(raw)
+            except ValueError:
+                self._send(400, {"code": "INVALID_INPUT"})
+                return
+            if not isinstance(body, list) or not body:
+                self._send(400, {"code": "INVALID_INPUT"})
+                return
+            if self.fake.metadata_status is not None:
+                self._send(self.fake.metadata_status, {"error": {"code": "UPSTREAM_ERROR"}})
+                return
+            stored: list[dict[str, Any]] = []
+            with self.fake.lock:
+                for item in body:
+                    if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+                        self._send(400, {"code": "INVALID_INPUT"})
+                        return
+                    self.fake.task_defs[item["name"]] = item
+                    stored.append(item)
+                self.fake.metadata_writes.append({"method": "POST", "items": stored})
+            self._send(200, stored)
+            return
         if parts.path not in {
             "/api/tasks/update-v2",
             "/api/tasks",
@@ -233,6 +303,31 @@ class _FakeHandler(BaseHTTPRequestHandler):
             else:
                 self._send(204, None)
 
+    def do_PUT(self) -> None:
+        parts = urlsplit(self.path)
+        self._record(parts.path)
+        if parts.path != "/api/metadata/taskdefs":
+            self._send(404, {"error": "not found"})
+            return
+        if not self._auth_ok():
+            self.fake.auth_challenges += 1
+            self._challenge()
+            return
+        if not self.fake.allow_auth:
+            self._send(401, "Unauthorized", content_type="text/plain")
+            return
+        payload = self._read_json()
+        if payload is None or not isinstance(payload.get("name"), str):
+            self._send(400, {"code": "INVALID_INPUT"})
+            return
+        if self.fake.metadata_status is not None:
+            self._send(self.fake.metadata_status, {"error": {"code": "UPSTREAM_ERROR"}})
+            return
+        with self.fake.lock:
+            self.fake.task_defs[payload["name"]] = payload
+            self.fake.metadata_writes.append({"method": "PUT", "items": [payload]})
+        self._send(200, payload)
+
 
 class FakeConductor:
     """In-memory Conductor gateway used only for local tests and benchmarks."""
@@ -255,6 +350,12 @@ class FakeConductor:
         self.results: dict[str, list[dict[str, Any]]] = {}
         self.update_statuses: list[str] = []
         self.worker_ids: set[str] = set()
+        self.task_defs: dict[str, dict[str, Any]] = {}
+        self.metadata_writes: list[dict[str, Any]] = []
+        self.metadata_status: int | None = None
+        self.metadata_read_status: int | None = None
+        self.request_api_keys: list[tuple[str, str]] = []
+        self.poll_counts: list[int] = []
         self.auth_challenges = 0
         self.fail_polls = 0
         self.fail_updates = 0
@@ -269,6 +370,7 @@ class FakeConductor:
         self.delay_polls = 0
         self.allow_auth = True
         self.poll_status: int | None = None
+        self.blocked_poll_task_types: set[str] = set()
         self.update_status: int | None = None
         self.last_poll_started = threading.Event()
         self.release_poll = threading.Event()

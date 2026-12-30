@@ -43,6 +43,7 @@ def dev_config(
     environment: str = "development",
     worker_id: str | None = None,
     worker_name: str | None = None,
+    task_types: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     state_dir = (root / "state").resolve()
     queries_dir = (root / "queries").resolve()
@@ -53,7 +54,7 @@ def dev_config(
     configured_worker_id = worker_id or default_id
     configured_worker_name = worker_name or (configured_worker_id if worker_id else default_name)
     supervisor_defaults = SupervisorConfig()
-    return {
+    config: dict[str, Any] = {
         "schema_version": 1,
         "host": {
             "id": identity.host_id,
@@ -144,25 +145,6 @@ def dev_config(
                 }
             ]
         },
-        "workers": [
-            {
-                "id": configured_worker_id,
-                "name": configured_worker_name,
-                "task_types": [
-                    "comex.sql.query",
-                    "comex.sql.extract",
-                    "comex.sql.healthcheck",
-                    "comex.data.transform",
-                    "comex.data.export",
-                    "comex.worker.healthcheck",
-                ],
-                "concurrency": 2,
-                "poll_interval_ms": 500,
-                "max_poll_interval_ms": 10_000,
-                "resources": ["demo-sales"],
-                "policies": {"demo-sales": "demo-read"},
-            }
-        ],
         "logging": {
             "level": "INFO",
             "file": str((log_dir / "comex-worker.log").resolve()),
@@ -176,6 +158,20 @@ def dev_config(
             "sample_ratio": 0.1,
         },
     }
+    if task_types:
+        config["workers"] = [
+            {
+                "id": configured_worker_id,
+                "name": configured_worker_name,
+                "task_types": list(task_types),
+                "concurrency": 2,
+                "poll_interval_ms": 500,
+                "max_poll_interval_ms": 10_000,
+                "resources": ["demo-sales"],
+                "policies": {"demo-sales": "demo-read"},
+            }
+        ]
+    return config
 
 
 def dev_template() -> dict[str, Any]:
@@ -252,7 +248,7 @@ def init_project(*, force: bool = False) -> dict[str, Any]:
         "host_id": config["host"]["id"],
         "environment": config["host"]["environment"],
         "next_steps": [
-            "Run: comex-worker register --name <worker name>",
+            "Configure workers[].task_types or install a plugin, then: comex-worker register --name <worker name>",
             "Run: comex-worker config validate",
             "Run: comex-worker doctor --offline",
         ],

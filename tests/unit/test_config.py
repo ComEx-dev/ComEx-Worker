@@ -70,7 +70,7 @@ def test_unknown_env_fields_rejected(tmp_path: Path) -> None:
 
 
 def test_production_requires_https_and_keeps_verification(tmp_path: Path) -> None:
-    raw = dev_config(tmp_path)
+    raw = dev_config(tmp_path, task_types=("comex.sql.query",))
     raw["host"]["environment"] = "production"
     raw["resources"] = {
         "sales-db": {
@@ -148,11 +148,11 @@ def test_conductor_config_validation(
 
 
 def test_capacity_limits_are_enforced_at_config_load(tmp_path: Path) -> None:
-    raw = dev_config(tmp_path)
+    raw = dev_config(tmp_path, task_types=("comex.sql.query",))
     raw["supervisor"]["max_concurrent_tasks"] = 1
     with pytest.raises(ConfigError, match="concurrency exceeds"):
         load_config(_write_raw(tmp_path, raw))
-    raw = dev_config(tmp_path)
+    raw = dev_config(tmp_path, task_types=("comex.sql.query",))
     raw["supervisor"]["max_sql_connections"] = 3
     with pytest.raises(ConfigError, match="connection pools"):
         load_config(_write_raw(tmp_path, raw))
@@ -163,7 +163,7 @@ def test_capacity_limits_are_enforced_at_config_load(tmp_path: Path) -> None:
 
 
 def test_scaffold_worker_cap_accepts_eight_and_rejects_nine(tmp_path: Path) -> None:
-    raw = dev_config(tmp_path)
+    raw = dev_config(tmp_path, task_types=("comex.sql.query",))
     workers = [
         {**raw["workers"][0], "id": f"sales-worker-{i}", "name": f"Sales Worker {i}"}
         for i in range(1, 10)
@@ -176,12 +176,20 @@ def test_scaffold_worker_cap_accepts_eight_and_rejects_nine(tmp_path: Path) -> N
         load_config(_write_raw(tmp_path, raw))
 
 
-def test_worker_unknown_task_type_and_policy_mismatch_rejected(tmp_path: Path) -> None:
-    raw = dev_config(tmp_path)
+def test_worker_task_types_accept_plugin_identifiers_and_reject_invalid_syntax(
+    tmp_path: Path,
+) -> None:
+    raw = dev_config(tmp_path, task_types=("hello_work", "comex.plugin.custom_task"))
+    config = load_config(_write_raw(tmp_path, raw))
+    assert config.workers[0].task_types == ["hello_work", "comex.plugin.custom_task"]
+    raw = dev_config(tmp_path, task_types=("comex.sql.query",))
     raw["workers"][0]["task_types"].append("comex.unknown.task")
-    with pytest.raises(ConfigError, match="unknown task type"):
+    assert load_config(_write_raw(tmp_path, raw)).workers[0].task_types[-1] == "comex.unknown.task"
+    raw = dev_config(tmp_path, task_types=("comex.sql.query",))
+    raw["workers"][0]["task_types"].append("Bad-Type")
+    with pytest.raises(ConfigError, match="invalid task type"):
         load_config(_write_raw(tmp_path, raw))
-    raw = dev_config(tmp_path)
+    raw = dev_config(tmp_path, task_types=("comex.sql.query",))
     raw["workers"][0]["policies"] = {"demo-sales": "missing-policy"}
     with pytest.raises(ConfigError, match="unknown policy"):
         load_config(_write_raw(tmp_path, raw))

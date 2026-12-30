@@ -18,7 +18,7 @@ and does not claim target implementation is done.
 | Poll caps | Config enforces timeout 0-5000 ms, count=available (can exceed 10) [V] | Adapter caps timeout 0-5000, count 0..10 default (400 if exceeded, no clamp); worker clamps count <=10; empty 200 `[]` [V] contract | **Breaking for concurrency >10**; worker must clamp count |
 | TaskResult | Fields/statuses per inspected TaskResult; outbox v1 [V] | Adapter accepts optional `logs` (<=16384 bytes) and optional `supportsCancellation` (pass-through), rejects `externalOutputPayloadStoragePath`/`subWorkflowId`/unknown fields (400), `outputData` <=65536 bytes (413), update body 131072 bytes, ownership/lease 403/409, duplicate terminal v2 409 / v1 200 no-op; ambiguous v2 response not blindly retried (v1 outbox) [V] contract | Compatible fields but stricter; new error handling; outbox must stay v1; inline cap enforced at 65536 bytes |
 | CLI | Nested commands; `worker register` local; no top-level start/stop/restart/status/list/register/unregister [V] | Top-level `register/start/stop/restart/status/list/doctor/unregister` [V] | **Additive + conflict**; map/rename `worker register` |
-| Task types | 7 dotted `comex.*` types [V] | Target catalog is the dotted set `comex.sql.healthcheck`, `comex.sql.query`, `comex.sql.extract`, `comex.sql.procedure`, `comex.data.transform`, `comex.data.export`, `comex.worker.healthcheck`; legacy `comex_sql_probe` historical only [V] | Naming resolved to dotted types; catalog source open |
+| Task types | 7 dotted `comex.*` types [V] | Live Conductor task-definition catalog (`GET /api/metadata/taskdefs`) is the source of truth; worker config accepts any valid identifier `^[a-z][a-z0-9_.]{0,63}$`; retained template types `comex.sql.healthcheck`, `comex.sql.query`, `comex.worker.healthcheck`; legacy `comex_sql_probe` historical only [V] | Worker allowlist removed; catalog source resolved to live Conductor metadata |
 | Conductor base URL | Must end `/api` (example `https://worker.hecvncomex.com/api`) [V] | Fixed worker env config: `CONDUCTOR_SERVER_URL=https://worker.hecvncomex.com/api`, `WORKER_MANAGEMENT_URL=https://conductor.hecvncomex.com/workers`, `WORKER_REGISTRATION_URL=https://worker.hecvncomex.com/registration`, `WORKER_HEARTBEAT_URL=https://worker.hecvncomex.com/heartbeat/v1`; worker validates canonical values. Platform `WM_WORKER_BASE_URL`/`WM_PUBLIC_BASE_URL` are Worker Management server config generating exchange response URLs/`verification_uri` and must agree; not worker env, no runtime derivation [V] v3 §10 / C-16 | Compatible |
 | Zscaler/transport | HTTP/1.1, verify true, no redirects, proxy/CA env or config [V] | Preserve; renew root CA; 443 outbound; never disable TLS [V] | Compatible; must preserve in new clients |
 | Config schema | `schema_version: 1`, `extra="forbid"`, `conductor.username/password_ref` required [V] | New auth/registration/credential fields [P] | **Migration required**; propose `schema_version: 2` (open) |
@@ -93,7 +93,7 @@ distinguish implemented vs target and call out the gap above. [V]
   migration window (either additive optional fields or explicit migration to v2
   with validation error guiding conversion). Decision open. [P]/[O]
 - Existing SQL/task payload contracts are unchanged by the transport/auth
-  change; task type catalog naming is open. [V]/[O]
+  change; task-type catalog source resolved to live Conductor metadata. [V]
 - Existing docs remain authoritative for implemented behavior until code lands;
   README should be updated when target features ship (not in this docs-only
   phase). [P]
@@ -121,7 +121,8 @@ See [integration-validation.md](integration-validation.md) and
    adapter validation open. [O]/[P]
 3. Contract 1.0.0 (pinned baseline) defines headers/fields/status codes; task
    type naming resolved to the dotted `comex.*` set (legacy `comex_sql_probe`
-   historical only); catalog source/subset approval remains open. [V]/[O]
+   historical only); catalog source is live Conductor metadata and delegation
+   supports `*` or an explicit subset. [V]
 4. Basic migration mode scope/removal and config schema version. [O]
 5. Local instance/task-entry IDs vs server-issued worker IDs/config shape;
    identity unit resolved: one enrolled identity + API key per worker;

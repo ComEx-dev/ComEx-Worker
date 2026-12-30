@@ -1,0 +1,617 @@
+from __future__ import annotations
+
+import io
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+import zipfile
+from contextlib import suppress
+from pathlib import Path, PurePosixPath
+from typing import Any
+from urllib.parse import quote
+
+import httpx
+import yaml
+from pydantic import ValidationError
+
+from comex_worker.core.config import (
+    AppConfig,
+    expand_env,
+    format_validation_error,
+    load_config,
+)
+from comex_worker.core.errors import (
+    ConfigError,
+    ConflictError,
+    NetworkError,
+    NotFoundError,
+    RequestValidationError,
+    WorkerRuntimeError,
+)
+from comex_worker.plugins.scaffold import parse_repo, plugin_id_for_repo
+
+GITHUB_API_URL = "https://api.github.com"
+DEFAULT_PLUGIN_ORG = "ComEx-dev"
+PLUGIN_RECORD_FILENAME = "installed.json"
+
+_REPO_PART_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+_TASK_DEFINITION_RE = re.compile(r"^[a-z][a-z0-9_.]{0,63}$")
+_TASK_PROBE_MARKER = "__COMEX_PLUGIN_TASKS__"
+_TASK_PROBE_SCRIPT = (
+    "import importlib.util, json, sys\n"
+    "from conductor.client.automator.task_handler import _decorated_functions\n"
+    "spec = importlib.util.spec_from_file_location('comex_plugin_entry', sys.argv[1])\n"
+    "module = importlib.util.module_from_spec(spec)\n"
+    "sys.modules['comex_plugin_entry'] = module\n"
+    "spec.loader.exec_module(module)\n"
+    "records = [\n"
+    "    {'name': name, 'register_task_def': bool(record.get('register_task_def', False))}\n"
+    "    for (name, _domain), record in _decorated_functions.items()\n"
+    "]\n"
+    "print('__COMEX_PLUGIN_TASKS__' + json.dumps(records))\n"
+)
+
+
+def _reference_parts(reference: str) -> tuple[str, str]:
+    raw = reference.strip()
+    if not raw:
+        raise RequestValidationError("Plugin repository or plugin id is required")
+    if "/" in raw or "://" in raw or raw.startswith("git@github.com:"):
+        return parse_repo(raw)
+    if not _REPO_PART_RE.fullmatch(raw) or raw in {".", ".."}:
+        raise RequestValidationError("Plugin id contains unsupported characters")
+    return DEFAULT_PLUGIN_ORG, raw
+
+
+def _github_get(client: httpx.Client, path: str) -> httpx.Response:
+    try:
+        response = client.get(path)
+    except httpx.HTTPError as exc:
+        raise NetworkError("GitHub API request failed") from exc
+    if response.status_code == 404:
+        raise NotFoundError("GitHub repository or plugin resource was not found")
+    if response.status_code >= 400:
+        raise NetworkError(f"GitHub API request failed with status {response.status_code}")
+    return response
+
+
+def _github_json(response: httpx.Response) -> Any:
+    try:
+        return response.json()
+    except ValueError as exc:
+        raise NetworkError("GitHub API returned invalid JSON") from exc
+
+
+def _resolve_repository(client: httpx.Client, owner: str, name: str) -> dict[str, str]:
+    response = _github_get(client, f"/repos/{owner}/{name}")
+    payload = _github_json(response)
+    if not isinstance(payload, dict):
+        raise NetworkError("GitHub repository metadata is invalid")
+    full_name = payload.get("full_name")
+    repo_name = payload.get("name")
+    default_branch = payload.get("default_branch")
+    if (
+        not isinstance(full_name, str)
+        or not isinstance(repo_name, str)
+        or not isinstance(default_branch, str)
+        or not full_name
+        or not repo_name
+        or not default_branch
+    ):
+        raise NetworkError("GitHub repository metadata is incomplete")
+    parts = full_name.split("/")
+    if len(parts) != 2 or parts[1] != repo_name:
+        raise NetworkError("GitHub repository metadata is invalid")
+    if payload.get("private") is True:
+        raise RequestValidationError("Plugin repository must be public")
+    return {"full_name": full_name, "name": repo_name, "default_branch": default_branch}
+
+
+def _fetch_commit(client: httpx.Client, repository: dict[str, str]) -> str:
+    branch = quote(repository["default_branch"], safe="/")
+    response = _github_get(client, f"/repos/{repository['full_name']}/commits/{branch}")
+    payload = _github_json(response)
+    if not isinstance(payload, dict):
+        raise NetworkError("GitHub commit metadata is invalid")
+    commit = payload.get("sha")
+    if not isinstance(commit, str) or not commit:
+        raise NetworkError("GitHub commit metadata is incomplete")
+    return commit
+
+
+def _fetch_archive(client: httpx.Client, repository: dict[str, str], commit: str) -> bytes:
+    response = _github_get(
+        client,
+        f"/repos/{repository['full_name']}/zipball/{quote(commit, safe='')}",
+    )
+    return response.content
+
+
+def _archive_path(name: str) -> PurePosixPath:
+    if (
+        not name
+        or "\x00" in name
+        or "\\" in name
+        or name.startswith("/")
+        or re.match(r"^[A-Za-z]:", name)
+    ):
+        raise RequestValidationError("Plugin archive contains an unsafe path")
+    path = PurePosixPath(name)
+    if not path.parts or ".." in path.parts:
+        raise RequestValidationError("Plugin archive contains an unsafe path")
+    return path
+
+
+def _extract_archive(archive: bytes, destination: Path) -> Path:
+    try:
+        archive_file = zipfile.ZipFile(io.BytesIO(archive))
+    except zipfile.BadZipFile as exc:
+        raise RequestValidationError("Plugin archive is not a valid zip archive") from exc
+    with archive_file:
+        files: list[tuple[zipfile.ZipInfo, PurePosixPath]] = []
+        for info in archive_file.infolist():
+            path = _archive_path(info.filename)
+            if stat.S_ISLNK(info.external_attr >> 16):
+                raise RequestValidationError("Plugin archive contains a symlink")
+            if info.is_dir():
+                continue
+            files.append((info, path))
+        if not files:
+            raise RequestValidationError("Plugin archive is empty")
+        roots = {path.parts[0] for _, path in files}
+        strip_root = len(roots) == 1 and all(len(path.parts) > 1 for _, path in files)
+        root = destination / "plugin"
+        root.mkdir(parents=True, exist_ok=False)
+        for info, path in files:
+            parts = path.parts[1:] if strip_root else path.parts
+            target = root.joinpath(*parts)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(archive_file.read(info))
+        return root
+
+
+def _validate_entry_point(entry_point: str) -> PurePosixPath:
+    path = PurePosixPath(entry_point)
+    if (
+        not entry_point
+        or "\\" in entry_point
+        or path.is_absolute()
+        or ".." in path.parts
+        or not path.name.endswith(".py")
+    ):
+        raise RequestValidationError("Plugin entry_point must be a repo-relative .py path")
+    return path
+
+
+def _validate_manifest(root: Path, expected_id: str, expected_repo: str) -> dict[str, str]:
+    manifest_path = root / "plugin.json"
+    if not manifest_path.is_file():
+        raise RequestValidationError("Plugin manifest plugin.json is missing")
+    try:
+        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise RequestValidationError("Plugin manifest plugin.json is not valid JSON") from exc
+    if not isinstance(payload, dict):
+        raise RequestValidationError("Plugin manifest must be a JSON object")
+    fields = ("id", "repo", "task_definition_name", "entry_point")
+    if set(payload) != set(fields):
+        raise RequestValidationError(
+            "Plugin manifest must contain exactly id, repo, task_definition_name and entry_point"
+        )
+    manifest: dict[str, str] = {}
+    for field in fields:
+        value = payload[field]
+        if not isinstance(value, str) or not value:
+            raise RequestValidationError(f"Plugin manifest {field} must be a non-empty string")
+        manifest[field] = value
+    if manifest["id"] != expected_id:
+        raise RequestValidationError("Plugin manifest id does not match repository name")
+    if manifest["repo"] != expected_repo:
+        raise RequestValidationError("Plugin manifest repo does not match resolved repository")
+    if not _TASK_DEFINITION_RE.fullmatch(manifest["task_definition_name"]):
+        raise RequestValidationError("Plugin manifest task_definition_name is invalid")
+    entry_path = _validate_entry_point(manifest["entry_point"])
+    if not (root / entry_path).is_file():
+        raise RequestValidationError("Plugin manifest entry_point does not exist")
+    return manifest
+
+
+def _verify_decorated_worker(root: Path, entry_point: str, task_definition_name: str) -> None:
+    try:
+        # The plugin entry point is intentionally imported to validate its decorator.
+        completed = subprocess.run(  # noqa: S603
+            [sys.executable, "-c", _TASK_PROBE_SCRIPT, str(root / entry_point)],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RequestValidationError("Plugin entry point could not be imported") from exc
+    if completed.returncode != 0:
+        raise RequestValidationError("Plugin entry point could not be imported")
+    records: Any = None
+    for line in completed.stdout.splitlines():
+        if line.startswith(_TASK_PROBE_MARKER):
+            try:
+                records = json.loads(line[len(_TASK_PROBE_MARKER) :])
+            except ValueError as exc:
+                raise RequestValidationError("Plugin entry point metadata is invalid") from exc
+    if not isinstance(records, list):
+        raise RequestValidationError("Plugin entry point did not declare any decorated worker")
+    matched = [
+        record
+        for record in records
+        if isinstance(record, dict) and record.get("name") == task_definition_name
+    ]
+    if not matched:
+        raise RequestValidationError(
+            f"Plugin entry point does not declare a worker for {task_definition_name!r}"
+        )
+    if not any(record.get("register_task_def") is True for record in matched):
+        raise RequestValidationError(
+            f"Plugin worker {task_definition_name!r} must set register_task_def=True"
+        )
+
+
+def _select_worker_id(config: AppConfig, worker_id: str | None) -> str:
+    if worker_id is None:
+        if len(config.workers) == 1:
+            return config.workers[0].id
+        if not config.workers:
+            raise ConfigError("No workers are configured")
+        raise RequestValidationError("--worker is required when multiple workers are configured")
+    for worker in config.workers:
+        if worker.id == worker_id:
+            return worker_id
+    raise NotFoundError(f"Unknown worker {worker_id!r}")
+
+
+def _read_raw_config(path: Path) -> dict[str, Any]:
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        raise ConfigError(f"Cannot read configuration file: {path}") from exc
+    if not isinstance(data, dict):
+        raise ConfigError("Configuration root must be a mapping")
+    return data
+
+
+def _updated_config_text(
+    config: AppConfig,
+    raw: dict[str, Any],
+    worker_id: str,
+    task_definition_name: str,
+) -> str | None:
+    workers = raw.get("workers")
+    if not isinstance(workers, list):
+        raise ConfigError("Configuration workers must be a list")
+    target: dict[str, Any] | None = None
+    for entry in workers:
+        if isinstance(entry, dict) and entry.get("id") == worker_id:
+            target = entry
+            break
+    if target is None:
+        raise ConfigError(f"Configuration worker {worker_id!r} was not found")
+    task_types = target.get("task_types")
+    if not isinstance(task_types, list):
+        raise ConfigError(f"Worker {worker_id!r} task_types must be a list")
+    if task_definition_name in task_types:
+        return None
+    task_types.append(task_definition_name)
+    base_dir = config.source_path.parent if config.source_path is not None else Path.cwd()
+    try:
+        AppConfig.model_validate(expand_env(raw), context={"base_dir": base_dir})
+    except ValidationError as exc:
+        raise ConfigError(format_validation_error(exc)) from exc
+    return yaml.safe_dump(raw, sort_keys=False)
+
+
+def installed_plugins_path(state_dir: Path) -> Path:
+    return state_dir / "plugins" / PLUGIN_RECORD_FILENAME
+
+
+def load_installed_plugins(state_dir: Path) -> dict[str, dict[str, Any]]:
+    path = installed_plugins_path(state_dir)
+    if not path.exists():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ConfigError(f"Cannot read installed plugin record: {path}") from exc
+    if not isinstance(payload, dict) or not isinstance(payload.get("plugins"), dict):
+        raise ConfigError("Installed plugin record is invalid")
+    plugins: dict[str, dict[str, Any]] = {}
+    for key, value in payload["plugins"].items():
+        if not isinstance(key, str) or not isinstance(value, dict):
+            raise ConfigError("Installed plugin record is invalid")
+        plugins[key] = value
+    return plugins
+
+
+def installed_plugin_task_types(state_dir: Path) -> set[str]:
+    """Task-definition names owned by installed plugins; built-in runtime must not poll them."""
+    names: set[str] = set()
+    for plugin_id, record in load_installed_plugins(state_dir).items():
+        name = record.get("task_definition_name")
+        if not isinstance(name, str) or not _TASK_DEFINITION_RE.fullmatch(name):
+            raise ConfigError(f"Installed plugin {plugin_id!r} has an invalid task_definition_name")
+        names.add(name)
+    return names
+
+
+def _atomic_replace_text(path: Path, text: str, *, validate_config: bool = False) -> None:
+    fd, temporary_name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if validate_config:
+            load_config(temporary)
+        if path.exists():
+            os.chmod(temporary, path.stat().st_mode & 0o7777)
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def _restore_installed_directory(final: Path, backup: Path | None) -> None:
+    if final.exists():
+        shutil.rmtree(final, ignore_errors=True)
+    if backup is not None and backup.exists():
+        os.replace(backup, final)
+
+
+def _start_plugin_runner(
+    config_path: Path, worker_id: str, plugin_id: str
+) -> subprocess.Popen[bytes]:
+    env = dict(os.environ)
+    env["PYTHONUNBUFFERED"] = "1"
+    # The worker launches the installed plugin runner entry point for verification.
+    return subprocess.Popen(  # noqa: S603
+        [
+            sys.executable,
+            "-m",
+            "comex_worker.plugins.runner",
+            str(config_path),
+            "--worker-id",
+            worker_id,
+            "--plugin-id",
+            plugin_id,
+            "--stdin-control",
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=env,
+        cwd=str(config_path.parent),
+    )
+
+
+def _stop_plugin_runner(proc: subprocess.Popen[bytes], timeout: float) -> None:
+    if proc.poll() is not None:
+        return
+    stdin = proc.stdin
+    if stdin is not None:
+        with suppress(OSError, ValueError):
+            stdin.write(b"STOP\n")
+            stdin.flush()
+            stdin.close()
+    try:
+        proc.wait(timeout=timeout)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    with suppress(ProcessLookupError):
+        proc.terminate()
+    try:
+        proc.wait(timeout=5.0)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    with suppress(ProcessLookupError):
+        proc.kill()
+    with suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=5.0)
+
+
+def _verify_plugin_runner(
+    config: AppConfig,
+    worker_id: str,
+    task_definition_name: str,
+    proc: subprocess.Popen[bytes],
+    *,
+    timeout: float = 15.0,
+) -> None:
+    from comex_worker.plugins.runner import (
+        build_http_client,
+        read_task_definition,
+        resolve_worker_credential,
+    )
+
+    _worker_uuid, api_key = resolve_worker_credential(config, worker_id)
+    client = build_http_client(config, api_key)
+    try:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                raise WorkerRuntimeError("Plugin runner exited before task definition registration")
+            if read_task_definition(client, config, task_definition_name):
+                return
+            time.sleep(0.1)
+        raise WorkerRuntimeError("Plugin runner did not confirm task definition registration")
+    finally:
+        client.close()
+
+
+def _rollback_install(
+    *,
+    config_path: Path,
+    old_config_text: str,
+    new_config_text: str | None,
+    record_path: Path,
+    old_record_text: str | None,
+    final_dir: Path,
+    backup_dir: Path | None,
+) -> None:
+    if new_config_text is not None:
+        with suppress(Exception):
+            _atomic_replace_text(config_path, old_config_text)
+    with suppress(Exception):
+        if old_record_text is None:
+            record_path.unlink(missing_ok=True)
+        else:
+            _atomic_replace_text(record_path, old_record_text)
+    _restore_installed_directory(final_dir, backup_dir)
+
+
+def install_plugin(
+    reference: str,
+    config_path: Path,
+    *,
+    worker_id: str | None = None,
+) -> dict[str, Any]:
+    config_path = Path(config_path).expanduser().resolve()
+    config = load_config(config_path)
+    selected_worker = _select_worker_id(config, worker_id)
+    raw = _read_raw_config(config_path)
+    owner, name = _reference_parts(reference)
+    with tempfile.TemporaryDirectory(prefix="comex-plugin-") as temporary:
+        destination = Path(temporary)
+        headers = {
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "comex-worker",
+        }
+        try:
+            with httpx.Client(
+                base_url=GITHUB_API_URL,
+                headers=headers,
+                follow_redirects=True,
+                timeout=30.0,
+            ) as client:
+                repository = _resolve_repository(client, owner, name)
+                commit = _fetch_commit(client, repository)
+                archive = _fetch_archive(client, repository, commit)
+        except httpx.HTTPError as exc:
+            raise NetworkError("GitHub API request failed") from exc
+        root = _extract_archive(archive, destination)
+        plugin_id = plugin_id_for_repo(repository["name"])
+        manifest = _validate_manifest(root, plugin_id, repository["full_name"])
+        _verify_decorated_worker(root, manifest["entry_point"], manifest["task_definition_name"])
+        task_definition_name = manifest["task_definition_name"]
+        new_config_text = _updated_config_text(config, raw, selected_worker, task_definition_name)
+        state_dir = config.host.state_dir
+        plugins_dir = state_dir / "plugins"
+        record_path = installed_plugins_path(state_dir)
+        existing_plugins = load_installed_plugins(state_dir)
+        collision = next(
+            (
+                other_id
+                for other_id, other in existing_plugins.items()
+                if other_id != plugin_id
+                and other.get("task_definition_name") == task_definition_name
+            ),
+            None,
+        )
+        if collision is not None:
+            raise ConflictError(
+                f"Task definition {task_definition_name!r} is already provided by installed "
+                f"plugin {collision!r} on this host; use a distinct task_definition_name or "
+                f"remove the existing install before installing {plugin_id!r}"
+            )
+        record = {
+            "plugin_id": plugin_id,
+            "repo": repository["full_name"],
+            "commit": commit,
+            "task_definition_name": task_definition_name,
+            "entry_point": manifest["entry_point"],
+        }
+        updated_plugins = dict(existing_plugins)
+        updated_plugins[plugin_id] = record
+        new_record_text = json.dumps({"plugins": updated_plugins}, indent=2, sort_keys=True) + "\n"
+        old_record_text = record_path.read_text(encoding="utf-8") if record_path.exists() else None
+        old_config_text = config_path.read_text(encoding="utf-8")
+        final_dir = plugins_dir / plugin_id
+        staging_dir = plugins_dir / f".stage-{plugin_id}-{uuid.uuid4().hex}"
+        backup_dir = plugins_dir / f".backup-{plugin_id}-{uuid.uuid4().hex}"
+        plugins_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            shutil.copytree(root, staging_dir)
+        except BaseException:
+            shutil.rmtree(staging_dir, ignore_errors=True)
+            raise
+        moved_old = False
+        installed = False
+        try:
+            if final_dir.exists():
+                os.replace(final_dir, backup_dir)
+                moved_old = True
+            os.replace(staging_dir, final_dir)
+            installed = True
+            try:
+                _atomic_replace_text(record_path, new_record_text)
+            except BaseException:
+                _restore_installed_directory(final_dir, backup_dir if moved_old else None)
+                installed = False
+                raise
+            if new_config_text is not None:
+                try:
+                    _atomic_replace_text(config_path, new_config_text, validate_config=True)
+                except BaseException:
+                    if old_record_text is None:
+                        record_path.unlink(missing_ok=True)
+                    else:
+                        _atomic_replace_text(record_path, old_record_text)
+                    _restore_installed_directory(final_dir, backup_dir if moved_old else None)
+                    installed = False
+                    raise
+            runner = None
+            try:
+                runner = _start_plugin_runner(config_path, selected_worker, plugin_id)
+                _verify_plugin_runner(config, selected_worker, task_definition_name, runner)
+            except BaseException:
+                if runner is not None:
+                    _stop_plugin_runner(runner, config.supervisor.shutdown_timeout_seconds + 5.0)
+                _rollback_install(
+                    config_path=config_path,
+                    old_config_text=old_config_text,
+                    new_config_text=new_config_text,
+                    record_path=record_path,
+                    old_record_text=old_record_text,
+                    final_dir=final_dir,
+                    backup_dir=backup_dir if moved_old else None,
+                )
+                installed = False
+                raise
+            else:
+                _stop_plugin_runner(runner, config.supervisor.shutdown_timeout_seconds + 5.0)
+        except BaseException:
+            if not installed:
+                shutil.rmtree(staging_dir, ignore_errors=True)
+            if moved_old and backup_dir.exists() and not final_dir.exists():
+                os.replace(backup_dir, final_dir)
+            raise
+        if moved_old:
+            shutil.rmtree(backup_dir, ignore_errors=True)
+    return {
+        "plugin_id": plugin_id,
+        "repo": repository["full_name"],
+        "commit": commit,
+        "task_definition_name": task_definition_name,
+        "entry_point": manifest["entry_point"],
+        "worker_id": selected_worker,
+        "installed_path": str(final_dir),
+        "config_path": str(config_path),
+    }

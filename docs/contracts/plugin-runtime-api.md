@@ -1,0 +1,187 @@
+# Plugin runtime API agreement
+
+This is the supported interface between an installed ComEx-Worker plugin and the
+worker process that runs it. A plugin is operator-installed code; the manifest
+remains the four fields (`id`, `repo`, `task_definition_name`, `entry_point`).
+There is no dependency field and no semantic version field.
+
+## Import and dependency policy
+
+- A plugin may import only:
+  - the documented runtime API: `comex_worker.plugin_api`;
+  - Python packages already present in the worker environment (stdlib and the
+    worker's installed runtime dependencies, including `conductor-python==2.1.0`).
+- A plugin must not import private worker internals (`comex_worker.*` outside
+  `comex_worker.plugin_api`), read worker state files, or rely on internal helper
+  modules. Such imports are not a compatibility contract and will be rejected in
+  review.
+- No new dependency may be bundled for a plugin. A task type that needs a package
+  not in the worker environment cannot be migrated until the worker runtime adds
+  that package through a normal worker release.
+- The manifest stays at four fields; the entry point declares
+  `@worker_task(task_definition_name=..., register_task_def=True)`.
+
+## Task invocation and result reporting
+
+A plugin task is a decorated function invoked by the worker's SDK runner. Its
+parameters are the task input fields; the runtime binds context for the call.
+`runtime = get_runtime()` is valid only inside the invocation.
+
+```python
+from comex_worker.plugin_api import get_runtime
+
+def my_task(request_id: str) -> dict:
+    runtime = get_runtime()
+    return runtime.result.report({"request_id": request_id, "ok": True})
+```
+
+`runtime.context` is a `TaskContext` with: `plugin_id`, `worker_id` (local
+worker slot), `worker_instance_id` (enrolled canonical worker UUID),
+`task_definition_name`, `task_id`, `workflow_id`, `idempotency_key`, and
+`correlation_id` (optional). `idempotency_key` falls back to `request_id` or the
+task ID when absent.
+
+`runtime.result.report(output)` accepts a JSON-serializable object, validates
+that it can be encoded with `allow_nan=False`, redacts registered secret values
+and credential patterns, and returns the safe object to return from the task
+function. The SDK sends that object as the Conductor task result. Plugins may
+return the object directly, but `report()` is the documented safe path.
+
+Errors: raise `PluginError(code, message, retryable=False)` for expected
+failures. `message` must be safe for logs and task output and must never contain
+a secret value. Runtime service failures surface as `PluginError` with the
+worker error code (for example `E_AUTHORIZATION`, `E_STORAGE`, `E_NOT_FOUND`)
+and a safe message. Any other exception fails the task as the SDK reports it;
+the worker's structured logging redacts registered secrets and credential
+patterns from stdlib and structlog records.
+
+## Services
+
+All services are attributes of the object returned by `get_runtime()`.
+
+### Secrets — `runtime.secrets`
+
+`resolve(ref: str, *, label: str = "secret") -> str`
+
+- Resolves a worker secret reference (`env:NAME`, `file:/absolute/path`,
+  `systemd:NAME`, `dpapi:/absolute/path`, or `wm:TARGET` when worker management
+  is enabled for this worker slot) using the worker's resolver.
+- Returns the secret value to the plugin for the duration of the task. The value
+  is registered with the worker redactor. Plugins must not print, log, include
+  in task input/output, or persist secret values; report results through
+  `runtime.result.report`.
+- Missing/unsupported references raise `PluginError` with safe messages; no
+  secret value is copied into the error.
+
+### Connectors — `runtime.connectors`
+
+`await open(resource_id: str) -> ConnectorHandle`
+
+- `resource_id` must be a resource configured on the current worker slot.
+- Handle methods:
+  - `await probe() -> float` — read-only connectivity latency in ms.
+  - `async for batch in stream(sql, params=(), batch_rows=1000, timeout_seconds=120)`
+    — yields `PluginBatch(columns: list[dict], rows: list[list])`; `columns` use
+    the worker schema (`name`, `type`, `nullable`, `precision`, `scale`).
+  - `await execute(sql, params=(), timeout_seconds=120) -> int` — returns affected
+    rows for mutation-capable connectors; raises `PluginError(SQL_EXECUTION_ERROR)`
+    on the current read-only connectors.
+  - `await close()` — releases the connector.
+- `batch_rows` and `timeout_seconds` are bounded by worker limits
+  (`limits.max_batch_rows`, `limits.max_task_seconds`); callers cannot raise them
+  above worker limits.
+- Error behavior: connector/authorization failures raise `PluginError`; driver
+  details are not exposed.
+- **Current gap:** the documented connector handle does not expose the worker SQL
+  template/policy validator. Operators installing a plugin trust it to issue SQL
+  against its configured resource; policy-aware SQL task migration is deferred
+  (see remaining gaps below).
+
+### Storage — `runtime.storage`
+
+`describe(destination_id: str) -> dict` returns `id`, `type`,
+`allowed_resources`, `allowed_formats`, `default_ttl_seconds`,
+`max_ttl_seconds`, `max_object_bytes` (no credentials or endpoint URLs).
+
+`await write_bytes(destination_id, object_key, data: bytes, *, format_name="jsonl", sha256=None) -> str`
+
+- Writes bytes through the worker storage manager (staging, commit, local/S3
+  policy checks) and returns the `comex-artifact://...` reference. `object_key`
+  must be a safe relative key; escaping or invalid keys raise `PluginError`.
+- Errors: missing destination, storage failure, or invalid format raise
+  `PluginError`; staging is aborted on failure.
+
+### Artifacts — `runtime.artifacts`
+
+- `await get(artifact_id: str) -> dict` returns the stored `ArtifactManifest` as
+  a JSON dict (schema, format, compression, resource scope, expiry, counts,
+  digest). Missing/expired/corrupt artifacts raise `PluginError` codes
+  `ARTIFACT_NOT_FOUND`, `ARTIFACT_EXPIRED`, `ARTIFACT_INVALID`.
+- `async for batch in read_batches(artifact_id, batch_rows=1000)` yields
+  `PluginBatch` rows from a locally stored artifact; remote artifacts and missing
+  scope are rejected with `ARTIFACT_NOT_LOCAL` / `ARTIFACT_SCOPE_MISSING`.
+- `await write(*, task_type, idempotency_key, destination_id, format_name,
+  compression="none", batches, resource_id=None, manifest_fields=None,
+  ttl_seconds=None, limits=None) -> dict` writes an artifact from an async or
+  sync iterable of `PluginBatch` values, authorizes the destination for the
+  resource/format, applies worker artifact limits, commits storage, registers the
+  manifest in worker state, and returns the manifest dict. The artifact ID is
+  deterministic from `task_type` plus `idempotency_key`. Missing resource scope,
+  unauthorized destination/format, invalid options, or limit violations raise
+  `PluginError` and abort staging.
+- Artifact state is worker-owned; plugins must not read or write the SQLite
+  registry or storage files directly.
+
+## Error codes and shapes
+
+- `PluginError(code: str, message: str, retryable: bool = False)` — safe expected
+  failure; `code` uses the worker error code vocabulary when a worker service
+  failed, or an API code (`INVALID_INPUT`, `INVALID_LIMITS`, `INVALID_BATCH`,
+  `INVALID_RESULT`, `RESOURCE_REQUIRED`, `RESOURCE_UNAUTHORIZED`,
+  `ARTIFACT_NOT_FOUND`, `ARTIFACT_EXPIRED`, `ARTIFACT_INVALID`,
+  `ARTIFACT_NOT_LOCAL`, `ARTIFACT_SCOPE_MISSING`, `STORAGE_FAILED`,
+  `ARTIFACT_READ_FAILED`, `NO_RUNTIME_CONTEXT`).
+- `PluginBatch` columns are JSON-compatible column metadata dicts; rows are lists
+  of JSON-compatible cell values. Batch write requires a non-empty consistent
+  schema.
+- Secret handling: resolved secrets are redacted from `result.report` output and
+  from worker structured logs; CLI install output reports only plugin id, repo,
+  commit, task definition name, entry point and worker slot.
+
+## Reference plugin
+
+`examples/plugins/cw.plugin.dataexport` ports `comex.data.export` and is
+installed through `comex-worker plugin install cw.plugin.dataexport`. It imports
+only `conductor.client.worker.worker_task` and `comex_worker.plugin_api`, reads
+the source artifact through `runtime.artifacts`, writes the export through
+`runtime.artifacts.write`, and returns the manifest through
+`runtime.result.report`. It adds no dependency and no manifest field.
+
+## Remaining task types and API gaps
+
+Named migrated task types not ported in this ticket:
+
+- `comex.data.transform` — needs a documented transform-operation contract on
+  top of artifact batches.
+- `comex.sql.extract`, `comex.sql.procedure`, `comex.sql.query` — need a
+  policy-aware connector/query-plan service (template validation, SQL policy
+  checks, watermark/pagination, output formatting).
+- `comex.sql.update`, `comex.sql.upsert`, `comex.sql.delete` — need policy-aware
+  mutation planning and affected-row reporting.
+
+Current API gaps and follow-up scope:
+
+- SQL policy/template enforcement is not exposed through `runtime.connectors`;
+  SQL task types remain built-in until a policy-aware connector API is defined.
+- No documented connector result coercion, pagination/watermark, or stored
+  procedure output service.
+- Artifact reads are local-only; remote/S3 artifact reads and artifact deletion
+  are not exposed.
+- No plugin task metrics/trace service beyond result reporting; future work may
+  add bounded metric fields.
+- Manifest/dependency versioning remains intentionally out of scope; plugins are
+  pinned by installed commit SHA.
+
+Follow-up ownership: a separate migration ticket per named task type, using the
+services above plus any listed API gap, with the same no-private-imports and
+secret-leakage tests.

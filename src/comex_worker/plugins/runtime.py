@@ -1,0 +1,482 @@
+from __future__ import annotations
+
+import asyncio
+import functools
+import inspect
+import json
+import threading
+import time
+import uuid
+from collections.abc import AsyncIterator, Callable, Iterable, Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from comex_worker.connectors.base import QueryBatch, QueryTimings, SqlConnector
+from comex_worker.connectors.factory import create_connector
+from comex_worker.core.config import AppConfig, StorageDestinationConfig
+from comex_worker.core.errors import ComexError
+from comex_worker.core.redaction import redact_value
+from comex_worker.plugin_api import (
+    PluginBatch,
+    PluginError,
+    PluginRuntime,
+    TaskContext,
+    _bind_runtime,
+    _reset_runtime,
+)
+from comex_worker.processing.models import ArtifactManifest, ColumnMeta
+from comex_worker.registry.store import Registry
+from comex_worker.security.secrets import SecretResolver
+from comex_worker.storage.manager import StorageManager
+from comex_worker.tasks.sql_engine import (
+    EffectiveLimits,
+    artifact_id_for,
+    authorize_destination,
+    effective_ttl,
+    validate_artifact_options,
+    write_artifact_from_batches,
+)
+from comex_worker.tasks.transform import artifact_batches_from_path
+
+
+def _translate(exc: ComexError) -> PluginError:
+    return PluginError(exc.code.value, exc.message, retryable=exc.retryable)
+
+
+def _plugin_batch(batch: QueryBatch) -> PluginBatch:
+    return PluginBatch(
+        columns=[column.model_dump(mode="json") for column in batch.columns],
+        rows=[list(row) for row in batch.rows],
+    )
+
+
+def _internal_batch(batch: PluginBatch) -> QueryBatch:
+    try:
+        columns = [ColumnMeta.model_validate(item) for item in batch.columns]
+        rows = [tuple(row) for row in batch.rows]
+    except Exception as exc:
+        raise PluginError("INVALID_BATCH", "Plugin batch is invalid") from exc
+    return QueryBatch(columns=columns, rows=rows)
+
+
+class RuntimeAdapter:
+    def __init__(
+        self,
+        config: AppConfig,
+        *,
+        worker_id: str,
+        worker_instance_id: str,
+        plugin_id: str,
+        task_definition_name: str,
+    ) -> None:
+        self.config = config
+        self.worker_id = worker_id
+        self.worker_instance_id = worker_instance_id
+        self.plugin_id = plugin_id
+        self.task_definition_name = task_definition_name
+        self.worker = config.worker(worker_id)
+        self.registry = Registry(config.host.state_dir / "registry.sqlite3")
+        self.secrets_resolver = SecretResolver()
+        self.secrets_resolver.enable_worker_management(config, worker_id)
+        self.storage = StorageManager(config, self.secrets_resolver)
+        self._connectors: dict[str, SqlConnector] = {}
+        self._connector_lock = threading.Lock()
+
+    def runtime_for_task(
+        self,
+        *,
+        task_id: str,
+        workflow_id: str,
+        idempotency_key: str,
+        correlation_id: str | None,
+    ) -> PluginRuntime:
+        context = TaskContext(
+            plugin_id=self.plugin_id,
+            worker_id=self.worker_id,
+            worker_instance_id=self.worker_instance_id,
+            task_definition_name=self.task_definition_name,
+            task_id=task_id,
+            workflow_id=workflow_id,
+            idempotency_key=idempotency_key,
+            correlation_id=correlation_id,
+        )
+        return PluginRuntime(self, context)
+
+    def resolve_secret(self, ref: str, *, label: str = "secret") -> str:
+        try:
+            return self.secrets_resolver.resolve(ref, label=label)
+        except ComexError as exc:
+            raise _translate(exc) from None
+
+    async def validate_connector(self, resource_id: str) -> None:
+        if resource_id not in self.worker.resources:
+            raise PluginError("RESOURCE_UNAUTHORIZED", "Resource is not enabled on this worker")
+        try:
+            self.config.resource(resource_id)
+        except ComexError as exc:
+            raise _translate(exc) from None
+        self._connector(resource_id)
+
+    def _connector(self, resource_id: str) -> SqlConnector:
+        if resource_id not in self.worker.resources:
+            raise PluginError("RESOURCE_UNAUTHORIZED", "Resource is not enabled on this worker")
+        with self._connector_lock:
+            connector = self._connectors.get(resource_id)
+            if connector is not None:
+                return connector
+            try:
+                resource = self.config.resource(resource_id)
+                connector = create_connector(resource_id, resource, self.secrets_resolver)
+            except ComexError as exc:
+                raise _translate(exc) from None
+            self._connectors[resource_id] = connector
+            return connector
+
+    async def connector_probe(self, resource_id: str) -> float:
+        connector = self._connector(resource_id)
+        try:
+            return await connector.probe()
+        except ComexError as exc:
+            raise _translate(exc) from None
+
+    async def connector_stream(
+        self,
+        resource_id: str,
+        sql: str,
+        params: Sequence[Any],
+        *,
+        batch_rows: int,
+        timeout_seconds: int,
+    ) -> AsyncIterator[PluginBatch]:
+        connector = self._connector(resource_id)
+        bounded_rows = max(1, min(int(batch_rows), self.config.limits.max_batch_rows))
+        bounded_timeout = max(1, min(int(timeout_seconds), self.config.limits.max_task_seconds))
+        timings = QueryTimings()
+        try:
+            async for batch in connector.stream(
+                sql,
+                params,
+                batch_rows=bounded_rows,
+                timeout_seconds=bounded_timeout,
+                timings=timings,
+            ):
+                yield _plugin_batch(batch)
+        except ComexError as exc:
+            raise _translate(exc) from None
+
+    async def connector_execute(
+        self,
+        resource_id: str,
+        sql: str,
+        params: Sequence[Any],
+        *,
+        timeout_seconds: int,
+    ) -> int:
+        connector = self._connector(resource_id)
+        bounded_timeout = max(1, min(int(timeout_seconds), self.config.limits.max_task_seconds))
+        execute = getattr(connector, "execute", None)
+        if execute is None:
+            raise PluginError(
+                "SQL_EXECUTION_ERROR", "SQL connector does not support write operations"
+            )
+        try:
+            return await execute(
+                sql, params, timeout_seconds=bounded_timeout, timings=QueryTimings()
+            )
+        except ComexError as exc:
+            raise _translate(exc) from None
+
+    async def connector_close(self, resource_id: str) -> None:
+        with self._connector_lock:
+            connector = self._connectors.pop(resource_id, None)
+        if connector is not None:
+            try:
+                await connector.aclose()
+            except ComexError as exc:
+                raise _translate(exc) from None
+
+    def describe_storage(self, destination_id: str) -> dict[str, Any]:
+        try:
+            destination = self.config.destination(destination_id)
+        except ComexError as exc:
+            raise _translate(exc) from None
+        return {
+            "id": destination.id,
+            "type": destination.type,
+            "allowed_resources": list(destination.allowed_resources),
+            "allowed_formats": list(destination.allowed_formats),
+            "default_ttl_seconds": destination.default_ttl_seconds,
+            "max_ttl_seconds": destination.max_ttl_seconds,
+            "max_object_bytes": destination.max_object_bytes,
+        }
+
+    async def write_storage_bytes(
+        self,
+        destination_id: str,
+        object_key: str,
+        data: bytes,
+        *,
+        format_name: str,
+        sha256: str | None,
+    ) -> str:
+        if not isinstance(data, (bytes, bytearray)):
+            raise PluginError("INVALID_INPUT", "Storage data must be bytes")
+        try:
+            validate_artifact_options(format_name, "none")
+        except ComexError as exc:
+            raise _translate(exc) from None
+        try:
+            staging = self.storage.prepare_staging(
+                destination_id,
+                f"plugin-{uuid.uuid4().hex[:12]}",
+                format_name,
+                "none",
+                expected_bytes=len(data),
+            )
+        except ComexError as exc:
+            raise _translate(exc) from None
+        try:
+            await asyncio.to_thread(staging.write_bytes, bytes(data))
+            await asyncio.to_thread(
+                self.storage.commit,
+                staging,
+                destination_id,
+                object_key,
+                format_name=format_name,
+                sha256=sha256,
+            )
+        except ComexError as exc:
+            await asyncio.to_thread(self.storage.abort_staging, staging)
+            raise _translate(exc) from None
+        except OSError as exc:
+            await asyncio.to_thread(self.storage.abort_staging, staging)
+            raise PluginError("STORAGE_FAILED", "Failed to write storage object") from exc
+        return self.storage.artifact_ref(destination_id, object_key)
+
+    async def _load_artifact(
+        self, artifact_id: str
+    ) -> tuple[dict[str, Any], ArtifactManifest, Path]:
+        try:
+            record = await asyncio.to_thread(self.registry.get_artifact, artifact_id)
+        except Exception as exc:
+            raise PluginError("ARTIFACT_READ_FAILED", "Artifact state is unavailable") from exc
+        if record is None or record.get("manifest") is None:
+            raise PluginError("ARTIFACT_NOT_FOUND", "Artifact was not found")
+        try:
+            manifest = ArtifactManifest.model_validate(record["manifest"])
+        except Exception as exc:
+            raise PluginError("ARTIFACT_INVALID", "Stored artifact manifest is invalid") from exc
+        if manifest.expires_at <= datetime.now(UTC):
+            raise PluginError("ARTIFACT_EXPIRED", "Artifact has expired")
+        if manifest.resource_id is None:
+            raise PluginError("ARTIFACT_SCOPE_MISSING", "Artifact has no authorized resource scope")
+        try:
+            destination = self.config.destination(manifest.destination_id)
+        except ComexError as exc:
+            raise _translate(exc) from None
+        if destination.type != "local":
+            raise PluginError(
+                "ARTIFACT_NOT_LOCAL", "Only locally stored artifacts can be read by plugins"
+            )
+        try:
+            path = await asyncio.to_thread(
+                self.storage.local_path_for_read,
+                manifest.destination_id,
+                str(record["object_key"]),
+            )
+        except ComexError as exc:
+            raise _translate(exc) from None
+        return record, manifest, path
+
+    async def artifact_manifest(self, artifact_id: str) -> dict[str, Any]:
+        _record, manifest, _path = await self._load_artifact(artifact_id)
+        return manifest.model_dump(mode="json", by_alias=True)
+
+    async def artifact_batches(
+        self, artifact_id: str, *, batch_rows: int
+    ) -> AsyncIterator[PluginBatch]:
+        _record, manifest, path = await self._load_artifact(artifact_id)
+        bounded_rows = max(1, min(int(batch_rows), self.config.limits.max_batch_rows))
+        async for batch in artifact_batches_from_path(path, manifest, batch_rows=bounded_rows):
+            yield _plugin_batch(batch)
+
+    def _artifact_limits(
+        self, destination: StorageDestinationConfig, overrides: dict[str, Any] | None
+    ) -> EffectiveLimits:
+        if overrides is not None and not isinstance(overrides, dict):
+            raise PluginError("INVALID_LIMITS", "limits must be an object")
+        values = overrides or {}
+
+        def positive(name: str, default: int) -> int:
+            value = values.get(name)
+            if value is None:
+                return default
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise PluginError("INVALID_LIMITS", f"{name} must be a positive integer")
+            return value
+
+        max_rows = min(positive("max_rows", 100_000_000), 100_000_000)
+        max_bytes = min(
+            positive("max_bytes", self.config.limits.max_artifact_bytes),
+            self.config.limits.max_artifact_bytes,
+        )
+        if destination.max_object_bytes is not None:
+            max_bytes = min(max_bytes, destination.max_object_bytes)
+        timeout_seconds = min(
+            positive("timeout_seconds", self.config.limits.max_task_seconds),
+            self.config.limits.max_task_seconds,
+        )
+        batch_rows = min(
+            positive("batch_rows", self.config.limits.max_batch_rows),
+            self.config.limits.max_batch_rows,
+            max_rows,
+        )
+        return EffectiveLimits(
+            max_rows=max_rows,
+            max_bytes=max_bytes,
+            timeout_seconds=timeout_seconds,
+            batch_rows=batch_rows,
+        )
+
+    async def write_artifact(
+        self,
+        *,
+        task_type: str,
+        idempotency_key: str,
+        destination_id: str,
+        format_name: str,
+        compression: str,
+        batches: AsyncIterator[PluginBatch] | Iterable[PluginBatch],
+        resource_id: str | None,
+        manifest_fields: dict[str, Any] | None,
+        ttl_seconds: int | None,
+        limits: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        if not isinstance(task_type, str) or not task_type:
+            raise PluginError("INVALID_INPUT", "task_type is required")
+        if not isinstance(idempotency_key, str) or not idempotency_key:
+            raise PluginError("INVALID_INPUT", "idempotency_key is required")
+        if not isinstance(resource_id, str) or not resource_id:
+            raise PluginError("RESOURCE_REQUIRED", "Artifact output requires a resource_id")
+        if manifest_fields is not None and not isinstance(manifest_fields, dict):
+            raise PluginError("INVALID_INPUT", "manifest_fields must be an object")
+        try:
+            destination = authorize_destination(
+                self.config,
+                destination_id=destination_id,
+                resource_id=resource_id,
+                format_name=format_name,
+            )
+            validate_artifact_options(format_name, compression)
+            ttl = effective_ttl(destination, ttl_seconds)
+        except ComexError as exc:
+            raise _translate(exc) from None
+        effective_limits = self._artifact_limits(destination, limits)
+        artifact_id = artifact_id_for(task_type, idempotency_key)
+        fields = dict(manifest_fields or {})
+
+        async def internal_batches() -> AsyncIterator[QueryBatch]:
+            if hasattr(batches, "__aiter__"):
+                iterator: Any = batches
+            else:
+
+                async def iterable_batches() -> AsyncIterator[PluginBatch]:
+                    for item in batches:
+                        yield item
+
+                iterator = iterable_batches()
+            async for item in iterator:
+                if not isinstance(item, PluginBatch):
+                    raise PluginError("INVALID_BATCH", "Plugin batch is invalid")
+                yield _internal_batch(item)
+
+        try:
+            manifest = await write_artifact_from_batches(
+                batches=internal_batches(),
+                limits=effective_limits,
+                storage=self.storage,
+                registry=self.registry,
+                destination=destination,
+                artifact_id=artifact_id,
+                format_name=format_name,
+                compression=compression,
+                ttl_seconds=ttl,
+                resource_id=resource_id,
+                worker_id=self.worker_id,
+                manifest_fields=fields,
+                timings={},
+                total_started=time.perf_counter(),
+            )
+        except ComexError as exc:
+            raise _translate(exc) from None
+        return manifest.model_dump(mode="json", by_alias=True)
+
+    def report_result(self, output: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(output, dict):
+            raise PluginError("INVALID_RESULT", "Plugin result must be a JSON object")
+        try:
+            json.dumps(output, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise PluginError("INVALID_RESULT", "Plugin result must be JSON-serializable") from exc
+        return redact_value(output)
+
+
+def _current_task_fields() -> tuple[str, str, str, str | None]:
+    try:
+        from conductor.client.context.task_context import get_task_context
+
+        context = get_task_context()
+        task = context.task
+    except Exception:
+        return "unknown", "unknown", "unknown", None
+    task_id = str(getattr(task, "task_id", "") or "unknown")
+    workflow_id = str(getattr(task, "workflow_instance_id", "") or "unknown")
+    input_data = getattr(task, "input_data", None)
+    if not isinstance(input_data, dict):
+        input_data = {}
+    idempotency = input_data.get("idempotency_key") or input_data.get("request_id") or task_id
+    correlation = input_data.get("correlation_id") or getattr(task, "correlation_id", None)
+    return (
+        task_id,
+        workflow_id,
+        str(idempotency),
+        str(correlation) if isinstance(correlation, str) and correlation else None,
+    )
+
+
+def wrap_plugin_function(func: Callable[..., Any], adapter: RuntimeAdapter) -> Callable[..., Any]:
+    def build_runtime() -> PluginRuntime:
+        task_id, workflow_id, idempotency_key, correlation_id = _current_task_fields()
+        return adapter.runtime_for_task(
+            task_id=task_id,
+            workflow_id=workflow_id,
+            idempotency_key=idempotency_key,
+            correlation_id=correlation_id,
+        )
+
+    if inspect.iscoroutinefunction(func):
+
+        @functools.wraps(func)
+        async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
+            token = _bind_runtime(build_runtime())
+            try:
+                return await func(*args, **kwargs)
+            except ComexError as exc:
+                raise _translate(exc) from None
+            finally:
+                _reset_runtime(token)
+
+        return async_wrapper
+
+    @functools.wraps(func)
+    def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
+        token = _bind_runtime(build_runtime())
+        try:
+            return func(*args, **kwargs)
+        except ComexError as exc:
+            raise _translate(exc) from None
+        finally:
+            _reset_runtime(token)
+
+    return sync_wrapper

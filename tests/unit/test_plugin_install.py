@@ -1,0 +1,611 @@
+from __future__ import annotations
+
+import copy
+import io
+import json
+import threading
+import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+import pytest
+from typer.testing import CliRunner
+
+from comex_worker.cli.app import app
+from comex_worker.core.config import load_config
+from comex_worker.plugins import install as plugin_install_module
+from tests.fakes import FakeConductor
+from tests.helpers import env_for_config, write_credential, write_project
+
+runner = CliRunner()
+
+COMMIT_A = "a" * 40
+COMMIT_B = "b" * 40
+PLUGIN_ID = "cw.plugin.helloworld"
+REPO = "ComEx-dev/CW.Plugin.HelloWorld"
+REPO_NAME = "CW.Plugin.HelloWorld"
+WORKER_UUID = "11111111-1111-4111-8111-111111111111"
+SECOND_WORKER_UUID = "22222222-2222-4222-8222-222222222222"
+API_KEY = "cw_" + "A" * 43
+
+_ENTRY_SOURCE = (
+    "from conductor.client.worker.worker_task import worker_task\n\n"
+    '@worker_task(task_definition_name="{task}", register_task_def={register})\n'
+    "def greet(name: str) -> dict:\n"
+    '    return {{"result": f"Hello {{name}}"}}\n'
+)
+
+
+def _entry_source(task_name: str = "hello_work", *, register: bool = True) -> bytes:
+    return _ENTRY_SOURCE.format(task=task_name, register=register).encode()
+
+
+def _manifest(
+    *,
+    plugin_id: str = PLUGIN_ID,
+    repo: str = REPO,
+    task_name: str = "hello_work",
+    entry_point: str = "hello_world.py",
+    **extra: Any,
+) -> bytes:
+    data: dict[str, Any] = {
+        "id": plugin_id,
+        "repo": repo,
+        "task_definition_name": task_name,
+        "entry_point": entry_point,
+    }
+    data.update(extra)
+    return json.dumps(data, indent=2).encode()
+
+
+def _plugin_files(task_name: str = "hello_work", *, register: bool = True) -> dict[str, bytes]:
+    return {
+        "plugin.json": _manifest(task_name=task_name),
+        "hello_world.py": _entry_source(task_name, register=register),
+        "README.md": b"# CW.Plugin.HelloWorld\n",
+    }
+
+
+class _FakeGitHubHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    @property
+    def fake(self) -> _FakeGitHub:
+        return self.server.fake  # type: ignore[attr-defined]
+
+    def log_message(self, format: str, *args: Any) -> None:
+        return
+
+    def _send(self, status: int, payload: Any, content_type: str) -> None:
+        body = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:
+        fake = self.fake
+        path = urlsplit(self.path).path
+        fake.request_paths.append(path)
+        parts = path.strip("/").split("/")
+        if len(parts) < 3 or parts[0] != "repos":
+            self._send(404, {"message": "Not Found"}, "application/json")
+            return
+        owner, repo = parts[1], parts[2]
+        if owner.lower() != fake.owner.lower() or repo.lower() != fake.repo_name.lower():
+            self._send(404, {"message": "Not Found"}, "application/json")
+            return
+        if len(parts) == 3:
+            if fake.repo_status is not None:
+                self._send(fake.repo_status, {"message": "error"}, "application/json")
+                return
+            self._send(
+                200,
+                {
+                    "name": fake.repo_name,
+                    "full_name": f"{fake.owner}/{fake.repo_name}",
+                    "default_branch": fake.default_branch,
+                    "private": False,
+                },
+                "application/json",
+            )
+            return
+        if len(parts) == 5 and parts[3] == "commits" and parts[4] == fake.default_branch:
+            self._send(200, {"sha": fake.current_commit}, "application/json")
+            return
+        if len(parts) == 5 and parts[3] == "zipball" and parts[4] == fake.current_commit:
+            if fake.archive_status is not None:
+                self._send(fake.archive_status, {"message": "error"}, "application/json")
+                return
+            self._send(200, fake.archive_bytes(), "application/zip")
+            return
+        self._send(404, {"message": "Not Found"}, "application/json")
+
+
+class _FakeGitHubServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, address: tuple[str, int], fake: _FakeGitHub) -> None:
+        self.fake = fake
+        super().__init__(address, _FakeGitHubHandler)
+
+
+class _FakeGitHub:
+    def __init__(
+        self,
+        files: dict[str, bytes] | None = None,
+        *,
+        owner: str = "ComEx-dev",
+        repo_name: str = REPO_NAME,
+        default_branch: str = "main",
+        commit: str = COMMIT_A,
+    ) -> None:
+        self.owner = owner
+        self.repo_name = repo_name
+        self.default_branch = default_branch
+        self.current_commit = commit
+        self.commits: dict[str, dict[str, bytes]] = {
+            commit: files if files is not None else _plugin_files()
+        }
+        self.entries: list[tuple[str, bytes]] | None = None
+        self.repo_status: int | None = None
+        self.archive_status: int | None = None
+        self.request_paths: list[str] = []
+        self._server: _FakeGitHubServer | None = None
+        self._thread: threading.Thread | None = None
+
+    @property
+    def url(self) -> str:
+        assert self._server is not None
+        return f"http://127.0.0.1:{int(self._server.server_address[1])}"
+
+    def set_version(self, commit: str, files: dict[str, bytes]) -> None:
+        self.current_commit = commit
+        self.commits[commit] = files
+
+    def archive_bytes(self) -> bytes:
+        entries = self.entries
+        if entries is None:
+            prefix = f"{self.repo_name}-{self.current_commit}/"
+            entries = [
+                (prefix + name, content)
+                for name, content in self.commits[self.current_commit].items()
+            ]
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            for name, content in entries:
+                archive.writestr(name, content)
+        return buffer.getvalue()
+
+    def start(self) -> _FakeGitHub:
+        self._server = _FakeGitHubServer(("127.0.0.1", 0), self)
+        self._thread = threading.Thread(
+            target=self._server.serve_forever,
+            kwargs={"poll_interval": 0.05},
+            name="fake-github",
+            daemon=True,
+        )
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+            self._server = None
+        if self._thread is not None:
+            self._thread.join(timeout=5)
+            self._thread = None
+
+    def __enter__(self) -> _FakeGitHub:
+        return self.start()
+
+    def __exit__(self, *args: Any) -> None:
+        self.stop()
+
+
+def _use_github(monkeypatch: Any, github: _FakeGitHub) -> None:
+    monkeypatch.setattr(plugin_install_module, "GITHUB_API_URL", github.url)
+
+
+def _invoke(config_path: Path, *args: str) -> Any:
+    return runner.invoke(app, ["--json", *args], env=env_for_config(config_path))
+
+
+def _two_workers(raw: dict[str, Any]) -> None:
+    second = copy.deepcopy(raw["workers"][0])
+    second["id"] = "dev-worker-2"
+    second["name"] = "Second Worker"
+    raw["workers"].append(second)
+    raw["supervisor"]["max_workers"] = 4
+    raw["supervisor"]["max_concurrent_tasks"] = 8
+    raw["supervisor"]["max_sql_connections"] = 8
+
+
+def _api_key_config(
+    tmp_path: Path,
+    conductor_url: str,
+    monkeypatch: Any,
+    *,
+    mutate: Any = None,
+    slots: tuple[str, ...] = ("dev-worker-1",),
+) -> Path:
+    credential_base = tmp_path / "credential.json"
+    uuids = {"dev-worker-1": WORKER_UUID, "dev-worker-2": SECOND_WORKER_UUID}
+    for slot in slots:
+        write_credential(
+            tmp_path / "workers" / slot / "credential.json",
+            worker_id=uuids[slot],
+            api_key=API_KEY,
+        )
+    monkeypatch.setenv("COMEX_WORKER_CREDENTIAL_PATH", str(credential_base))
+
+    def api_mutate(raw: dict[str, Any]) -> None:
+        conductor = raw["conductor"]
+        conductor["auth_mode"] = "api_key"
+        conductor.pop("username", None)
+        conductor.pop("password_ref", None)
+        conductor["credential_ref"] = f"file:{credential_base.resolve().as_posix()}"
+        if mutate is not None:
+            mutate(raw)
+
+    return write_project(tmp_path, conductor_url=conductor_url, mutate=api_mutate)
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        "cw.plugin.helloworld",
+        "ComEx-dev/CW.Plugin.HelloWorld",
+        "https://github.com/ComEx-dev/CW.Plugin.HelloWorld",
+    ],
+)
+def test_install_accepts_reference_forms_and_persists_state(
+    tmp_path: Path, monkeypatch: Any, reference: str
+) -> None:
+    with FakeConductor(api_key=API_KEY) as conductor, _FakeGitHub() as github:
+        config_path = _api_key_config(tmp_path, conductor.base_url, monkeypatch)
+        _use_github(monkeypatch, github)
+        result = _invoke(config_path, "plugin", "install", reference)
+        request_paths = list(github.request_paths)
+        conductor_paths = list(conductor.request_paths)
+        conductor_keys = list(conductor.request_api_keys)
+    assert result.exit_code == 0, result.output
+    assert any(path.endswith("/metadata/taskdefs/hello_work") for path in conductor_paths)
+    assert all(key == API_KEY for path, key in conductor_keys if path.startswith("/api/"))
+    payload = json.loads(result.output)
+    assert payload["ok"] is True
+    data = payload["data"]
+    assert data["plugin_id"] == PLUGIN_ID
+    assert data["repo"] == REPO
+    assert data["commit"] == COMMIT_A
+    assert data["task_definition_name"] == "hello_work"
+    assert data["entry_point"] == "hello_world.py"
+    assert data["worker_id"] == "dev-worker-1"
+    plugins_dir = tmp_path / "state" / "plugins"
+    installed = plugins_dir / PLUGIN_ID
+    assert json.loads((installed / "plugin.json").read_text(encoding="utf-8"))["id"] == PLUGIN_ID
+    assert (installed / "hello_world.py").read_bytes() == _entry_source()
+    record = json.loads((plugins_dir / "installed.json").read_text(encoding="utf-8"))
+    assert record["plugins"][PLUGIN_ID] == {
+        "plugin_id": PLUGIN_ID,
+        "repo": REPO,
+        "commit": COMMIT_A,
+        "task_definition_name": "hello_work",
+        "entry_point": "hello_world.py",
+    }
+    config = load_config(config_path)
+    assert "hello_work" in config.workers[0].task_types
+    assert any(path.endswith("/commits/main") for path in request_paths)
+    assert any(path.endswith(f"/zipball/{COMMIT_A}") for path in request_paths)
+
+
+def test_install_starts_runner_registers_task_def_without_leaking_secrets(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    with FakeConductor(api_key=API_KEY) as conductor, _FakeGitHub() as github:
+        config_path = _api_key_config(tmp_path, conductor.base_url, monkeypatch)
+        _use_github(monkeypatch, github)
+        result = _invoke(config_path, "plugin", "install", PLUGIN_ID)
+        assert result.exit_code == 0, result.output
+        assert conductor.task_defs["hello_work"]["name"] == "hello_work"
+        assert any(write["method"] in {"POST", "PUT"} for write in conductor.metadata_writes)
+        assert any(
+            path.endswith("/metadata/taskdefs/hello_work") for path in conductor.request_paths
+        )
+        assert all(
+            key == API_KEY for path, key in conductor.request_api_keys if path.startswith("/api/")
+        )
+        assert API_KEY not in result.output
+        assert "test-worker-password" not in result.output
+
+
+def test_install_rejects_unknown_worker_for_single_worker_config(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    config_path = write_project(tmp_path)
+    original = config_path.read_text(encoding="utf-8")
+    with _FakeGitHub() as github:
+        _use_github(monkeypatch, github)
+        result = _invoke(config_path, "plugin", "install", PLUGIN_ID, "--worker", "missing")
+    assert result.exit_code == 4
+    assert json.loads(result.output)["error"]["code"] == "E_NOT_FOUND"
+    assert config_path.read_text(encoding="utf-8") == original
+    assert not (tmp_path / "state" / "plugins").exists()
+
+
+def test_install_multiple_workers_requires_selection_and_updates_only_target(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    with FakeConductor(api_key=API_KEY) as conductor, _FakeGitHub() as github:
+        config_path = _api_key_config(
+            tmp_path,
+            conductor.base_url,
+            monkeypatch,
+            mutate=_two_workers,
+            slots=("dev-worker-1", "dev-worker-2"),
+        )
+        original = config_path.read_text(encoding="utf-8")
+        _use_github(monkeypatch, github)
+        missing = _invoke(config_path, "plugin", "install", PLUGIN_ID)
+        assert missing.exit_code == 2
+        assert json.loads(missing.output)["error"]["code"] == "E_VALIDATION"
+        unknown = _invoke(config_path, "plugin", "install", PLUGIN_ID, "--worker", "nope")
+        assert unknown.exit_code == 4
+        assert json.loads(unknown.output)["error"]["code"] == "E_NOT_FOUND"
+        assert config_path.read_text(encoding="utf-8") == original
+        assert not (tmp_path / "state" / "plugins").exists()
+        ok = _invoke(config_path, "plugin", "install", PLUGIN_ID, "--worker", "dev-worker-2")
+        assert ok.exit_code == 0, ok.output
+        assert conductor.task_defs["hello_work"]["name"] == "hello_work"
+    config = load_config(config_path)
+    by_id = {worker.id: worker for worker in config.workers}
+    assert "hello_work" not in by_id["dev-worker-1"].task_types
+    assert "hello_work" in by_id["dev-worker-2"].task_types
+    assert not list(config_path.parent.glob("*.tmp"))
+
+
+def _rejection_scenario(
+    tmp_path: Path, kind: str
+) -> tuple[dict[str, bytes] | None, list[tuple[str, bytes]] | None, str]:
+    files = _plugin_files()
+    entries: list[tuple[str, bytes]] | None = None
+    prefix = f"{REPO_NAME}-{COMMIT_A}/"
+    if kind == "missing_manifest":
+        files.pop("plugin.json")
+        return files, None, "plugin.json is missing"
+    if kind == "malformed_manifest":
+        files["plugin.json"] = b"{not-json"
+        return files, None, "not valid JSON"
+    if kind == "extra_manifest_field":
+        files["plugin.json"] = _manifest(description="extra")
+        return files, None, "exactly id"
+    if kind == "id_mismatch":
+        files["plugin.json"] = _manifest(plugin_id="cw.plugin.other")
+        return files, None, "id does not match"
+    if kind == "repo_mismatch":
+        files["plugin.json"] = _manifest(repo="ComEx-dev/CW.Plugin.Other")
+        return files, None, "repo does not match"
+    if kind == "invalid_task_name":
+        files["plugin.json"] = _manifest(task_name="Hello Work")
+        return files, None, "task_definition_name is invalid"
+    if kind == "missing_entry_point":
+        files.pop("hello_world.py")
+        return files, None, "entry_point does not exist"
+    if kind == "wrong_register_flag":
+        files["hello_world.py"] = _entry_source("hello_work", register=False)
+        return files, None, "register_task_def=True"
+    if kind == "wrong_decorated_task":
+        files["hello_world.py"] = _entry_source("other_task")
+        return files, None, "does not declare a worker"
+    if kind == "unsafe_archive_path":
+        entries = [(prefix + "plugin.json", _manifest()), (prefix + "../escape.txt", b"x")]
+        return None, entries, "unsafe path"
+    if kind == "absolute_archive_path":
+        escape = str(tmp_path / "escape.txt")
+        entries = [(prefix + "plugin.json", _manifest()), (escape, b"x")]
+        return None, entries, "unsafe path"
+    raise AssertionError(f"unknown scenario {kind}")
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "missing_manifest",
+        "malformed_manifest",
+        "extra_manifest_field",
+        "id_mismatch",
+        "repo_mismatch",
+        "invalid_task_name",
+        "missing_entry_point",
+        "wrong_register_flag",
+        "wrong_decorated_task",
+        "unsafe_archive_path",
+        "absolute_archive_path",
+    ],
+)
+def test_install_rejects_invalid_plugin_without_changes(
+    tmp_path: Path, monkeypatch: Any, kind: str
+) -> None:
+    config_path = write_project(tmp_path)
+    original = config_path.read_text(encoding="utf-8")
+    files, entries, expected_message = _rejection_scenario(tmp_path, kind)
+    with _FakeGitHub(files) as github:
+        github.entries = entries
+        _use_github(monkeypatch, github)
+        result = _invoke(config_path, "plugin", "install", PLUGIN_ID)
+    assert result.exit_code == 2, result.output
+    payload = json.loads(result.output)
+    assert payload["ok"] is False
+    assert payload["error"]["code"] == "E_VALIDATION"
+    assert expected_message in payload["error"]["message"]
+    assert config_path.read_text(encoding="utf-8") == original
+    assert not (tmp_path / "state" / "plugins").exists()
+    assert not (tmp_path / "escape.txt").exists()
+
+
+def test_reinstall_replaces_atomically_and_failed_validation_preserves_previous(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    files_a = _plugin_files()
+    files_a["old.txt"] = b"v1"
+    files_b = _plugin_files()
+    files_b["README.md"] = b"# v2\n"
+    with FakeConductor(api_key=API_KEY) as conductor, _FakeGitHub(files_a) as github:
+        config_path = _api_key_config(tmp_path, conductor.base_url, monkeypatch)
+        _use_github(monkeypatch, github)
+        first = _invoke(config_path, "plugin", "install", PLUGIN_ID)
+        assert first.exit_code == 0, first.output
+        plugins_dir = tmp_path / "state" / "plugins"
+        plugin_dir = plugins_dir / PLUGIN_ID
+        record_path = plugins_dir / "installed.json"
+        original_config = config_path.read_text(encoding="utf-8")
+        assert (plugin_dir / "old.txt").is_file()
+        github.set_version(COMMIT_B, {**files_b, "plugin.json": b"{bad"})
+        failed = _invoke(config_path, "plugin", "install", PLUGIN_ID)
+        assert failed.exit_code == 2, failed.output
+        assert (plugin_dir / "old.txt").is_file()
+        assert (plugin_dir / "README.md").read_bytes() == b"# CW.Plugin.HelloWorld\n"
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        assert record["plugins"][PLUGIN_ID]["commit"] == COMMIT_A
+        assert config_path.read_text(encoding="utf-8") == original_config
+        github.set_version(COMMIT_B, files_b)
+        second = _invoke(config_path, "plugin", "install", PLUGIN_ID)
+        assert second.exit_code == 0, second.output
+        data = json.loads(second.output)["data"]
+        assert data["commit"] == COMMIT_B
+        assert not (plugin_dir / "old.txt").exists()
+        assert (plugin_dir / "README.md").read_bytes() == b"# v2\n"
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        assert record["plugins"][PLUGIN_ID]["commit"] == COMMIT_B
+        config = load_config(config_path)
+        assert config.workers[0].task_types.count("hello_work") == 1
+        leftovers = [path.name for path in plugins_dir.iterdir() if path.name.startswith(".")]
+        assert leftovers == []
+
+
+def test_config_write_failure_preserves_previous_install_and_config(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    files_b = _plugin_files(task_name="hello_work_two")
+    with FakeConductor(api_key=API_KEY) as conductor, _FakeGitHub() as github:
+        config_path = _api_key_config(tmp_path, conductor.base_url, monkeypatch)
+        _use_github(monkeypatch, github)
+        first = _invoke(config_path, "plugin", "install", PLUGIN_ID)
+        assert first.exit_code == 0, first.output
+        plugins_dir = tmp_path / "state" / "plugins"
+        plugin_dir = plugins_dir / PLUGIN_ID
+        record_path = plugins_dir / "installed.json"
+        original_config = config_path.read_text(encoding="utf-8")
+        original_record = record_path.read_text(encoding="utf-8")
+        original_entry = (plugin_dir / "hello_world.py").read_bytes()
+        github.set_version(COMMIT_B, files_b)
+        original_replace = plugin_install_module._atomic_replace_text
+
+        def failing_replace(path: Path, text: str, *, validate_config: bool = False) -> None:
+            if Path(path) == config_path:
+                raise OSError("injected config failure")
+            original_replace(path, text, validate_config=validate_config)
+
+        monkeypatch.setattr(plugin_install_module, "_atomic_replace_text", failing_replace)
+        failed = _invoke(config_path, "plugin", "install", PLUGIN_ID)
+    assert failed.exit_code != 0
+    assert config_path.read_text(encoding="utf-8") == original_config
+    assert record_path.read_text(encoding="utf-8") == original_record
+    assert (plugin_dir / "hello_world.py").read_bytes() == original_entry
+    assert not list(config_path.parent.glob("*.tmp"))
+
+
+def test_stage_failure_preserves_previous_install_and_config(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    files_b = _plugin_files(task_name="hello_work_two")
+    with FakeConductor(api_key=API_KEY) as conductor, _FakeGitHub() as github:
+        config_path = _api_key_config(tmp_path, conductor.base_url, monkeypatch)
+        _use_github(monkeypatch, github)
+        first = _invoke(config_path, "plugin", "install", PLUGIN_ID)
+        assert first.exit_code == 0, first.output
+        plugins_dir = tmp_path / "state" / "plugins"
+        plugin_dir = plugins_dir / PLUGIN_ID
+        record_path = plugins_dir / "installed.json"
+        original_config = config_path.read_text(encoding="utf-8")
+        original_record = record_path.read_text(encoding="utf-8")
+        original_entry = (plugin_dir / "hello_world.py").read_bytes()
+        github.set_version(COMMIT_B, files_b)
+
+        def failing_copytree(src: Any, dst: Any, *args: Any, **kwargs: Any) -> Any:
+            raise OSError("injected stage failure")
+
+        monkeypatch.setattr(plugin_install_module.shutil, "copytree", failing_copytree)
+        failed = _invoke(config_path, "plugin", "install", PLUGIN_ID)
+    assert failed.exit_code != 0
+    assert config_path.read_text(encoding="utf-8") == original_config
+    assert record_path.read_text(encoding="utf-8") == original_record
+    assert (plugin_dir / "hello_world.py").read_bytes() == original_entry
+    leftovers = [path.name for path in plugins_dir.iterdir() if path.name.startswith(".")]
+    assert leftovers == []
+
+
+def test_registration_failure_rolls_back_install_and_config(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    files_a = _plugin_files()
+    files_b = _plugin_files(task_name="hello_work_two")
+    with FakeConductor(api_key=API_KEY) as conductor, _FakeGitHub(files_a) as github:
+        config_path = _api_key_config(tmp_path, conductor.base_url, monkeypatch)
+        _use_github(monkeypatch, github)
+        first = _invoke(config_path, "plugin", "install", PLUGIN_ID)
+        assert first.exit_code == 0, first.output
+        plugins_dir = tmp_path / "state" / "plugins"
+        plugin_dir = plugins_dir / PLUGIN_ID
+        record_path = plugins_dir / "installed.json"
+        original_config = config_path.read_text(encoding="utf-8")
+        original_record = record_path.read_text(encoding="utf-8")
+        original_entry = (plugin_dir / "hello_world.py").read_bytes()
+        github.set_version(COMMIT_B, files_b)
+        conductor.metadata_status = 500
+        conductor.metadata_read_status = 500
+        failed = _invoke(config_path, "plugin", "install", PLUGIN_ID)
+    assert failed.exit_code != 0
+    assert config_path.read_text(encoding="utf-8") == original_config
+    assert record_path.read_text(encoding="utf-8") == original_record
+    assert (plugin_dir / "hello_world.py").read_bytes() == original_entry
+    leftovers = [path.name for path in plugins_dir.iterdir() if path.name.startswith(".")]
+    assert leftovers == []
+
+
+def test_install_rejects_task_definition_collision_with_another_installed_plugin(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    files_other = {
+        "plugin.json": _manifest(
+            plugin_id="cw.plugin.other",
+            repo="ComEx-dev/CW.Plugin.Other",
+            task_name="hello_work",
+        ),
+        "hello_world.py": _entry_source("hello_work"),
+    }
+    with FakeConductor(api_key=API_KEY) as conductor, _FakeGitHub() as github:
+        config_path = _api_key_config(tmp_path, conductor.base_url, monkeypatch)
+        _use_github(monkeypatch, github)
+        first = _invoke(config_path, "plugin", "install", PLUGIN_ID)
+        assert first.exit_code == 0, first.output
+        plugins_dir = tmp_path / "state" / "plugins"
+        original_record = (plugins_dir / "installed.json").read_text(encoding="utf-8")
+        original_config = config_path.read_text(encoding="utf-8")
+        with _FakeGitHub(files_other, repo_name="CW.Plugin.Other") as other:
+            _use_github(monkeypatch, other)
+            second = _invoke(config_path, "plugin", "install", "ComEx-dev/CW.Plugin.Other")
+        assert second.exit_code == 5, second.output
+        payload = json.loads(second.output)
+        assert payload["error"]["code"] == "E_CONFLICT"
+        assert "already provided" in payload["error"]["message"]
+        assert "cw.plugin.helloworld" in payload["error"]["message"]
+        assert (plugins_dir / "installed.json").read_text(encoding="utf-8") == original_record
+        assert config_path.read_text(encoding="utf-8") == original_config
+        assert not (plugins_dir / "cw.plugin.other").exists()
+        assert [path.name for path in plugins_dir.iterdir() if path.name.startswith(".")] == []

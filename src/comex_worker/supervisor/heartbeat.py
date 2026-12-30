@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 
 import httpx
 import structlog
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from comex_worker.core.config import AppConfig
 from comex_worker.core.constants import (
@@ -48,6 +48,7 @@ HEARTBEAT_READ_TIMEOUT_SECONDS = 10.0
 HEARTBEAT_MAX_BACKOFF_SECONDS = 300.0
 HEARTBEAT_DEFAULT_INTERVAL_SECONDS = 30.0
 HEARTBEAT_MAX_BODY_BYTES = 16 * 1024
+HEARTBEAT_MAX_PLUGINS = 32
 HEARTBEAT_MAX_STATE_BYTES = 64 * 1024
 HEARTBEAT_STATE_FILENAME = "heartbeat.json"
 RUNTIME_COMPATIBILITY_FILENAME = "compatibility.json"
@@ -79,6 +80,62 @@ def _canonical_uuid(value: str) -> str:
     return value
 
 
+class HeartbeatPlugin(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(min_length=1, max_length=128, pattern=r"^[a-z0-9][a-z0-9._-]{0,127}$")
+    repo: str = Field(max_length=201, pattern=r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
+    commit: str = Field(max_length=64, pattern=r"^[0-9a-f]{7,64}$")
+    task_definition_name: str = Field(
+        min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9_.]{0,63}$"
+    )
+    entry_point: str = Field(min_length=1, max_length=255)
+
+    @field_validator("entry_point")
+    @classmethod
+    def validate_entry_point(cls, value: str) -> str:
+        if (
+            value.startswith("/")
+            or value.endswith("/")
+            or "\\" in value
+            or any(part in ("", ".", "..") for part in value.split("/"))
+        ):
+            raise ValueError("plugins.entry_point must be a repo-relative POSIX path")
+        return value
+
+
+def installed_plugin_inventory(config: AppConfig) -> list[HeartbeatPlugin] | None:
+    from comex_worker.plugins.install import PLUGIN_RECORD_FILENAME
+
+    path = config.host.state_dir / "plugins" / PLUGIN_RECORD_FILENAME
+    if not path.exists():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        logger.warning("heartbeat.plugins_record_unreadable")
+        return []
+    if not isinstance(raw, dict) or not isinstance(raw.get("plugins"), dict):
+        logger.warning("heartbeat.plugins_record_invalid")
+        return []
+    records: list[HeartbeatPlugin] = []
+    for key, record in sorted(raw["plugins"].items()):
+        if not isinstance(key, str) or not isinstance(record, dict):
+            continue
+        candidate = {
+            "id": record.get("plugin_id", key),
+            "repo": record.get("repo"),
+            "commit": record.get("commit"),
+            "task_definition_name": record.get("task_definition_name"),
+            "entry_point": record.get("entry_point"),
+        }
+        try:
+            records.append(HeartbeatPlugin.model_validate(candidate))
+        except ValidationError:
+            logger.warning("heartbeat.plugins_record_entry_skipped")
+    return records[:HEARTBEAT_MAX_PLUGINS]
+
+
 class HeartbeatPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -90,6 +147,7 @@ class HeartbeatPayload(BaseModel):
     instance_id: str | None = Field(default=None, min_length=1, max_length=64)
     host_id: str | None = Field(default=None, min_length=1, max_length=128)
     service_name: str | None = Field(default=None, min_length=1, max_length=128)
+    plugins: list[HeartbeatPlugin] | None = Field(default=None, max_length=HEARTBEAT_MAX_PLUGINS)
 
     @model_validator(mode="after")
     def validate_counts(self) -> HeartbeatPayload:
@@ -761,6 +819,7 @@ class HeartbeatLoop:
             instance_id=snapshot.instance_id,
             host_id=snapshot.host_id,
             service_name=snapshot.service_name,
+            plugins=installed_plugin_inventory(self._config),
         )
 
     def _persist(self, now: float) -> None:
