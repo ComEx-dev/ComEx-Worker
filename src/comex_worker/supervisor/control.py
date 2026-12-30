@@ -34,7 +34,9 @@ TOKEN_FILENAME = "control.token"
 TOKEN_HEADER = "x-comex-token"
 MAX_BODY_BYTES = 64 * 1024
 _WORKER_ACTION_RE = re.compile(r"^/workers/([^/]+)/(start|stop|restart|drain|scale)$")
+_PLUGIN_RESTART_RE = re.compile(r"^/plugins/([^/]+)/restart$")
 _WORKER_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,31}$")
+_PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
 
 
 class ControlBackend(Protocol):
@@ -49,6 +51,8 @@ class ControlBackend(Protocol):
     async def shutdown(self) -> None: ...
 
     async def restart(self) -> None: ...
+
+    async def restart_plugin(self, plugin_id: str) -> dict[str, Any]: ...
 
 
 def token_path(state_dir: Path) -> Path:
@@ -291,6 +295,17 @@ class ControlServer:
                 await self._backend.restart()
                 await self._send_json(writer, 200, {"ok": True, "data": {"restarting": True}})
                 return
+            if method == "POST":
+                plugin_match = _PLUGIN_RESTART_RE.fullmatch(path)
+                if plugin_match is not None:
+                    if content_length:
+                        raise RequestValidationError("plugin restart takes no request body")
+                    plugin_id = unquote(plugin_match.group(1))
+                    if not _PLUGIN_ID_RE.fullmatch(plugin_id):
+                        raise NotFoundError("Unknown plugin")
+                    data = await self._backend.restart_plugin(plugin_id)
+                    await self._send_json(writer, 200, {"ok": True, "data": data})
+                    return
             if method == "POST":
                 match = _WORKER_ACTION_RE.fullmatch(path)
                 if match is None:

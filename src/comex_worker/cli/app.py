@@ -66,7 +66,7 @@ from comex_worker.credentials.store import CredentialStore
 from comex_worker.observability.diagnostics import build_support_bundle, run_doctor
 from comex_worker.observability.logging import configure_logging
 from comex_worker.observability.metrics import compute_metrics, render_prometheus
-from comex_worker.plugins.install import install_plugin
+from comex_worker.plugins.install import install_plugin, update_plugin
 from comex_worker.plugins.scaffold import scaffold_plugin
 from comex_worker.registration.enroll import enroll_worker
 from comex_worker.registration.inventory import (
@@ -243,6 +243,55 @@ def plugin_install(
                 "entry_point",
                 "worker_id",
                 "installed_path",
+            ):
+                Console().print(f"  {key}: {data[key]}")
+
+        emit(ctx, result, render)
+
+
+def _restart_plugin_after_update(
+    config: Any, plugin_id: str, affected_workers: list[str]
+) -> dict[str, Any]:
+    if not affected_workers:
+        return {"restart_state": "not_required", "restart_required": False, "restarted_workers": []}
+    if not supervisor_health(config, timeout=0.5):
+        return {"restart_state": "pending", "restart_required": True, "restarted_workers": []}
+    try:
+        response = control_request(config, "POST", f"/plugins/{plugin_id}/restart")
+    except ComexError:
+        return {"restart_state": "pending", "restart_required": True, "restarted_workers": []}
+    restarted = response.get("restarted_workers") if isinstance(response, dict) else None
+    restarted_workers = [str(worker) for worker in restarted] if isinstance(restarted, list) else []
+    state = "restarted" if restarted_workers else "not_required"
+    return {
+        "restart_state": state,
+        "restart_required": False,
+        "restarted_workers": restarted_workers,
+    }
+
+
+@plugin_app.command("update")
+def plugin_update(
+    ctx: typer.Context,
+    plugin_id: str = typer.Argument(..., help="Installed plugin id to update."),
+) -> None:
+    """Update an installed plugin to its repository's current commit."""
+    with error_boundary(ctx):
+        config_path = state_from(ctx).config_path
+        result = update_plugin(plugin_id, config_path)
+        config = load_config(config_path)
+        result.update(_restart_plugin_after_update(config, plugin_id, result["affected_workers"]))
+
+        def render(data: dict[str, Any]) -> None:
+            Console().print(f"Updated plugin {data['plugin_id']} from {data['repo']}")
+            for key in (
+                "old_commit",
+                "new_commit",
+                "added_task_types",
+                "removed_task_types",
+                "affected_workers",
+                "restarted_workers",
+                "restart_state",
             ):
                 Console().print(f"  {key}: {data[key]}")
 

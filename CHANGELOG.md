@@ -16,6 +16,11 @@ a Changelog and the project uses semantic versioning.
 
 ### Added
 
+- `comex-worker plugin update <plugin-id>` atomically updates an installed plugin to
+  the repository's current commit, adjusts affected workers for added/removed declared
+  task types while preserving unrelated types, reports old/new commit, type delta,
+  affected workers and restart state, and asks a running supervisor to restart affected
+  plugin runners against the new code/types.
 - Plugin manifests declare a non-empty, unique `task_types` list instead of one
   `task_definition_name`; install stores the list, adds every declared type to
   the selected worker, rejects duplicate ownership across installed plugins, and

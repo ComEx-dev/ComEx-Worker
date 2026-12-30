@@ -19,6 +19,7 @@ from comex_worker.supervisor.control import (
 class FakeBackend:
     def __init__(self) -> None:
         self.actions: list[tuple[str, str, dict[str, Any]]] = []
+        self.restarted_plugins: list[str] = []
         self.status_calls = 0
         self.metrics_calls = 0
 
@@ -38,6 +39,12 @@ class FakeBackend:
             "action": action,
             "worker": {"worker_id": worker_id, "stale": payload.get("concurrency", 0)},
         }
+
+    async def restart_plugin(self, plugin_id: str) -> dict[str, Any]:
+        self.restarted_plugins.append(plugin_id)
+        if plugin_id == "missing":
+            raise NotFoundError("Unknown plugin")
+        return {"plugin_id": plugin_id, "restarted_workers": ["dev-worker-1"]}
 
     async def shutdown(self) -> None:
         self.actions.append(("shutdown", "", {}))
@@ -100,6 +107,19 @@ async def test_control_worker_actions_and_payload_validation() -> None:
             assert missing.json()["error"]["code"] == "E_NOT_FOUND"
             bad_route = await client.post("/workers/not%20valid/stop", headers=headers)
             assert bad_route.status_code == 404
+            plugin = await client.post("/plugins/cw.plugin.hello/restart", headers=headers)
+            assert plugin.status_code == 200
+            assert plugin.json()["data"]["restarted_workers"] == ["dev-worker-1"]
+            assert backend.restarted_plugins[-1] == "cw.plugin.hello"
+            missing_plugin = await client.post("/plugins/missing/restart", headers=headers)
+            assert missing_plugin.status_code == 404
+            assert missing_plugin.json()["error"]["code"] == "E_NOT_FOUND"
+            bad_plugin = await client.post("/plugins/not%20valid/restart", headers=headers)
+            assert bad_plugin.status_code == 404
+            plugin_body = await client.post(
+                "/plugins/cw.plugin.hello/restart", headers=headers, content=b"{}"
+            )
+            assert plugin_body.status_code == 400
             bad_body = await client.post(
                 "/workers/dev-worker-1/stop",
                 headers=headers,

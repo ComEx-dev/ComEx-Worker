@@ -10,13 +10,18 @@ configuration, and the install-time registration verification.
 - Installed record: `<host.state_dir>/plugins/installed.json` with `plugin_id`, `repo`,
   `commit`, `task_types`, and `entry_point` per plugin.
 - `comex-worker plugin install <repo-or-plugin-id> [--worker <id>]` writes both atomically.
+- `comex-worker plugin update <plugin-id>` fetches the installed repository's current
+  commit, re-runs the same manifest/decorated-task/ownership verification as install,
+  and atomically replaces files, record and worker assignments.
 
 ## Process model
 
 - One plugin runner process per assigned `(worker slot, plugin)` pair. A plugin is
   assigned to a worker slot when at least one of its `task_types` is in that worker's
   `task_types` and an installed record exists. Install adds every declared task type
-  to the selected worker's configured `task_types`.
+  to the selected worker's configured `task_types`. Update adds newly declared types to
+  workers that were assigned any old declared type and removes old types no longer
+  declared, preserving unrelated configured types.
 - The supervisor spawns plugin runners alongside the built-in worker when the worker
   starts (initial start, `worker start`, scale/restart), restarts crashed plugin
   runners with the same backoff policy as workers, and forwards `DRAIN`/`STOP` to
@@ -32,6 +37,11 @@ configuration, and the install-time registration verification.
   task definition through the worker-scoped read-back route, then stops that verification
   runner before returning. The host supervisor starts the long-running runner after
   the install (it reloads the worker configuration for plugin assignments).
+- After a successful update the CLI asks a running supervisor to restart the affected
+  plugin runners through `POST /plugins/<plugin-id>/restart`. The supervisor reloads the
+  worker configuration, stops old plugin runners for the plugin, and starts them again
+  against the new code/types. If no supervisor is reachable the update succeeds and the
+  CLI reports the restart as required/pending.
 
 The plugin-facing runtime API for connectors, secrets, storage, artifact state and
 result reporting is specified in [plugin runtime API](../contracts/plugin-runtime-api.md).
@@ -55,13 +65,16 @@ The reference `comex.data.export` plugin lives in `examples/plugins/cw.plugin.da
 - Plugin runners require `conductor.auth_mode: api_key` and an enrolled worker
   credential; install fails clearly otherwise.
 
-## Install verification and rollback
+## Install/update verification and rollback
 
-1. Fetch/validate the plugin and stage files (no worker state changes yet).
+1. Fetch/validate the plugin and stage files (no worker state changes yet). Update
+   resolves the repository from the installed record and checks ownership conflicts
+   against every other installed plugin.
 2. Move files, record, and config into place with backups of the previous state.
 3. Start the temporary runner and poll `GET /api/metadata/taskdefs/<name>` until the
    definition reads back with the matching `name`.
 4. On any startup/registration/read-back failure, stop the runner, restore the previous
    plugin directory, record, and config, and exit non-zero.
 5. On success, stop the temporary runner, delete the backup, and report id/repo/commit/
-   task type list without credentials.
+   task type list without credentials. Update reports old/new commit, added/removed task
+   types, affected workers and the runner restart state.

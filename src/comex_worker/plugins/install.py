@@ -148,6 +148,27 @@ def _fetch_archive(client: httpx.Client, repository: dict[str, str], commit: str
     return response.content
 
 
+def _fetch_plugin(owner: str, name: str) -> tuple[dict[str, str], str, bytes]:
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "comex-worker",
+    }
+    try:
+        with httpx.Client(
+            base_url=GITHUB_API_URL,
+            headers=headers,
+            follow_redirects=True,
+            timeout=30.0,
+        ) as client:
+            repository = _resolve_repository(client, owner, name)
+            commit = _fetch_commit(client, repository)
+            archive = _fetch_archive(client, repository, commit)
+    except httpx.HTTPError as exc:
+        raise NetworkError("GitHub API request failed") from exc
+    return repository, commit, archive
+
+
 def _archive_path(name: str) -> PurePosixPath:
     if (
         not name
@@ -320,6 +341,33 @@ def _validate_manifest(root: Path, expected_id: str, expected_repo: str) -> dict
     return manifest
 
 
+def _validate_plugin_candidate(
+    root: Path, plugin_id: str, repository: dict[str, str]
+) -> dict[str, Any]:
+    manifest = _validate_manifest(root, plugin_id, repository["full_name"])
+    require_plugin_env(manifest["required_env"], RequestValidationError)
+    _verify_decorated_worker(root, manifest["entry_point"], manifest["task_types"])
+    return manifest
+
+
+def _check_task_type_conflicts(
+    existing_plugins: dict[str, dict[str, Any]],
+    plugin_id: str,
+    task_types: list[str],
+) -> None:
+    for other_id, other in existing_plugins.items():
+        if other_id == plugin_id:
+            continue
+        claimed = set(record_task_types(other, other_id))
+        for task_type in task_types:
+            if task_type in claimed:
+                raise ConflictError(
+                    f"Task type {task_type!r} is already provided by installed plugin "
+                    f"{other_id!r} on this host; remove the existing install before installing "
+                    f"{plugin_id!r}"
+                )
+
+
 def _verify_decorated_worker(root: Path, entry_point: str, task_types: list[str]) -> None:
     try:
         # The plugin entry point is intentionally imported to validate its decorator.
@@ -406,12 +454,61 @@ def _updated_config_text(
     if not missing:
         return None
     task_types.extend(missing)
+    return _validated_config_text(config, raw)
+
+
+def _validated_config_text(config: AppConfig, raw: dict[str, Any]) -> str:
     base_dir = config.source_path.parent if config.source_path is not None else Path.cwd()
     try:
         AppConfig.model_validate(expand_env(raw), context={"base_dir": base_dir})
     except ValidationError as exc:
         raise ConfigError(format_validation_error(exc)) from exc
     return yaml.safe_dump(raw, sort_keys=False)
+
+
+def _updated_config_for_update(
+    config: AppConfig,
+    raw: dict[str, Any],
+    old_task_types: list[str],
+    new_task_types: list[str],
+) -> tuple[str | None, list[str], str | None]:
+    workers = raw.get("workers")
+    if not isinstance(workers, list):
+        raise ConfigError("Configuration workers must be a list")
+    old_set = set(old_task_types)
+    new_set = set(new_task_types)
+    affected: list[str] = []
+    verification_worker: str | None = None
+    changed = False
+    for entry in workers:
+        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
+            raise ConfigError("Configuration workers must be a list")
+        worker_id = entry["id"]
+        task_types = entry.get("task_types")
+        if not isinstance(task_types, list):
+            raise ConfigError(f"Worker {worker_id!r} task_types must be a list")
+        had_old = any(task_type in old_set for task_type in task_types)
+        if had_old:
+            filtered = [
+                task_type
+                for task_type in task_types
+                if task_type not in old_set or task_type in new_set
+            ]
+            target = filtered + [
+                task_type for task_type in new_task_types if task_type not in filtered
+            ]
+            if target != task_types:
+                entry["task_types"] = target
+                changed = True
+            affected.append(worker_id)
+        elif any(task_type in new_set for task_type in task_types):
+            affected.append(worker_id)
+        if verification_worker is None and any(
+            task_type in new_set for task_type in entry.get("task_types", task_types)
+        ):
+            verification_worker = worker_id
+    new_config_text = _validated_config_text(config, raw) if changed else None
+    return new_config_text, sorted(affected), verification_worker
 
 
 def installed_plugins_path(state_dir: Path) -> Path:
@@ -585,104 +682,169 @@ def install_plugin(
     owner, name = _reference_parts(reference)
     with tempfile.TemporaryDirectory(prefix="comex-plugin-") as temporary:
         destination = Path(temporary)
-        headers = {
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "comex-worker",
-        }
-        try:
-            with httpx.Client(
-                base_url=GITHUB_API_URL,
-                headers=headers,
-                follow_redirects=True,
-                timeout=30.0,
-            ) as client:
-                repository = _resolve_repository(client, owner, name)
-                commit = _fetch_commit(client, repository)
-                archive = _fetch_archive(client, repository, commit)
-        except httpx.HTTPError as exc:
-            raise NetworkError("GitHub API request failed") from exc
+        repository, commit, archive = _fetch_plugin(owner, name)
         root = _extract_archive(archive, destination)
         plugin_id = plugin_id_for_repo(repository["name"])
-        manifest = _validate_manifest(root, plugin_id, repository["full_name"])
-        require_plugin_env(manifest["required_env"], RequestValidationError)
+        manifest = _validate_plugin_candidate(root, plugin_id, repository)
         task_types = manifest["task_types"]
-        _verify_decorated_worker(root, manifest["entry_point"], task_types)
-        new_config_text = _updated_config_text(config, raw, selected_worker, task_types)
         state_dir = config.host.state_dir
-        plugins_dir = state_dir / "plugins"
-        record_path = installed_plugins_path(state_dir)
         existing_plugins = load_installed_plugins(state_dir)
-        conflicts: list[tuple[str, str]] = []
-        for other_id, other in existing_plugins.items():
-            if other_id == plugin_id:
-                continue
-            claimed = set(record_task_types(other, other_id))
-            conflicts.extend(
-                (task_type, other_id) for task_type in task_types if task_type in claimed
-            )
-        if conflicts:
-            conflict_type, collision = conflicts[0]
-            raise ConflictError(
-                f"Task type {conflict_type!r} is already provided by installed plugin "
-                f"{collision!r} on this host; remove the existing install before installing "
-                f"{plugin_id!r}"
-            )
-        record = {
-            "plugin_id": plugin_id,
-            "repo": repository["full_name"],
-            "commit": commit,
-            "task_types": list(task_types),
-            "entry_point": manifest["entry_point"],
-            "version": manifest["version"],
-            "inputs": manifest["inputs"],
-            "outputs": manifest["outputs"],
-            "dependencies": manifest["dependencies"],
-            "required_env": manifest["required_env"],
-        }
-        updated_plugins = dict(existing_plugins)
-        updated_plugins[plugin_id] = record
-        new_record_text = json.dumps({"plugins": updated_plugins}, indent=2, sort_keys=True) + "\n"
-        old_record_text = record_path.read_text(encoding="utf-8") if record_path.exists() else None
-        old_config_text = config_path.read_text(encoding="utf-8")
-        final_dir = plugins_dir / plugin_id
-        staging_dir = plugins_dir / f".stage-{plugin_id}-{uuid.uuid4().hex}"
-        backup_dir = plugins_dir / f".backup-{plugin_id}-{uuid.uuid4().hex}"
-        plugins_dir.mkdir(parents=True, exist_ok=True)
+        _check_task_type_conflicts(existing_plugins, plugin_id, task_types)
+        new_config_text = _updated_config_text(config, raw, selected_worker, task_types)
+        final_dir, _record = _replace_installed_plugin(
+            config_path=config_path,
+            config=config,
+            root=root,
+            repository=repository,
+            commit=commit,
+            manifest=manifest,
+            plugin_id=plugin_id,
+            existing_plugins=existing_plugins,
+            new_config_text=new_config_text,
+            verification_worker=selected_worker,
+        )
+    return {
+        "plugin_id": plugin_id,
+        "repo": repository["full_name"],
+        "commit": commit,
+        "task_types": list(task_types),
+        "entry_point": manifest["entry_point"],
+        "worker_id": selected_worker,
+        "installed_path": str(final_dir),
+        "config_path": str(config_path),
+    }
+
+
+def update_plugin(plugin_id: str, config_path: Path) -> dict[str, Any]:
+    config_path = Path(config_path).expanduser().resolve()
+    config = load_config(config_path)
+    raw = _read_raw_config(config_path)
+    existing_plugins = load_installed_plugins(config.host.state_dir)
+    record = existing_plugins.get(plugin_id)
+    if record is None:
+        raise NotFoundError(f"Plugin {plugin_id!r} is not installed")
+    old_task_types = record_task_types(record, plugin_id)
+    old_commit = record.get("commit")
+    if not isinstance(old_commit, str) or not old_commit:
+        raise ConfigError(f"Installed plugin {plugin_id!r} has an invalid commit value")
+    repo_value = record.get("repo")
+    if not isinstance(repo_value, str) or not repo_value:
+        raise ConfigError(f"Installed plugin {plugin_id!r} has an invalid repo value")
+    owner, name = parse_repo(repo_value)
+    with tempfile.TemporaryDirectory(prefix="comex-plugin-") as temporary:
+        destination = Path(temporary)
+        repository, commit, archive = _fetch_plugin(owner, name)
+        root = _extract_archive(archive, destination)
+        manifest = _validate_plugin_candidate(root, plugin_id, repository)
+        new_task_types = manifest["task_types"]
+        _check_task_type_conflicts(existing_plugins, plugin_id, new_task_types)
+        new_config_text, affected_workers, verification_worker = _updated_config_for_update(
+            config, raw, old_task_types, new_task_types
+        )
+        final_dir, _record = _replace_installed_plugin(
+            config_path=config_path,
+            config=config,
+            root=root,
+            repository=repository,
+            commit=commit,
+            manifest=manifest,
+            plugin_id=plugin_id,
+            existing_plugins=existing_plugins,
+            new_config_text=new_config_text,
+            verification_worker=verification_worker,
+        )
+    return {
+        "plugin_id": plugin_id,
+        "repo": repository["full_name"],
+        "old_commit": old_commit,
+        "new_commit": commit,
+        "task_types": list(new_task_types),
+        "added_task_types": [
+            task_type for task_type in new_task_types if task_type not in old_task_types
+        ],
+        "removed_task_types": [
+            task_type for task_type in old_task_types if task_type not in new_task_types
+        ],
+        "affected_workers": affected_workers,
+        "entry_point": manifest["entry_point"],
+        "installed_path": str(final_dir),
+        "config_path": str(config_path),
+    }
+
+
+def _replace_installed_plugin(
+    *,
+    config_path: Path,
+    config: AppConfig,
+    root: Path,
+    repository: dict[str, str],
+    commit: str,
+    manifest: dict[str, Any],
+    plugin_id: str,
+    existing_plugins: dict[str, dict[str, Any]],
+    new_config_text: str | None,
+    verification_worker: str | None,
+) -> tuple[Path, dict[str, Any]]:
+    task_types = manifest["task_types"]
+    record = {
+        "plugin_id": plugin_id,
+        "repo": repository["full_name"],
+        "commit": commit,
+        "task_types": list(task_types),
+        "entry_point": manifest["entry_point"],
+        "version": manifest["version"],
+        "inputs": manifest["inputs"],
+        "outputs": manifest["outputs"],
+        "dependencies": manifest["dependencies"],
+        "required_env": manifest["required_env"],
+    }
+    state_dir = config.host.state_dir
+    plugins_dir = state_dir / "plugins"
+    record_path = installed_plugins_path(state_dir)
+    updated_plugins = dict(existing_plugins)
+    updated_plugins[plugin_id] = record
+    new_record_text = json.dumps({"plugins": updated_plugins}, indent=2, sort_keys=True) + "\n"
+    old_record_text = record_path.read_text(encoding="utf-8") if record_path.exists() else None
+    old_config_text = config_path.read_text(encoding="utf-8")
+    final_dir = plugins_dir / plugin_id
+    staging_dir = plugins_dir / f".stage-{plugin_id}-{uuid.uuid4().hex}"
+    backup_dir = plugins_dir / f".backup-{plugin_id}-{uuid.uuid4().hex}"
+    plugins_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        shutil.copytree(root, staging_dir)
+    except BaseException:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        raise
+    moved_old = False
+    installed = False
+    try:
+        if final_dir.exists():
+            os.replace(final_dir, backup_dir)
+            moved_old = True
+        os.replace(staging_dir, final_dir)
+        installed = True
         try:
-            shutil.copytree(root, staging_dir)
+            _atomic_replace_text(record_path, new_record_text)
         except BaseException:
-            shutil.rmtree(staging_dir, ignore_errors=True)
+            _restore_installed_directory(final_dir, backup_dir if moved_old else None)
+            installed = False
             raise
-        moved_old = False
-        installed = False
-        try:
-            if final_dir.exists():
-                os.replace(final_dir, backup_dir)
-                moved_old = True
-            os.replace(staging_dir, final_dir)
-            installed = True
+        if new_config_text is not None:
             try:
-                _atomic_replace_text(record_path, new_record_text)
+                _atomic_replace_text(config_path, new_config_text, validate_config=True)
             except BaseException:
+                if old_record_text is None:
+                    record_path.unlink(missing_ok=True)
+                else:
+                    _atomic_replace_text(record_path, old_record_text)
                 _restore_installed_directory(final_dir, backup_dir if moved_old else None)
                 installed = False
                 raise
-            if new_config_text is not None:
-                try:
-                    _atomic_replace_text(config_path, new_config_text, validate_config=True)
-                except BaseException:
-                    if old_record_text is None:
-                        record_path.unlink(missing_ok=True)
-                    else:
-                        _atomic_replace_text(record_path, old_record_text)
-                    _restore_installed_directory(final_dir, backup_dir if moved_old else None)
-                    installed = False
-                    raise
+        if verification_worker is not None:
             runner = None
             try:
-                runner = _start_plugin_runner(config_path, selected_worker, plugin_id)
-                _verify_plugin_runner(config, selected_worker, task_types, runner)
+                runner = _start_plugin_runner(config_path, verification_worker, plugin_id)
+                _verify_plugin_runner(config, verification_worker, task_types, runner)
             except BaseException:
                 if runner is not None:
                     _stop_plugin_runner(runner, config.supervisor.shutdown_timeout_seconds + 5.0)
@@ -699,21 +861,12 @@ def install_plugin(
                 raise
             else:
                 _stop_plugin_runner(runner, config.supervisor.shutdown_timeout_seconds + 5.0)
-        except BaseException:
-            if not installed:
-                shutil.rmtree(staging_dir, ignore_errors=True)
-            if moved_old and backup_dir.exists() and not final_dir.exists():
-                os.replace(backup_dir, final_dir)
-            raise
-        if moved_old:
-            shutil.rmtree(backup_dir, ignore_errors=True)
-    return {
-        "plugin_id": plugin_id,
-        "repo": repository["full_name"],
-        "commit": commit,
-        "task_types": list(task_types),
-        "entry_point": manifest["entry_point"],
-        "worker_id": selected_worker,
-        "installed_path": str(final_dir),
-        "config_path": str(config_path),
-    }
+    except BaseException:
+        if not installed:
+            shutil.rmtree(staging_dir, ignore_errors=True)
+        if moved_old and backup_dir.exists() and not final_dir.exists():
+            os.replace(backup_dir, final_dir)
+        raise
+    if moved_old:
+        shutil.rmtree(backup_dir, ignore_errors=True)
+    return final_dir, record

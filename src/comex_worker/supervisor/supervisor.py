@@ -862,6 +862,12 @@ class Supervisor:
             with suppress(Exception):
                 await asyncio.gather(watcher, return_exceptions=True)
 
+    async def _await_plugin_watcher(self, key: tuple[str, str]) -> None:
+        watcher = self._plugin_watchers.get(key)
+        if watcher is not None and watcher is not asyncio.current_task():
+            with suppress(Exception):
+                await asyncio.gather(watcher, return_exceptions=True)
+
     def _require_worker(self, worker_id: str) -> WorkerConfig:
         try:
             return self.config.worker(worker_id)
@@ -1016,6 +1022,57 @@ class Supervisor:
         self.restart_config = config
         self._stopping = True
         self._shutdown_event.set()
+
+    async def restart_plugin(self, plugin_id: str) -> dict[str, Any]:
+        from comex_worker.plugins.install import record_task_types
+
+        if self._stopping:
+            raise ConflictError("Supervisor is stopping; retry once it is running")
+        record = self._installed_plugin_records().get(plugin_id)
+        if record is None:
+            raise NotFoundError(f"Plugin {plugin_id!r} is not installed")
+        config = await asyncio.to_thread(load_config, self.config_path)
+        if (
+            config.host.state_dir != self.config.host.state_dir
+            or config.host.id != self.config.host.id
+            or config.host.instance_id != self.config.host.instance_id
+        ):
+            raise ConflictError(
+                "Stop and start the supervisor through its launcher to change its identity, "
+                "state directory, or control listener"
+            )
+        self._validate_overrides(config)
+        task_types = record_task_types(record, plugin_id)
+        self.config = config
+        restarted_workers: list[str] = []
+        for worker in config.workers:
+            key = (worker.id, plugin_id)
+            assigned = any(task_type in worker.task_types for task_type in task_types)
+            if not assigned and key not in self._plugin_processes:
+                continue
+            async with self._action_lock(worker.id):
+                proc = self._plugin_processes.get(key)
+                if proc is not None and proc.returncode is None:
+                    self._plugin_expected_stop.add(key)
+                    await self._send_control(proc, "STOP")
+                    exited = await self._wait_exit(
+                        proc, timeout=config.supervisor.shutdown_timeout_seconds + 5.0
+                    )
+                    if not exited:
+                        await self._terminate(proc)
+                await self._await_plugin_watcher(key)
+                self._plugin_restart_attempts.pop(key, None)
+                self._plugin_next_restart.pop(key, None)
+                self._plugin_expected_stop.discard(key)
+                if assigned and self.registry.get_desired_state(worker.id) == "running":
+                    await self._spawn_plugin_runner(worker, plugin_id, record)
+                    restarted_workers.append(worker.id)
+        self._notify_heartbeat()
+        return {
+            "plugin_id": plugin_id,
+            "restarted_workers": restarted_workers,
+            "task_types": task_types,
+        }
 
     async def metrics(self) -> str:
         status = await self.status()
