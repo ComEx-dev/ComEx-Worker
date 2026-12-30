@@ -1,0 +1,8 @@
+[project]
+name = "cw-plugin-dataexport"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+  "conductor-python==2.1.0",
+  "comex-worker @ git+https://github.com/ComEx-dev/ComEx-Worker.git@5982d4a6a975d3cfd73ae0607214353022f3f82b",
+]

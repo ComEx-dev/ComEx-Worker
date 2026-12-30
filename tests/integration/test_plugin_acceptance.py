@@ -208,7 +208,7 @@ def test_published_example_repo_layout_passes_install_validation(
     scaffold_plugin(REPO)
     root = scaffold_root / REPO.split("/", 1)[1]
     files = {path.name: path.read_bytes() for path in root.iterdir() if path.is_file()}
-    assert set(files) == {"plugin.json", "hello_world.py", "README.md"}
+    assert set(files) == {"plugin.json", "pyproject.toml", "hello_world.py", "README.md"}
 
     with FakeConductor(api_key=API_KEY) as conductor, _FakeGitHub(files) as github:
         config_path = _api_key_config(

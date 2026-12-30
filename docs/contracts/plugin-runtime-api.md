@@ -2,8 +2,11 @@
 
 This is the supported interface between an installed ComEx-Worker plugin and the
 worker process that runs it. A plugin is operator-installed code; the manifest
-remains the four fields (`id`, `repo`, `task_definition_name`, `entry_point`).
-There is no dependency field and no semantic version field.
+declares `id`, `repo`, `task_definition_name`, `entry_point`, `version`,
+`inputs`, `outputs`, `dependencies` and optional `required_env` (see
+`docs/plugins/plugin-lifecycle.md` in Worker Management for the full schema).
+Dependencies are declarative for author-side `uv sync`; worker install does not
+install them into the worker environment.
 
 ## Import and dependency policy
 
@@ -18,7 +21,7 @@ There is no dependency field and no semantic version field.
 - No new dependency may be bundled for a plugin. A task type that needs a package
   not in the worker environment cannot be migrated until the worker runtime adds
   that package through a normal worker release.
-- The manifest stays at four fields; the entry point declares
+- The entry point declares
   `@worker_task(task_definition_name=..., register_task_def=True)`.
 
 ## Task invocation and result reporting
@@ -155,7 +158,9 @@ installed through `comex-worker plugin install cw.plugin.dataexport`. It imports
 only `conductor.client.worker.worker_task` and `comex_worker.plugin_api`, reads
 the source artifact through `runtime.artifacts`, writes the export through
 `runtime.artifacts.write`, and returns the manifest through
-`runtime.result.report`. It adds no dependency and no manifest field.
+`runtime.result.report`. Its dependencies are the documented
+`conductor-python` and `comex-worker` packages, and it uses only the shared
+manifest fields.
 
 ## Remaining task types and API gaps
 

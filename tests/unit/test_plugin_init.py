@@ -34,7 +34,7 @@ def test_plugin_init_defaults_scaffold_standard_template(tmp_path: Path, monkeyp
         "plugin_id": "cw.plugin.helloworld",
         "task_definition_name": "hello_work",
         "entry_point": "hello_world.py",
-        "files": ["plugin.json", "hello_world.py", "README.md"],
+        "files": ["plugin.json", "pyproject.toml", "hello_world.py", "README.md"],
     }
     manifest = json.loads((root / "plugin.json").read_text(encoding="utf-8"))
     assert manifest == {
@@ -42,8 +42,25 @@ def test_plugin_init_defaults_scaffold_standard_template(tmp_path: Path, monkeyp
         "repo": "ComEx-dev/CW.Plugin.HelloWorld",
         "task_definition_name": "hello_work",
         "entry_point": "hello_world.py",
+        "version": "0.1.0",
+        "inputs": ["name: str"],
+        "outputs": ["result: dict"],
+        "dependencies": ["conductor-python==2.1.0"],
     }
-    assert list(manifest) == ["id", "repo", "task_definition_name", "entry_point"]
+    assert list(manifest) == [
+        "id",
+        "repo",
+        "task_definition_name",
+        "entry_point",
+        "version",
+        "inputs",
+        "outputs",
+        "dependencies",
+    ]
+    pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'name = "cw-plugin-helloworld"' in pyproject
+    assert 'version = "0.1.0"' in pyproject
+    assert 'dependencies = ["conductor-python==2.1.0"]' in pyproject
     assert (root / "hello_world.py").read_text(encoding="utf-8") == (
         "from conductor.client.worker.worker_task import worker_task\n"
         "\n"
@@ -53,8 +70,8 @@ def test_plugin_init_defaults_scaffold_standard_template(tmp_path: Path, monkeyp
     )
     readme = (root / "README.md").read_text(encoding="utf-8")
     assert "comex-worker plugin install cw.plugin.helloworld" in readme
-    assert "python -m venv .venv" in readme
-    assert "python -m pip install conductor-python==2.1.0" in readme
+    assert "uv sync" in readme
+    assert "uv run python" in readme
     assert "module.greet('Ada')" in readme
     assert '{"result": "Hello Ada"}' in readme
 

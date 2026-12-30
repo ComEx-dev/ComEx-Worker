@@ -9,6 +9,10 @@ from comex_worker.core.errors import ConflictError, RequestValidationError
 
 _REPO_PART_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 _TASK_DEFINITION_RE = re.compile(r"^[a-z][a-z0-9_.]{0,63}$")
+_PLUGIN_VERSION = "0.1.0"
+_PLUGIN_DEPENDENCIES = ["conductor-python==2.1.0"]
+_PLUGIN_INPUTS = ["name: str"]
+_PLUGIN_OUTPUTS = ["result: dict"]
 
 _ENTRY_POINT_TEMPLATE = """from conductor.client.worker.worker_task import worker_task
 
@@ -30,13 +34,18 @@ comex-worker plugin install {plugin_id}
 ## Local test
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate
-python -m pip install conductor-python==2.1.0
-python -c "import importlib.util, json; spec = importlib.util.spec_from_file_location('plugin', '{entry_point}'); module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module); print(json.dumps(module.greet('Ada')))"
+uv sync
+uv run python -c "import importlib.util, json; spec = importlib.util.spec_from_file_location('plugin', '{entry_point}'); module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module); print(json.dumps(module.greet('Ada')))"
 ```
 
 The last command prints `{{"result": "Hello Ada"}}`.
+"""
+
+_PYPROJECT_TEMPLATE = """[project]
+name = "{package_name}"
+version = "{version}"
+requires-python = ">=3.12"
+dependencies = {dependencies}
 """
 
 
@@ -105,10 +114,23 @@ def scaffold_plugin(
         "repo": f"{owner}/{repo_name}",
         "task_definition_name": task_definition_name,
         "entry_point": entry_path.as_posix(),
+        "version": _PLUGIN_VERSION,
+        "inputs": list(_PLUGIN_INPUTS),
+        "outputs": list(_PLUGIN_OUTPUTS),
+        "dependencies": list(_PLUGIN_DEPENDENCIES),
     }
     manifest_path = target / "plugin.json"
+    pyproject_path = target / "pyproject.toml"
     readme_path = target / "README.md"
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    pyproject_path.write_text(
+        _PYPROJECT_TEMPLATE.format(
+            package_name=plugin_id.replace(".", "-"),
+            version=_PLUGIN_VERSION,
+            dependencies=json.dumps(_PLUGIN_DEPENDENCIES),
+        ),
+        encoding="utf-8",
+    )
     entry_file.write_text(
         _ENTRY_POINT_TEMPLATE.format(task_definition_name_json=json.dumps(task_definition_name)),
         encoding="utf-8",
@@ -128,5 +150,5 @@ def scaffold_plugin(
         "plugin_id": plugin_id,
         "task_definition_name": task_definition_name,
         "entry_point": entry_path.as_posix(),
-        "files": ["plugin.json", entry_path.as_posix(), "README.md"],
+        "files": ["plugin.json", "pyproject.toml", entry_path.as_posix(), "README.md"],
     }
