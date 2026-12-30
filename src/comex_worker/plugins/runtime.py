@@ -12,6 +12,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from pydantic import ValidationError
+
 from comex_worker.connectors.base import QueryBatch, QueryTimings, SqlConnector
 from comex_worker.connectors.factory import create_connector
 from comex_worker.core.config import AppConfig, StorageDestinationConfig
@@ -30,11 +32,16 @@ from comex_worker.plugin_api import (
 from comex_worker.processing.models import ArtifactManifest, ColumnMeta
 from comex_worker.registry.store import Registry
 from comex_worker.security.secrets import SecretResolver
+from comex_worker.security.templates import TemplateRegistry, load_templates
 from comex_worker.storage.manager import StorageManager
+from comex_worker.tasks.models import ExecutionLimits, SqlQueryRequest
 from comex_worker.tasks.sql_engine import (
     EffectiveLimits,
     artifact_id_for,
     authorize_destination,
+    build_sql_plan,
+    collect_inline,
+    effective_limits,
     effective_ttl,
     validate_artifact_options,
     write_artifact_from_batches,
@@ -44,6 +51,15 @@ from comex_worker.tasks.transform import artifact_batches_from_path
 
 def _translate(exc: ComexError) -> PluginError:
     return PluginError(exc.code.value, exc.message, retryable=exc.retryable)
+
+
+def _sql_request_error(exc: ValidationError) -> PluginError:
+    parts: list[str] = []
+    for error in exc.errors(include_url=False, include_input=False):
+        location = ".".join(str(part) for part in error.get("loc", ()))
+        message = error.get("msg", "invalid value")
+        parts.append(f"{location}: {message}" if location else message)
+    return PluginError("INVALID_INPUT", "SQL request is invalid: " + "; ".join(parts))
 
 
 def _plugin_batch(batch: QueryBatch) -> PluginBatch:
@@ -84,6 +100,7 @@ class RuntimeAdapter:
         self.storage = StorageManager(config, self.secrets_resolver)
         self._connectors: dict[str, SqlConnector] = {}
         self._connector_lock = threading.Lock()
+        self._templates: TemplateRegistry | None = None
 
     def runtime_for_task(
         self,
@@ -197,6 +214,77 @@ class RuntimeAdapter:
                 await connector.aclose()
             except ComexError as exc:
                 raise _translate(exc) from None
+
+    def _template_registry(self) -> TemplateRegistry:
+        if self._templates is None:
+            directory = self.config.host.queries_dir or (self.config.host.state_dir / "queries")
+            self._templates = load_templates(directory, self.config.sql_policies)
+        return self._templates
+
+    async def sql_query(
+        self,
+        resource_id: str,
+        *,
+        template_id: str | None = None,
+        template_version: int | None = None,
+        parameters: dict[str, Any] | None = None,
+        sql: str | None = None,
+        limits: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if not isinstance(resource_id, str):
+            raise PluginError("INVALID_INPUT", "resource_id is required")
+        if parameters is not None and not isinstance(parameters, dict):
+            raise PluginError("INVALID_INPUT", "parameters must be an object")
+        if limits is not None and not isinstance(limits, dict):
+            raise PluginError("INVALID_INPUT", "limits must be an object")
+        try:
+            request = SqlQueryRequest(
+                request_id="plugin-sql-query",
+                resource_id=resource_id,
+                template_id=template_id,
+                template_version=template_version,
+                parameters=parameters or {},
+                sql=sql,
+                limits=ExecutionLimits.model_validate(limits or {}),
+            )
+        except ValidationError as exc:
+            raise _sql_request_error(exc) from None
+        try:
+            policy, policy_id = self.config.policy_for(self.worker_id, resource_id)
+            resource = self.config.resource(resource_id)
+        except ComexError as exc:
+            raise PluginError(
+                "E_AUTHORIZATION", "Resource is not authorized for this worker"
+            ) from exc
+        if not resource.enabled:
+            raise PluginError("E_AUTHORIZATION", "Resource is not enabled on this worker")
+        try:
+            templates = (
+                self._template_registry() if template_id is not None else TemplateRegistry([])
+            )
+            plan = build_sql_plan(request, policy=policy, policy_id=policy_id, templates=templates)
+        except ComexError as exc:
+            raise _translate(exc) from None
+        bounded = effective_limits(plan, request.limits, self.config, inline=True)
+        connector = self._connector(resource_id)
+        timings = QueryTimings()
+        started = time.perf_counter()
+        try:
+            columns, rows, row_count = await collect_inline(plan, bounded, connector, timings)
+        except ComexError as exc:
+            raise _translate(exc) from None
+        duration_ms = round((time.perf_counter() - started) * 1000.0, 3)
+        template = plan.template
+        return {
+            "resource_id": plan.resource_id,
+            "mode": plan.mode,
+            "template_id": template.id if template else None,
+            "template_version": template.version if template else None,
+            "columns": [column.model_dump(mode="json") for column in columns],
+            "rows": rows,
+            "row_count": row_count,
+            "duration_ms": duration_ms,
+        }
 
     def describe_storage(self, destination_id: str) -> dict[str, Any]:
         try:

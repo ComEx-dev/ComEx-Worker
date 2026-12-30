@@ -173,11 +173,36 @@ class HealthService:
         return self._backend.worker_health_facts()
 
 
+class SqlService:
+    def __init__(self, backend: Any) -> None:
+        self._backend = backend
+
+    async def query(
+        self,
+        resource_id: str,
+        *,
+        template_id: str | None = None,
+        template_version: int | None = None,
+        parameters: dict[str, Any] | None = None,
+        sql: str | None = None,
+        limits: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return await self._backend.sql_query(
+            resource_id,
+            template_id=template_id,
+            template_version=template_version,
+            parameters=parameters,
+            sql=sql,
+            limits=limits,
+        )
+
+
 class PluginRuntime:
     def __init__(self, backend: Any, context: TaskContext) -> None:
         self.context = context
         self.secrets = SecretsService(backend)
         self.connectors = ConnectorsService(backend)
+        self.sql = SqlService(backend)
         self.storage = StorageService(backend)
         self.artifacts = ArtifactsService(backend)
         self.result = ResultService(backend)

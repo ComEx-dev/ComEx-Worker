@@ -111,10 +111,44 @@ returns secrets, connection details, file paths or raw payloads.
   above worker limits.
 - Error behavior: connector/authorization failures raise `PluginError`; driver
   details are not exposed.
-- **Current gap:** the documented connector handle does not expose the worker SQL
-  template/policy validator. Operators installing a plugin trust it to issue SQL
-  against its configured resource; policy-aware SQL task migration is deferred
-  (see remaining gaps below).
+- A raw connector handle is not policy-aware: use `runtime.sql.query` for
+  read-only task queries that must pass the worker's SQL policy, template
+  validation, limits and inline result rules.
+
+### Read SQL — `runtime.sql`
+
+`await query(resource_id, *, template_id=None, template_version=None,
+parameters=None, sql=None, limits=None) -> dict`
+
+- Runs a bounded read-only query through the worker's SQL planner: exactly one of
+  `template_id` (registered template, optional numeric `template_version`) or
+  `sql` (restricted read-only SQL when the worker's policy allows
+  `allow_restricted_sql`) must be supplied.
+- `resource_id` must be enabled and authorized for the current worker slot and
+  bound to that resource's SQL policy. `parameters` is the template parameter
+  object; `limits` is an optional object with the same bounded fields as the
+  task contract (`max_rows`, `max_bytes`, `timeout_seconds`, `batch_rows`).
+- Template access requires the template to match the worker's resource/policy
+  and be listed in the policy's `allowed_templates`; template parameters are
+  validated and rendered by the worker, and worker-managed pagination parameters
+  cannot be set by the caller.
+- Restricted SQL is parsed and checked against the policy's allowed schemas,
+  tables, views and functions. Injection, multiple statements, DML/DDL,
+  cross-database/linked-server references, system catalogs and disallowed
+  functions fail closed with `PluginError(E_SQL_POLICY)`.
+- Effective limits are the minimum of the worker limits, SQL policy (inline
+  limits), template limits and caller limits. Inline row/byte overruns fail with
+  `PluginError(E_RESOURCE_LIMIT)`; query timeouts fail with
+  `PluginError(E_QUERY_TIMEOUT)`.
+- Returns `resource_id`, `mode` (`template` or `restricted`), `template_id`,
+  `template_version`, `columns` (worker column schema dicts), `rows`
+  (JSON-safe cell lists), `row_count` and inclusive query `duration_ms`. Error
+  codes follow the worker vocabulary (`E_VALIDATION`, `E_AUTHORIZATION`,
+  `E_NOT_FOUND`, `E_SQL_POLICY`, `E_RESOURCE_LIMIT`, `E_QUERY_TIMEOUT`,
+  `E_DB_CONNECTION`, `E_SQL_EXECUTION`) or `INVALID_INPUT` for malformed
+  request arguments.
+- `runtime.sql` does not expose stored procedures, mutations or artifact writes;
+  those remain separate follow-up services.
 
 ### Storage — `runtime.storage`
 
@@ -184,18 +218,19 @@ Named migrated task types not ported in this ticket:
 
 - `comex.data.transform` — needs a documented transform-operation contract on
   top of artifact batches.
-- `comex.sql.extract`, `comex.sql.procedure`, `comex.sql.query` — need a
-  policy-aware connector/query-plan service (template validation, SQL policy
-  checks, watermark/pagination, output formatting).
+- `comex.sql.extract`, `comex.sql.procedure` — need a policy-aware artifact
+  output/watermark/procedure service on top of `runtime.sql`.
 - `comex.sql.update`, `comex.sql.upsert`, `comex.sql.delete` — need policy-aware
   mutation planning and affected-row reporting.
 
+`comex.sql.query` is delivered by the `cw.plugin.tasks` plugin repository
+through `runtime.sql.query`; it preserves the existing `comex.sql.query`
+request/output contract and returns the inline result.
+
 Current API gaps and follow-up scope:
 
-- SQL policy/template enforcement is not exposed through `runtime.connectors`;
-  SQL task types remain built-in until a policy-aware connector API is defined.
-- No documented connector result coercion, pagination/watermark, or stored
-  procedure output service.
+- No policy-aware artifact output, watermark/pagination planning or stored
+  procedure output service; `runtime.sql` covers inline read queries only.
 - Artifact reads are local-only; remote/S3 artifact reads and artifact deletion
   are not exposed.
 - No plugin task metrics/trace service beyond result reporting; future work may
