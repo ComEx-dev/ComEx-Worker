@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -17,13 +18,13 @@ _PLUGIN_OUTPUTS = ["result: dict"]
 _ENTRY_POINT_TEMPLATE = """from conductor.client.worker.worker_task import worker_task
 
 @worker_task(task_definition_name={task_definition_name_json}, register_task_def=True)
-def greet(name: str) -> dict:
+def {function_name}(name: str) -> dict:
     return {{"result": f"Hello {{name}}"}}
 """
 
 _README_TEMPLATE = """# {repo_name}
 
-ComEx-Worker plugin that provides the `{task_definition_name}` task type.
+ComEx-Worker plugin that provides {task_types}.
 
 ## Install
 
@@ -35,7 +36,7 @@ comex-worker plugin install {plugin_id}
 
 ```bash
 uv sync
-uv run python -c "import importlib.util, json; spec = importlib.util.spec_from_file_location('plugin', '{entry_point}'); module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module); print(json.dumps(module.greet('Ada')))"
+uv run python -c "import importlib.util, json; spec = importlib.util.spec_from_file_location('plugin', '{entry_point}'); module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module); print(json.dumps(module.{function_name}('Ada')))"
 ```
 
 The last command prints `{{"result": "Hello Ada"}}`.
@@ -84,16 +85,36 @@ def _validate_entry_point(entry_point: str) -> PurePosixPath:
     return path
 
 
+def _entry_point_source(task_types: list[str]) -> str:
+    functions: list[str] = []
+    for index, task_type in enumerate(task_types):
+        function_name = (
+            "greet" if index == 0 else "greet_" + re.sub(r"[^A-Za-z0-9_]", "_", task_type)
+        )
+        functions.append(
+            _ENTRY_POINT_TEMPLATE.format(
+                task_definition_name_json=json.dumps(task_type),
+                function_name=function_name,
+            ).rstrip()
+        )
+    return "\n\n".join(functions) + "\n"
+
+
 def scaffold_plugin(
     repo: str,
     *,
-    task_definition_name: str = "hello_work",
+    task_types: Sequence[str],
     entry_point: str = "hello_world.py",
     force: bool = False,
 ) -> dict[str, Any]:
     owner, repo_name = parse_repo(repo)
-    if not _TASK_DEFINITION_RE.fullmatch(task_definition_name):
-        raise RequestValidationError("task definition name must match ^[a-z][a-z0-9_.]{0,63}$")
+    declared = list(task_types)
+    if not declared or any(not isinstance(task, str) or not task for task in declared):
+        raise RequestValidationError("task types must be a non-empty list")
+    if len(set(declared)) != len(declared):
+        raise RequestValidationError("task types must be unique")
+    if not all(_TASK_DEFINITION_RE.fullmatch(task) for task in declared):
+        raise RequestValidationError("task type must match ^[a-z][a-z0-9_.]{0,63}$")
     entry_path = _validate_entry_point(entry_point)
     plugin_id = plugin_id_for_repo(repo_name)
     target = Path.cwd() / repo_name
@@ -112,7 +133,7 @@ def scaffold_plugin(
     manifest = {
         "id": plugin_id,
         "repo": f"{owner}/{repo_name}",
-        "task_definition_name": task_definition_name,
+        "task_types": declared,
         "entry_point": entry_path.as_posix(),
         "version": _PLUGIN_VERSION,
         "inputs": list(_PLUGIN_INPUTS),
@@ -131,14 +152,13 @@ def scaffold_plugin(
         ),
         encoding="utf-8",
     )
-    entry_file.write_text(
-        _ENTRY_POINT_TEMPLATE.format(task_definition_name_json=json.dumps(task_definition_name)),
-        encoding="utf-8",
-    )
+    first_function = "greet"
+    entry_file.write_text(_entry_point_source(declared), encoding="utf-8")
     readme_path.write_text(
         _README_TEMPLATE.format(
             repo_name=repo_name,
-            task_definition_name=task_definition_name,
+            task_types=", ".join(f"`{task_type}`" for task_type in declared),
+            function_name=first_function,
             plugin_id=plugin_id,
             entry_point=entry_path.as_posix(),
         ),
@@ -148,7 +168,7 @@ def scaffold_plugin(
         "root": str(target),
         "repo": manifest["repo"],
         "plugin_id": plugin_id,
-        "task_definition_name": task_definition_name,
+        "task_types": declared,
         "entry_point": entry_path.as_posix(),
         "files": ["plugin.json", "pyproject.toml", entry_path.as_posix(), "README.md"],
     }

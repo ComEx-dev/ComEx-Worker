@@ -98,18 +98,23 @@ comex-worker init
 comex-worker config validate
 ```
 
-Validate a task request without executing it (this checks the request contract,
-not a live Conductor task):
+Validate a task request without executing it (this checks installed plugin
+ownership and worker assignment, not the plugin's input contract):
 
 ```bash
 comex-worker task validate \
-  --task-type comex.sql.extract \
-  --input '{"request_id":"req-1","idempotency_key":"idem-1","resource_id":"demo-sales","template_id":"demo_sales_extract","destination_id":"local-artifacts","output_format":"parquet","compression":"zstd"}'
+  --task-type cw.plugin.sample_task \
+  --input '{"request_id":"req-1"}'
 ```
 
 `init` writes a worker-free configuration to `~/.comex/config.yaml` with
 Worker Management templates enabled. The generated `conductor.base_url` is
-`https://worker.hecvncomex.com/api`. For local onboarding, enroll a worker,
+`https://worker.hecvncomex.com/api`. It also emits an explicit top-level
+`worker_management` section (`base_url: https://worker.hecvncomex.com/api/worker/v1`,
+`ca_bundle: null`, `allow_cert: false`, `client_cert: null`, `client_key: null`,
+`proxy: null`, `trust_env: true`) that can be edited for Worker Management
+TLS/proxy settings without changing Conductor's connection settings. For local
+onboarding, enroll a worker,
 start the supervisor, and check its status:
 
 ```bash
@@ -197,6 +202,16 @@ Secrets are always references (`env:`, `file:`, `systemd:`, `dpapi:`) resolved b
 `SecretResolver`; they are never placed in YAML, task payloads, logs or artifacts.
 `config show` prints references only. See [configuration conventions](AGENTS.md#configuration-conventions).
 
+The Worker Management connection (managed templates and `wm:` managed secrets) has
+its own optional top-level `worker_management` section: `base_url`, `ca_bundle`,
+`allow_cert`, `client_cert`, `client_key`, `proxy` and `trust_env`. Explicit values
+take precedence. An omitted `base_url` derives `https://<host>/api/worker/v1` from
+`registration.base_url`; omitted TLS/proxy values fall back to the matching
+`conductor` fields, so existing configs without the section behave unchanged.
+Production enforces the canonical `https://worker.hecvncomex.com/api/worker/v1`;
+development may target a local endpoint. TLS verification is always on, and the
+worker credential remains `conductor.credential_ref`.
+
 Validate before rollout:
 
 ```bash
@@ -247,24 +262,24 @@ Inspected source tag `conductor-oss/conductor@v3.34.12` and pinned
 | SDK 2.1.0 is synchronous and injects Basic auth via private `default_headers` | Runtime uses async HTTPX adapter; SDK stays pinned as a dev compatibility check. See [ADR-0001](docs/adr/0001-conductor-rest-transport.md) |
 | No worker registration/heartbeat/progress API on the gateway | Host identity, registry, heartbeats and control are implemented locally in ComEx-Worker |
 
-The built-in worker does **not** register task definitions on startup. Installed
-plugin runners register and run their own decorated task definition through the
-worker-scoped metadata route; see [Plugin runners](docs/operations/plugin-runners.md)
-and the [plugin runtime API](docs/contracts/plugin-runtime-api.md).
-For built-in tasks, publish [conductor/task-definitions](conductor/task-definitions/)
-through an approved admin identity and add [conductor/workflows](conductor/workflows/)
-the same way.
+The worker ships with zero built-in task definitions and never registers task
+definitions on startup. Installed plugin runners register and run their own
+decorated task definitions through the worker-scoped metadata route; see
+[Plugin runners](docs/operations/plugin-runners.md) and the
+[plugin runtime API](docs/contracts/plugin-runtime-api.md).
+[conductor/task-definitions](conductor/task-definitions/) and
+[conductor/workflows](conductor/workflows/) remain deployment metadata and
+examples that can be published through an approved admin identity.
 
 ## Example task contracts
 
 Task-type identifiers are accepted dynamically by worker configuration
 (`^[a-z][a-z0-9_.]{0,63}$`); Worker Management validates enrollment, approval
-and delegation against the live Conductor task-definition catalog. Scaffold and
-enrollment emit only explicitly configured or installed task types. Old built-in
-names remain syntactically valid but are no longer built in: add a plugin that
-provides the name or rely on the retained template definitions
-(`comex.sql.healthcheck`, `comex.sql.query`, `comex.worker.healthcheck`);
-enrollment fails with `UNKNOWN_TASK_TYPE` when the definition is absent.
+and delegation against the live Conductor task-definition catalog. A worker task
+type list may be empty, and every configured type must be served by exactly one
+installed plugin; unmatched or duplicate ownership fails config validation and
+is reported by `doctor`. Scaffold and enrollment emit only configured or
+installed task types.
 
 | Task | Output |
 |---|---|
@@ -276,10 +291,12 @@ enrollment fails with `UNKNOWN_TASK_TYPE` when the definition is absent.
 | `comex.data.export` | New artifact manifest in the requested destination/format |
 | `comex.worker.healthcheck` | Worker identity, status, task types, resources and Conductor readiness |
 
-Task request/response JSON Schemas are generated under
-[src/comex_worker/schemas/](src/comex_worker/schemas/). The full task input and output
-contracts are defined in [src/comex_worker/tasks/models.py](src/comex_worker/tasks/models.py).
-Conductor definitions and workflows are validated for schema drift in CI.
+Task types are delivered by plugins (the existing names above are provided by
+installed plugins such as `cw.plugin.tasks`). Worker configuration and plugin
+manifests define their own contracts; only the configuration JSON Schema is
+generated under [src/comex_worker/schemas/](src/comex_worker/schemas/).
+Conductor task-definition and workflow metadata is validated for structural
+consistency in CI.
 
 ## Deployment
 

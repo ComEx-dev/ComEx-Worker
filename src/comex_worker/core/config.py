@@ -25,6 +25,7 @@ from comex_worker.core.constants import (
     CANONICAL_MANAGEMENT_URL,
     CANONICAL_REGISTRATION_URL,
     CANONICAL_SERVER_URL,
+    CANONICAL_WORKER_MANAGEMENT_URL,
     DEFAULT_ALLOWED_FUNCTIONS,
     DEFAULT_INLINE_MAX_BYTES,
     HARD_DENIED_FUNCTIONS,
@@ -329,6 +330,55 @@ class ConductorConfig(BaseModel):
         return self
 
 
+class WorkerManagementConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    base_url: str | None = None
+    ca_bundle: OptionalConfigPath = None
+    allow_cert: bool | None = None
+    client_cert: OptionalConfigPath = None
+    client_key: OptionalConfigPath = None
+    proxy: str | None = None
+    trust_env: bool | None = None
+
+    @field_validator("base_url")
+    @classmethod
+    def validate_base_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        raw = value.strip().rstrip("/")
+        parts = urlsplit(raw)
+        if parts.scheme not in ("http", "https"):
+            raise ValueError("worker_management.base_url must use http or https")
+        if not parts.hostname or parts.username or parts.password:
+            raise ValueError("worker_management.base_url must not contain credentials")
+        if parts.query or parts.fragment:
+            raise ValueError("worker_management.base_url must not contain a query or fragment")
+        if not parts.path.rstrip("/").endswith("/api/worker/v1"):
+            raise ValueError("worker_management.base_url must end with /api/worker/v1")
+        return urlunsplit((parts.scheme, parts.netloc, parts.path.rstrip("/"), "", ""))
+
+    @field_validator("proxy")
+    @classmethod
+    def validate_proxy(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        parts = urlsplit(value)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError("worker_management.proxy must be an http or https proxy URL")
+        if parts.username or parts.password:
+            raise ValueError("put proxy credentials in environment variables, not in YAML")
+        return value.strip()
+
+    @model_validator(mode="after")
+    def validate_worker_management(self) -> WorkerManagementConfig:
+        if (self.client_cert is None) != (self.client_key is None):
+            raise ValueError(
+                "worker_management.client_cert and client_key must be configured together"
+            )
+        return self
+
+
 def validate_worker_id(value: str) -> str:
     if not _WORKER_ID_RE.fullmatch(value):
         raise ValueError("worker id must match [a-z0-9][a-z0-9._-]{1,31}")
@@ -503,6 +553,9 @@ class SQLPolicyConfig(BaseModel):
     allowed_templates: list[str] = Field(default_factory=list)
     allow_restricted_sql: bool = False
     allow_procedures: bool = False
+    allow_updates: bool = False
+    allow_upserts: bool = False
+    allow_deletes: bool = False
     allowed_procedures: list[ProcedurePolicy] = Field(default_factory=list)
     allowed_functions: list[str] = Field(default_factory=lambda: list(DEFAULT_ALLOWED_FUNCTIONS))
     max_rows: int = Field(default=100_000, ge=1, le=100_000_000)
@@ -584,6 +637,9 @@ class SQLPolicyConfig(BaseModel):
             not self.allow_restricted_sql
             and not self.allow_procedures
             and not self.allowed_templates
+            and not self.allow_updates
+            and not self.allow_upserts
+            and not self.allow_deletes
         ):
             raise ValueError("policy enables no SQL access mode")
         return self
@@ -606,7 +662,7 @@ class WorkerConfig(BaseModel):
 
     id: str
     name: str | None = None
-    task_types: list[TaskType] = Field(min_length=1)
+    task_types: list[TaskType] = Field(default_factory=list)
     task_domain: str | None = None
     concurrency: int = Field(default=1, ge=1, le=64)
     poll_interval_ms: int = Field(default=1000, ge=100, le=60_000)
@@ -811,6 +867,7 @@ class AppConfig(BaseModel):
     limits: LimitsConfig = Field(default_factory=LimitsConfig)
     conductor: ConductorConfig
     registration: RegistrationConfig = Field(default_factory=RegistrationConfig)
+    worker_management: WorkerManagementConfig = Field(default_factory=WorkerManagementConfig)
     servers: dict[str, ConductorServerConfig] = Field(default_factory=dict)
     active_server: str | None = None
     resources: dict[str, ResourceConfig] = Field(default_factory=dict)
@@ -857,6 +914,13 @@ class AppConfig(BaseModel):
                 raise ValueError(
                     "registration.base_url must equal the fixed worker endpoint "
                     f"{CANONICAL_REGISTRATION_URL}"
+                )
+            if urlsplit(self.worker_management_base_url).scheme != "https":
+                raise ValueError("worker_management.base_url must use https outside development")
+            if self.worker_management_base_url != CANONICAL_WORKER_MANAGEMENT_URL:
+                raise ValueError(
+                    "worker_management.base_url must equal the fixed worker endpoint "
+                    f"{CANONICAL_WORKER_MANAGEMENT_URL}"
                 )
             if self.registration.management_url != CANONICAL_MANAGEMENT_URL:
                 raise ValueError(
@@ -938,6 +1002,38 @@ class AppConfig(BaseModel):
                 return worker
         raise ConfigError(f"Unknown worker {worker_id!r}")
 
+    @property
+    def worker_management_base_url(self) -> str:
+        if self.worker_management.base_url is not None:
+            return self.worker_management.base_url
+        parts = urlsplit(self.registration.base_url)
+        return f"{parts.scheme}://{parts.netloc}/api/worker/v1"
+
+    def resolved_worker_management(self) -> WorkerManagementConfig:
+        settings = self.worker_management
+        conductor = self.conductor
+        return settings.model_copy(
+            update={
+                "base_url": self.worker_management_base_url,
+                "ca_bundle": settings.ca_bundle
+                if settings.ca_bundle is not None
+                else conductor.ca_bundle,
+                "allow_cert": conductor.allow_cert
+                if settings.allow_cert is None
+                else settings.allow_cert,
+                "client_cert": settings.client_cert
+                if settings.client_cert is not None
+                else conductor.client_cert,
+                "client_key": settings.client_key
+                if settings.client_key is not None
+                else conductor.client_key,
+                "proxy": settings.proxy if settings.proxy is not None else conductor.proxy,
+                "trust_env": conductor.trust_env
+                if settings.trust_env is None
+                else settings.trust_env,
+            }
+        )
+
     def policy_for(self, worker_id: str, resource_id: str) -> tuple[SQLPolicyConfig, str]:
         worker = self.worker(worker_id)
         if resource_id not in worker.resources:
@@ -999,7 +1095,12 @@ def format_validation_error(exc: ValidationError) -> str:
     return "Invalid configuration: " + "; ".join(parts)
 
 
-def load_config(path: str | Path, *, env: dict[str, str] | None = None) -> AppConfig:
+def load_config(
+    path: str | Path,
+    *,
+    env: dict[str, str] | None = None,
+    validate_task_types: bool = True,
+) -> AppConfig:
     config_path = Path(path).expanduser().resolve()
     try:
         raw_text = config_path.read_text(encoding="utf-8")
@@ -1020,6 +1121,10 @@ def load_config(path: str | Path, *, env: dict[str, str] | None = None) -> AppCo
     config.source_path = config_path
     if config.host.queries_dir is None:
         config.host.queries_dir = (config_path.parent / "queries").resolve()
+    if validate_task_types:
+        from comex_worker.plugins.install import validate_configured_task_types
+
+        validate_configured_task_types(config)
     return config
 
 

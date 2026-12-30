@@ -220,14 +220,13 @@ lint, mypy, drift checks, pytest, Windows tests, Docker smoke [V]): [P]
     enrollment/approval) is the task-type source of truth; any valid identifier
     matching `^[a-z][a-z0-9_.]{0,63}$` (for example plugin type `hello_work`)
     is accepted by worker config, scaffold and enrollment. Retained template
-    definitions `comex.sql.healthcheck`, `comex.sql.query` and
-    `comex.worker.healthcheck` keep working where already provided;
-    `comex.sql.extract`, `comex.sql.procedure`, `comex.data.transform`,
-    `comex.data.export` and the SQL mutation types are plugin-provided going
-    forward; legacy `comex_sql_probe` is historical only. Old names stay
-    syntactically valid but need a plugin or retained template definition; when
+    definitions for all existing `comex.*` task type names are delivered by
+    installed plugins (for example `cw.plugin.tasks`); the worker ships with no
+    built-in task definitions and every configured type must be served by
+    exactly one installed plugin; legacy `comex_sql_probe` is historical only.
+    Old names stay syntactically valid but need an installed plugin; when
     absent from the live catalog enrollment fails with `UNKNOWN_TASK_TYPE`
-    and message guidance to install the plugin or use the template definition. [V]
+    and message guidance to install the plugin. [V]
 14. **Resolved inline output cap:** target inline output <=65536 bytes
     serialized; worker migrated `inline_max_bytes` from 1 MiB to a 32 KiB
     default with 61440-byte policy maximum (4096-byte envelope/column reserve),

@@ -14,7 +14,7 @@ from comex_worker.core.config import load_config
 from comex_worker.core.identity import load_or_create_host_identity
 from comex_worker.supervisor.control import ControlServer, rotate_control_token
 from comex_worker.supervisor.supervisor import Supervisor
-from tests.helpers import env_for_config, free_port, write_project
+from tests.helpers import env_for_config, free_port, write_installed_plugins, write_project
 
 
 @pytest.mark.parametrize("action", ["start", "restart"])
@@ -28,6 +28,7 @@ async def test_worker_lifecycle_guides_supervisor_reload_after_worker_add(
         raw["supervisor"]["max_sql_connections"] = 8
 
     config_path = write_project(tmp_path, control_port=free_port(), mutate=allow_second_worker)
+    write_installed_plugins(tmp_path / "state", {"test.fixture": ["comex.worker.healthcheck"]})
     config = load_config(config_path)
     identity = load_or_create_host_identity(config.host.state_dir, configured_id=config.host.id)
     supervisor = Supervisor(config, identity, config_path)

@@ -625,7 +625,12 @@ class RegistrationClient:
         task_type: str | None = None,
     ) -> None:
         GLOBAL_REDACTOR.register_secret(api_key)
-        resolved_task_type = task_type or self._config.workers[0].task_types[0]
+        configured = (
+            self._config.workers[0].task_types
+            if self._config.workers and self._config.workers[0].task_types
+            else []
+        )
+        resolved_task_type = task_type or (configured[0] if configured else "probe")
         url = (
             f"{self._config.conductor.base_url.rstrip('/')}/tasks/poll/batch/"
             f"{quote(resolved_task_type, safe='')}"

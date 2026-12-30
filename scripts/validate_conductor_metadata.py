@@ -14,8 +14,6 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from comex_worker.tasks.models import TASK_INPUT_MODELS, TASK_OUTPUT_MODELS  # noqa: E402
-
 TASK_DIR = ROOT / "conductor" / "task-definitions"
 WORKFLOW_DIR = ROOT / "conductor" / "workflows"
 REQUIRED_TASK_DEFS = {
@@ -23,6 +21,9 @@ REQUIRED_TASK_DEFS = {
     "comex.sql.extract",
     "comex.sql.procedure",
     "comex.sql.healthcheck",
+    "comex.sql.update",
+    "comex.sql.upsert",
+    "comex.sql.delete",
     "comex.data.transform",
     "comex.data.export",
     "comex.worker.healthcheck",
@@ -40,10 +41,6 @@ _EXPRESSION = re.compile(r"\$\{([^}]+)\}")
 
 def _load(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
-
-
-def _schema_keys(model: Any, *, by_alias: bool = False) -> set[str]:
-    return set(model.model_json_schema(by_alias=by_alias).get("properties", {}))
 
 
 def validate_task_defs() -> tuple[dict[str, dict[str, Any]], list[str]]:
@@ -92,48 +89,15 @@ def validate_task_defs() -> tuple[dict[str, dict[str, Any]], list[str]]:
             errors.append(f"{name}: unexpected retryLogic")
         if data.get("timeoutPolicy") not in {"RETRY", "TIME_OUT_WF", "ALERT_ONLY"}:
             errors.append(f"{name}: unexpected timeoutPolicy")
-        model = TASK_INPUT_MODELS.get(name)
-        if model is None:
-            errors.append(f"{name}: no runtime input model")
-            continue
-        expected_in = _schema_keys(model)
-        expected_out = _schema_keys(TASK_OUTPUT_MODELS[name], by_alias=True)
-        input_keys = set(data.get("inputKeys", []))
-        output_keys = set(data.get("outputKeys", []))
-        if not input_keys <= expected_in or not expected_in <= input_keys:
-            errors.append(
-                f"{name}: inputKeys differ from runtime model: "
-                f"missing={sorted(expected_in - input_keys)} extra={sorted(input_keys - expected_in)}"
-            )
-        if name == "comex.sql.procedure":
-            procedure_expected = _schema_keys(TASK_OUTPUT_MODELS[name], by_alias=True) | {
-                "artifact_id",
-                "artifact_ref",
-                "destination_id",
-                "format",
-                "compression",
-                "size_bytes",
-                "sha256",
-                "schema",
-                "extracted_at",
-                "processing_duration_ms",
-                "expires_at",
-                "resource_id",
-                "template_id",
-                "template_version",
-                "procedure",
-                "mode",
-                "watermark",
-                "source_artifacts",
-                "operation",
-                "transform_operations",
-            }
-            expected_out = procedure_expected
-        if output_keys != expected_out:
-            errors.append(
-                f"{name}: outputKeys differ from runtime contract: "
-                f"missing={sorted(expected_out - output_keys)} extra={sorted(output_keys - expected_out)}"
-            )
+        for field in ("inputKeys", "outputKeys"):
+            keys = data.get(field)
+            if (
+                not isinstance(keys, list)
+                or not keys
+                or not all(isinstance(key, str) and key for key in keys)
+                or len(set(keys)) != len(keys)
+            ):
+                errors.append(f"{name}: {field} must be a non-empty list of unique names")
     missing = REQUIRED_TASK_DEFS - set(defs)
     if missing:
         errors.append("missing required task definitions: " + ", ".join(sorted(missing)))

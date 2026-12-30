@@ -66,7 +66,7 @@ from comex_worker.credentials.store import CredentialStore
 from comex_worker.observability.diagnostics import build_support_bundle, run_doctor
 from comex_worker.observability.logging import configure_logging
 from comex_worker.observability.metrics import compute_metrics, render_prometheus
-from comex_worker.plugins.install import install_plugin
+from comex_worker.plugins.install import install_plugin, update_plugin
 from comex_worker.plugins.scaffold import scaffold_plugin
 from comex_worker.registration.enroll import enroll_worker
 from comex_worker.registration.inventory import (
@@ -190,10 +190,10 @@ def init(
 def plugin_init(
     ctx: typer.Context,
     repo: str = typer.Argument(..., help="Plugin repository in owner/repo form."),
-    task_definition_name: str = typer.Option(
-        "hello_work",
-        "--task-definition-name",
-        help="Conductor task definition name declared by the plugin.",
+    task_types: list[str] | None = typer.Option(
+        None,
+        "--task-type",
+        help="Task type declared by the plugin; repeat for multiple task types.",
     ),
     entry_point: str = typer.Option(
         "hello_world.py",
@@ -206,16 +206,18 @@ def plugin_init(
 ) -> None:
     """Create an offline plugin scaffold in ./<repo-name>."""
     with error_boundary(ctx):
+        if not task_types:
+            raise RequestValidationError("At least one --task-type is required")
         result = scaffold_plugin(
             repo,
-            task_definition_name=task_definition_name,
+            task_types=task_types,
             entry_point=entry_point,
             force=force,
         )
 
         def render(data: dict[str, Any]) -> None:
             Console().print(f"Initialized plugin scaffold in {data['root']}")
-            for key in ("plugin_id", "task_definition_name", "entry_point", "files"):
+            for key in ("plugin_id", "task_types", "entry_point", "files"):
                 Console().print(f"  {key}: {data[key]}")
 
         emit(ctx, result, render)
@@ -239,10 +241,59 @@ def plugin_install(
             Console().print(f"Installed plugin {data['plugin_id']} from {data['repo']}")
             for key in (
                 "commit",
-                "task_definition_name",
+                "task_types",
                 "entry_point",
                 "worker_id",
                 "installed_path",
+            ):
+                Console().print(f"  {key}: {data[key]}")
+
+        emit(ctx, result, render)
+
+
+def _restart_plugin_after_update(
+    config: Any, plugin_id: str, affected_workers: list[str]
+) -> dict[str, Any]:
+    if not affected_workers:
+        return {"restart_state": "not_required", "restart_required": False, "restarted_workers": []}
+    if not supervisor_health(config, timeout=0.5):
+        return {"restart_state": "pending", "restart_required": True, "restarted_workers": []}
+    try:
+        response = control_request(config, "POST", f"/plugins/{plugin_id}/restart")
+    except ComexError:
+        return {"restart_state": "pending", "restart_required": True, "restarted_workers": []}
+    restarted = response.get("restarted_workers") if isinstance(response, dict) else None
+    restarted_workers = [str(worker) for worker in restarted] if isinstance(restarted, list) else []
+    state = "restarted" if restarted_workers else "not_required"
+    return {
+        "restart_state": state,
+        "restart_required": False,
+        "restarted_workers": restarted_workers,
+    }
+
+
+@plugin_app.command("update")
+def plugin_update(
+    ctx: typer.Context,
+    plugin_id: str = typer.Argument(..., help="Installed plugin id to update."),
+) -> None:
+    """Update an installed plugin to its repository's current commit."""
+    with error_boundary(ctx):
+        config_path = state_from(ctx).config_path
+        result = update_plugin(plugin_id, config_path)
+        config = load_config(config_path)
+        result.update(_restart_plugin_after_update(config, plugin_id, result["affected_workers"]))
+
+        def render(data: dict[str, Any]) -> None:
+            Console().print(f"Updated plugin {data['plugin_id']} from {data['repo']}")
+            for key in (
+                "old_commit",
+                "new_commit",
+                "added_task_types",
+                "removed_task_types",
+                "affected_workers",
+                "restarted_workers",
+                "restart_state",
             ):
                 Console().print(f"  {key}: {data[key]}")
 
@@ -672,7 +723,7 @@ def doctor(
 ) -> None:
     """Run local, proxy, TLS, Conductor, SQL Server and storage diagnostics."""
     with error_boundary(ctx):
-        config = load_app_config(ctx)
+        config = load_app_config(ctx, validate_task_types=False)
         result = asyncio.run(run_doctor(config, offline=offline, include_sql=not skip_sql))
         emit(ctx, result, _render_doctor)
         if not result["healthy"]:
@@ -701,7 +752,7 @@ def support_bundle(
 ) -> None:
     """Produce a redacted support bundle with config references, network facts and timings."""
     with error_boundary(ctx):
-        config = load_app_config(ctx)
+        config = load_app_config(ctx, validate_task_types=False)
         doctor_result = asyncio.run(run_doctor(config, offline=offline, include_sql=not skip_sql))
         bundle = build_support_bundle(config, doctor_result)
         if output is None:
@@ -2156,7 +2207,6 @@ def task_validate(
     """Validate a structured task request without executing it."""
     with error_boundary(ctx):
         config = load_app_config(ctx)
-        templates = load_templates_for(config)
         if input_file is not None and input_json is not None:
             raise RequestValidationError("Use only one of --file or --input")
         try:
@@ -2175,13 +2225,18 @@ def task_validate(
             data = json.loads(raw)
         except (OSError, json.JSONDecodeError) as exc:
             raise RequestValidationError("Task request is not valid JSON or is unreadable") from exc
-        result = validate_task_input(config, templates, task_type, data, worker_id=worker_id)
+        result = validate_task_input(config, task_type, data, worker_id=worker_id)
         emit(
             ctx,
             {"valid": True, **result},
             lambda payload: Console().print(
                 f"[green]Task valid[/green] task_type={payload['task_type']} "
                 f"worker={payload['worker_id']} mode={payload.get('mode')}"
+                + (
+                    f" plugin_id={payload['plugin_id']}"
+                    if payload.get("plugin_id") is not None
+                    else ""
+                )
             ),
         )
 

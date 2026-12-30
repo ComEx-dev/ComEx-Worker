@@ -34,7 +34,7 @@ from comex_worker.registration.enroll import (
     verification_uri_with_name,
 )
 from comex_worker.registration.models import EnrollmentRequest, EnrollmentSession
-from tests.helpers import worker_credential_path, write_project
+from tests.helpers import worker_credential_path, write_installed_plugins, write_project
 
 ENROLLMENT_ID = "11111111-1111-4111-8111-111111111111"
 WORKER_ID = "22222222-2222-4222-8222-222222222222"
@@ -115,8 +115,10 @@ def project_config(
         raw["conductor"]["credential_ref"] = f"file:{base_credential_path}"
         raw["conductor"]["auth_mode"] = "basic"
         raw.setdefault("registration", {})["base_url"] = base_url
+        raw["workers"][0]["task_types"] = ["test.enroll_task"]
 
     config_path = write_project(tmp_path, mutate=mutate)
+    write_installed_plugins(tmp_path / "state", {"test.fixture": ["test.enroll_task"]})
     return config_path, credential_path
 
 
@@ -232,8 +234,10 @@ def test_enrollment_request_uses_worker_name_not_host_name(tmp_path: Path) -> No
     def mutate(raw: dict[str, Any]) -> None:
         raw["host"]["name"] = "machine-host"
         raw["workers"][0]["name"] = "sales-worker"
+        raw["workers"][0]["task_types"] = ["test.enroll_task"]
 
     config_path = write_project(tmp_path, mutate=mutate)
+    write_installed_plugins(tmp_path / "state", {"test.fixture": ["test.enroll_task"]})
     config = load_config(config_path)
     request = build_enrollment_request(config, worker=config.workers[0])
     assert request.name == "sales-worker"
@@ -248,11 +252,11 @@ def test_scaffold_worker_default_uses_current_user_not_constant(
     from comex_worker.core.scaffold import dev_config
 
     monkeypatch.setattr("comex_worker.core.scaffold.getpass.getuser", lambda: "Alice Admin")
-    raw = dev_config(tmp_path, task_types=("comex.sql.query",))
+    raw = dev_config(tmp_path, task_types=("plugin.task",))
     assert raw["workers"][0]["id"] == "alice-admin"
     assert raw["workers"][0]["name"] == "Alice Admin"
     assert raw["conductor"]["username"] == "alice-admin"
-    assert "workers" not in dev_config(tmp_path)
+    assert dev_config(tmp_path)["workers"][0]["task_types"] == []
 
 
 def test_enrollment_request_uses_only_configured_task_types(tmp_path: Path) -> None:
@@ -260,6 +264,9 @@ def test_enrollment_request_uses_only_configured_task_types(tmp_path: Path) -> N
         raw["workers"][0]["task_types"] = ["hello_work", "comex.worker.healthcheck"]
 
     config_path = write_project(tmp_path, mutate=mutate)
+    write_installed_plugins(
+        tmp_path / "state", {"test.fixture": ["hello_work", "comex.worker.healthcheck"]}
+    )
     request = build_enrollment_request(load_config(config_path))
     assert request.requested_task_types == ["comex.worker.healthcheck", "hello_work"]
 
@@ -274,7 +281,7 @@ def test_enrollment_request_requires_configured_task_types(tmp_path: Path) -> No
 
 
 def test_enrollment_request_explicit_name_overrides_worker_config(tmp_path: Path) -> None:
-    config_path = write_project(tmp_path)
+    config_path, _credential_path = project_config(tmp_path)
     config = load_config(config_path)
     request = build_enrollment_request(config, worker=config.workers[0], name="Explicit Worker")
     assert request.name == "Explicit Worker"

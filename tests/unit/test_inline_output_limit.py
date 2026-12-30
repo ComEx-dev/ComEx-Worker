@@ -25,7 +25,7 @@ def test_serialized_inline_result_above_limit_fails_with_artifact_guidance() -> 
     with pytest.raises(ResourceLimitError) as exc_info:
         ensure_inline_output_limit(above)
     assert exc_info.value.code is ErrorCode.RESOURCE_LIMIT
-    assert "comex.sql.extract" in exc_info.value.message
+    assert "artifact destination" in exc_info.value.message
     assert "artifact" in exc_info.value.message
 
 

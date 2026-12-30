@@ -140,7 +140,7 @@ contract §2, §10. User code is a lookup handle, not an authorization secret. [
 task-definition catalog read by Worker Management (unknown -> 400
 `UNKNOWN_TASK_TYPE`; old built-in names need a plugin or retained template
 definition). Worker config and enrollment emit only explicitly configured or
-installed task types, never the removed six legacy defaults. Additional fields
+installed plugin task types, never a built-in default vocabulary. Additional fields
 rejected. [V] contract §3.
 Docker containers must report `platform: docker` explicitly (platform enum maps
 Docker containers to `docker`, not host-detected `linux`). [V] contract / [P]

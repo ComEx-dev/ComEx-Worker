@@ -1,5 +1,14 @@
 # W-06 - Task Execution
 
+> **Current status:** built-in task execution was removed in #56. The worker
+> ships with zero built-in task definitions; every task type is declared by an
+> installed plugin and runs through a plugin runner process using the plugin
+> runtime API. `runtime/worker.py` provides lifecycle, heartbeat and maintenance
+> only and never polls or executes Conductor tasks; shared SQL, artifact,
+> transform, storage and registry services remain for plugins. The module and
+> contract sections below describe the shared services and the plugin delivery
+> path unless marked historical.
+
 ## 1. Component identifier and name
 
 `W-06` - Task dispatch, validation, execution and result reporting
@@ -74,10 +83,10 @@ sequenceDiagram
 | Module | Responsibility | Status |
 |---|---|---|
 | `conductor/models.py` | `ConductorTask`, `TaskResultPayload` fields/statuses | [V] |
-| `runtime/worker.py` | Slots, dispatch, idempotency, reporting, outbox | [V] |
-| `tasks/models.py` | Input/output models for all task types | [V] |
-| `tasks/validation.py` | Task type/input validation entry | [V] |
-| `tasks/executor.py` | Handler dispatch, artifact resolution | [V] |
+| `runtime/worker.py` | Lifecycle, heartbeat, status, artifact maintenance | [V] |
+| `tasks/models.py` | Shared SQL/transform request models for plugin services | [V] |
+| `tasks/validation.py` | Plugin-only task type/worker assignment validation | [V] |
+| `plugins/runner.py`, `plugins/runtime.py`, `plugin_api.py` | Plugin runner, shared services and API | [V] |
 | `tasks/sql_engine.py` | SQL plan, streaming, inline/artifact choice | [V] |
 | `tasks/transform.py` | Streaming transform/export | [V] |
 | `registry/store.py` | `idempotency`, `pending_updates`, `executions` | [V] |
@@ -94,7 +103,7 @@ sequenceDiagram
 
 ## 8. Interfaces and integration contracts
 
-### 8.1 Task types and handlers (current)
+### 8.1 Task types and handlers (plugin-delivered; historical built-in rows)
 
 | Task type | Input focus | Output | Status |
 |---|---|---|---|
@@ -108,16 +117,16 @@ sequenceDiagram
 
 The task-type catalog source is the live Conductor task-definition catalog
 (`GET /api/metadata/taskdefs`), which includes plugin-registered definitions.
-The three template-related types `comex.sql.healthcheck`, `comex.sql.query`
-and `comex.worker.healthcheck` remain available as built-in task-definition
-templates; other built-in names (`comex.data.export`,
-`comex.data.transform`, `comex.sql.extract`, SQL mutation/procedure types)
-are supplied by plugins and need a plugin or retained template definition when
-kept in configuration. The legacy deployment task definition `comex_sql_probe`
-is historical only. Worker config accepts any valid identifier
-`^[a-z][a-z0-9_.]{0,63}$` and no longer validates against a fixed allowlist.
-Approval delegates a wildcard or explicit subset; the worker executes only
-types approved for its identity and in local config. [V] contract / [P] brief §99.
+Every task type, including the `comex.*` names above, is delivered by an
+installed plugin that declares the task types it serves; ownership is exclusive
+per host. The worker config accepts any valid identifier
+`^[a-z][a-z0-9_.]{0,63}$`; a worker task type list may be empty and every
+configured type must be served by exactly one installed plugin. There is no
+built-in task registry, executor, poller or generated task schema, and no
+hardcoded task type vocabulary. The legacy deployment task definition
+`comex_sql_probe` is historical only. Approval delegates a wildcard or explicit
+subset; the worker executes only types approved for its identity and in local
+config, through the plugin runner assigned to the type. [V] contract / [P] brief §99.
 
 ### 8.2 Poll response intake
 

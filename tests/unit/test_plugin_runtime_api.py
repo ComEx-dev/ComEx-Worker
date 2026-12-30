@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import inspect
 import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -16,8 +18,9 @@ from typer.testing import CliRunner
 from comex_worker.cli.app import app
 from comex_worker.connectors.base import QueryBatch
 from comex_worker.core.config import load_config
+from comex_worker.core.constants import VERSION
 from comex_worker.plugin_api import PluginError
-from comex_worker.plugins.runtime import RuntimeAdapter
+from comex_worker.plugins.runtime import RuntimeAdapter, wrap_plugin_function
 from comex_worker.processing.models import ColumnMeta
 from comex_worker.registry.store import Registry
 from comex_worker.security.secrets import SecretResolver
@@ -121,6 +124,19 @@ def test_runtime_adapter_services_connectors_secrets_storage_and_result(
         )
         assert reported["value"] == "[REDACTED]"
         assert reported["nested"]["token"] == "[REDACTED]"
+        facts = runtime.health.facts()
+        worker = config.worker("dev-worker-1")
+        assert facts == {
+            "worker_id": worker.id,
+            "host_id": config.host.id,
+            "version": VERSION,
+            "status": "BUSY",
+            "task_types": list(worker.task_types),
+            "concurrency": worker.concurrency,
+            "resources": list(worker.resources),
+            "conductor_connected": True,
+        }
+        assert SECRET not in json.dumps(facts)
         handle = await runtime.connectors.open("demo-sales")
         assert await handle.probe() >= 0.0
         batches = [
@@ -150,6 +166,78 @@ def test_runtime_adapter_services_connectors_secrets_storage_and_result(
         assert missing_resource.value.code == "RESOURCE_UNAUTHORIZED"
 
     asyncio.run(scenario())
+
+
+def test_runtime_adapter_uses_managed_template_source(tmp_path: Path, monkeypatch: Any) -> None:
+    config = load_config(write_project(tmp_path))
+    config = config.model_copy(
+        update={"host": config.host.model_copy(update={"template_source": "worker_management"})}
+    )
+    created: list[tuple[Any, str]] = []
+
+    class FakeManagedTemplateSource:
+        def __init__(self, source_config: Any, worker_id: str) -> None:
+            created.append((source_config, worker_id))
+            self.loaded = False
+
+        def load_or_refresh(self) -> None:
+            self.loaded = True
+
+    monkeypatch.setattr(
+        "comex_worker.plugins.runtime.ManagedTemplateSource", FakeManagedTemplateSource
+    )
+    adapter = RuntimeAdapter(
+        config,
+        worker_id="dev-worker-1",
+        worker_instance_id=WORKER_UUID,
+        plugin_id="cw.plugin.probe",
+        task_definition_name="probe_task",
+    )
+    registry = adapter._template_registry()
+    assert isinstance(registry, FakeManagedTemplateSource)
+    assert registry.loaded is True
+    assert created == [(config, "dev-worker-1")]
+    assert adapter._template_registry() is registry
+
+
+def test_runtime_adapter_shares_connection_budget_and_cache(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    config = load_config(write_project(tmp_path))
+    created: list[tuple[str, int]] = []
+    connector = object()
+
+    def fake_create_connector(resource_id: str, resource: Any, secrets: Any) -> Any:
+        created.append((resource_id, resource.pool.max_connections))
+        return connector
+
+    monkeypatch.setattr("comex_worker.plugins.runtime.create_connector", fake_create_connector)
+    cache: dict[str, Any] = {}
+    lock = threading.Lock()
+    first = RuntimeAdapter(
+        config,
+        worker_id="dev-worker-1",
+        worker_instance_id=WORKER_UUID,
+        plugin_id="cw.plugin.probe",
+        task_definition_name="probe_task",
+        connector_cache=cache,
+        connector_lock=lock,
+        connection_shares=2,
+    )
+    second = RuntimeAdapter(
+        config,
+        worker_id="dev-worker-1",
+        worker_instance_id=WORKER_UUID,
+        plugin_id="cw.plugin.probe",
+        task_definition_name="second_task",
+        connector_cache=cache,
+        connector_lock=lock,
+        connection_shares=2,
+    )
+    assert first._connector("demo-sales") is connector
+    assert second._connector("demo-sales") is connector
+    expected = max(1, config.resource("demo-sales").pool.max_connections // 2)
+    assert created == [("demo-sales", expected)]
 
 
 def test_reference_data_export_plugin_runs_through_install_and_runner(
@@ -239,7 +327,7 @@ def test_reference_plugin_manifest_and_imports_use_only_documented_api() -> None
     assert set(manifest) == {
         "id",
         "repo",
-        "task_definition_name",
+        "task_types",
         "entry_point",
         "version",
         "inputs",
@@ -248,7 +336,7 @@ def test_reference_plugin_manifest_and_imports_use_only_documented_api() -> None
     }
     assert manifest["id"] == REFERENCE_PLUGIN_ID
     assert manifest["repo"] == f"ComEx-dev/{REFERENCE_REPO_NAME}"
-    assert manifest["task_definition_name"] == "comex.data.export"
+    assert manifest["task_types"] == ["comex.data.export"]
     assert {path.name for path in directory.iterdir() if path.is_file()} == {
         "plugin.json",
         "pyproject.toml",
@@ -275,7 +363,7 @@ def test_secret_is_redacted_from_logs_cli_output_and_task_result(
     manifest = {
         "id": "cw.plugin.secretprobe",
         "repo": "ComEx-dev/CW.Plugin.SecretProbe",
-        "task_definition_name": "secret_probe",
+        "task_types": ["secret_probe"],
         "entry_point": "secret_probe.py",
         "version": "0.1.0",
         "inputs": ["value: str"],
@@ -359,3 +447,20 @@ def test_secret_is_redacted_from_logs_cli_output_and_task_result(
             if proc.poll() is None:
                 proc.kill()
                 proc.wait(timeout=5.0)
+
+
+def _plugin_sdk_signature_target(
+    request_id: str, values: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    return {"request_id": request_id, "values": values}
+
+
+def test_wrapped_plugin_function_exposes_plain_sdk_signature() -> None:
+    wrapped = wrap_plugin_function(
+        _plugin_sdk_signature_target,
+        object(),  # type: ignore[arg-type]
+    )
+    signature = inspect.signature(wrapped)
+    assert all(parameter.annotation is str for parameter in signature.parameters.values())
+    assert signature.return_annotation is object
+    assert signature.parameters["values"].default is None

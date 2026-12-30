@@ -1,5 +1,10 @@
 # W-05 - Worker Runtime
 
+> **Current status (#56):** the worker runtime no longer polls or executes
+> Conductor tasks and has no built-in task executor. Plugin runners perform all
+> task polling and completion; the worker process provides lifecycle,
+> heartbeat, status and maintenance for the assigned plugin task types.
+
 ## 1. Component identifier and name
 
 `W-05` - Host supervisor, worker processes and runtime lifecycle. Includes the
@@ -130,8 +135,8 @@ contract §1-§2 / [P] impl
 Required: `worker_version` (SemVer, self-reported), `platform`
 (`windows|linux|darwin|docker`; Docker containers report `docker` explicitly), `state` (`starting|running|draining|degraded|
 stopped`), `active_tasks` (0..1000, <=`capacity`), `capacity` (0..1000,
-configured concurrency). Optional: `instance_id`, `host_id`, `service_name`, and `plugins` (installed plugin inventory from the local installed record, max 32 entries of `id`, `repo`, `commit`, `task_definition_name`, `entry_point`; omitted when no installed record exists; `[]` when the record is explicitly empty; never includes installed-record extras, secrets or host paths).
-No `worker_id`, `task_types`, secrets or arbitrary metadata; worker ID is
+configured concurrency). Optional: `instance_id`, `host_id`, `service_name`, and `plugins` (installed plugin inventory from the local installed record, max 32 entries of `id`, `repo`, `commit`, `task_types`, `entry_point`; omitted when no installed record exists; `[]` when the record is explicitly empty; never includes installed-record extras, secrets or host paths).
+No `worker_id`, top-level `task_types`, secrets or arbitrary metadata; worker ID is
 derived server-side from the authenticated consumer. [V] contract §2
 Identity unit: one heartbeat loop per worker; `active_tasks` and
 `capacity` are that worker's counts and each heartbeat is sent with the worker's

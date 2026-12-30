@@ -136,7 +136,7 @@ supervisor:
   max_concurrent_tasks: 4
 workers:
   - id: sales-a-1
-    task_types: [comex.sql.extract]
+    task_types: []  # add task types by installing a plugin that declares them
     resources: [sales-reporting]
     policies: {sales-reporting: sales-readonly}
     concurrency: 4

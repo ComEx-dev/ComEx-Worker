@@ -984,6 +984,11 @@
     "SQLPolicyConfig": {
       "additionalProperties": false,
       "properties": {
+        "allow_deletes": {
+          "default": false,
+          "title": "Allow Deletes",
+          "type": "boolean"
+        },
         "allow_procedures": {
           "default": false,
           "title": "Allow Procedures",
@@ -992,6 +997,16 @@
         "allow_restricted_sql": {
           "default": false,
           "title": "Allow Restricted Sql",
+          "type": "boolean"
+        },
+        "allow_updates": {
+          "default": false,
+          "title": "Allow Updates",
+          "type": "boolean"
+        },
+        "allow_upserts": {
+          "default": false,
+          "title": "Allow Upserts",
           "type": "boolean"
         },
         "allowed_functions": {
@@ -1568,16 +1583,108 @@
           "items": {
             "type": "string"
           },
-          "minItems": 1,
           "title": "Task Types",
           "type": "array"
         }
       },
       "required": [
-        "id",
-        "task_types"
+        "id"
       ],
       "title": "WorkerConfig",
+      "type": "object"
+    },
+    "WorkerManagementConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "allow_cert": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Allow Cert"
+        },
+        "base_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Base Url"
+        },
+        "ca_bundle": {
+          "anyOf": [
+            {
+              "format": "path",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ca Bundle"
+        },
+        "client_cert": {
+          "anyOf": [
+            {
+              "format": "path",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Client Cert"
+        },
+        "client_key": {
+          "anyOf": [
+            {
+              "format": "path",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Client Key"
+        },
+        "proxy": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Proxy"
+        },
+        "trust_env": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Trust Env"
+        }
+      },
+      "title": "WorkerManagementConfig",
       "type": "object"
     }
   },
@@ -1659,6 +1766,9 @@
     },
     "tracing": {
       "$ref": "#/$defs/TracingConfig"
+    },
+    "worker_management": {
+      "$ref": "#/$defs/WorkerManagementConfig"
     },
     "workers": {
       "items": {

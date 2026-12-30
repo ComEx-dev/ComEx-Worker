@@ -54,6 +54,14 @@ registration:
   base_url: https://worker.hecvncomex.com/registration
   management_url: https://conductor.hecvncomex.com/workers
   worker_id: null
+worker_management:
+  base_url: https://worker.hecvncomex.com/api/worker/v1
+  ca_bundle: /etc/ssl/certs/ca-certificates.crt
+  allow_cert: false
+  client_cert: null
+  client_key: null
+  proxy: null
+  trust_env: true
 resources:
   sales-reporting:
     type: mssql
@@ -122,14 +130,7 @@ storage:
 workers:
 - id: win-sql-01
   name: Corporate Sales SQL Worker
-  task_types: &id001
-  - comex.sql.query
-  - comex.sql.extract
-  - comex.sql.procedure
-  - comex.sql.healthcheck
-  - comex.data.transform
-  - comex.data.export
-  - comex.worker.healthcheck
+  task_types: &id001 []
   concurrency: 4
   poll_interval_ms: 1000
   max_poll_interval_ms: 30000

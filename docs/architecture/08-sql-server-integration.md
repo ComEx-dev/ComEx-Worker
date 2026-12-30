@@ -72,7 +72,7 @@ flowchart TB
 | `security/sql_policy.py` | AST policy validation | [V] |
 | `security/templates.py` | Template loading/validation/rendering, keyset/watermark | [V] |
 | `tasks/sql_engine.py` | Plan resolution, effective limits, streaming/inline/artifact | [V] |
-| `tasks/transform.py`, `tasks/executor.py` | Transform/export and dispatch | [V] |
+| `tasks/transform.py`, `plugins/runtime.py`, `plugins/runner.py` | Transform/export services and plugin dispatch | [V] |
 | `config/policies/mssql-readonly-grants.sql` | DBA reference grants (never executed by worker) | [V] |
 | `core/config.py` `ResourceConfig`, `SQLPolicyConfig` | Connection/policy config and bounds | [V] |
 

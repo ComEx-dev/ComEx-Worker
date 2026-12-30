@@ -66,6 +66,7 @@ class FakeCursor:
         self.conn = conn
         self.description: list[tuple[Any, ...]] | None = None
         self.timeout = 0
+        self.rowcount = -1
         self.closed = False
         self.cancelled = False
         self._rows: list[tuple[Any, ...]] = []
@@ -74,6 +75,7 @@ class FakeCursor:
 
     def execute(self, sql: str, params: Any = None) -> None:
         self.conn.executed.append((sql, list(params) if params is not None else []))
+        self.rowcount = self.conn.rowcount
         if self.conn.execute_error is not None:
             raise self.conn.execute_error
         if sql == PROBE_SQL:
@@ -115,6 +117,7 @@ class FakeConnection:
         self.executed: list[tuple[str, list[Any]]] = []
         self.rows: list[tuple[Any, ...]] = []
         self.description: list[tuple[Any, ...]] | None = _description()
+        self.rowcount = 1
         self.execute_error: Exception | None = None
         self.fetch_error: Exception | None = None
         self.block_fetch: threading.Event | None = None
@@ -241,6 +244,42 @@ async def test_probe_and_stream_use_parameterized_sql_and_pooling() -> None:
     assert stats.idle >= 1
     await connector.aclose()
     assert all(conn.closed for conn in factory_connections)
+
+
+async def test_execute_write_reports_affected_rows_and_maps_errors() -> None:
+    connections: list[FakeConnection] = []
+
+    def factory(conn_str: str) -> FakeConnection:
+        del conn_str
+        conn = FakeConnection()
+        conn.rowcount = 3
+        connections.append(conn)
+        return conn
+
+    connector, _ = _connector(factory=factory)
+    timings = QueryTimings()
+    affected = await connector.execute_write(
+        "UPDATE dbo.y SET name = ? WHERE id = ?",
+        ["north", 7],
+        timeout_seconds=15,
+        timings=timings,
+    )
+    assert affected == 3
+    assert connections[0].executed == [("UPDATE dbo.y SET name = ? WHERE id = ?", ["north", 7])]
+    assert connections[0].cursors[-1].timeout == 15
+    connections[0].rowcount = -1
+    with pytest.raises(SqlExecutionError):
+        await connector.execute_write("DELETE FROM dbo.y WHERE id = ?", [7], timeout_seconds=15)
+    await connector.aclose()
+
+    error_conn = FakeConnection()
+    error_conn.execute_error = DriverError(("HYT00", "Query timeout expired"))
+    error_connector, _ = _connector(factory=lambda conn_str: error_conn)
+    with pytest.raises(QueryTimeoutError):
+        await error_connector.execute_write(
+            "DELETE FROM dbo.y WHERE id = ?", [7], timeout_seconds=15
+        )
+    await error_connector.aclose()
 
 
 async def test_empty_result_still_yields_columns() -> None:

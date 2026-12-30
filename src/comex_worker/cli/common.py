@@ -45,8 +45,8 @@ def state_from(ctx: typer.Context) -> CliState:
     return CliState(config_path=default_config_path(), json_output=False)
 
 
-def load_app_config(ctx: typer.Context) -> AppConfig:
-    return load_config(state_from(ctx).config_path)
+def load_app_config(ctx: typer.Context, *, validate_task_types: bool = True) -> AppConfig:
+    return load_config(state_from(ctx).config_path, validate_task_types=validate_task_types)
 
 
 def load_templates_for(config: AppConfig) -> TemplateRegistry:

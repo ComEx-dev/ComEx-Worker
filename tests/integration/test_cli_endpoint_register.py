@@ -24,7 +24,12 @@ from comex_worker.core.constants import (
 from comex_worker.credentials.store import CredentialStore
 from comex_worker.registration.client import RegistrationClient
 from tests.fakes import make_task
-from tests.helpers import env_for_config, worker_credential_path, write_project
+from tests.helpers import (
+    env_for_config,
+    worker_credential_path,
+    write_installed_plugins,
+    write_project,
+)
 
 runner = CliRunner()
 
@@ -205,10 +210,11 @@ def _project(
         raw["conductor"]["credential_ref"] = f"file:{base_credential_path}"
         raw["conductor"]["auth_mode"] = "basic"
         raw.setdefault("registration", {})["base_url"] = f"{gateway.origin}/registration"
-        if task_types is not None:
-            raw["workers"][0]["task_types"] = list(task_types)
+        raw["workers"][0]["task_types"] = list(task_types or (TASK_TYPE,))
 
-    return write_project(tmp_path, mutate=mutate), credential_path
+    path = write_project(tmp_path, mutate=mutate)
+    write_installed_plugins(tmp_path / "state", {"test.fixture": list(task_types or (TASK_TYPE,))})
+    return path, credential_path
 
 
 def _invoke(config_path: Path) -> Any:

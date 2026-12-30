@@ -26,6 +26,7 @@ from tests.helpers import (
     env_for_config,
     worker_credential_path,
     write_credential,
+    write_installed_plugins,
     write_project,
 )
 
@@ -207,8 +208,10 @@ def _project(tmp_path: Path, gateway: FakeGateway) -> tuple[Path, Path]:
         registration = raw.setdefault("registration", {})
         registration["base_url"] = f"{gateway.origin}/registration"
         registration["worker_id"] = WORKER_ID
+        raw["workers"][0]["task_types"] = [TASK_TYPE]
 
     config_path = write_project(tmp_path, mutate=mutate)
+    write_installed_plugins(tmp_path / "state", {"test.fixture": [TASK_TYPE]})
     write_credential(
         credential_path,
         worker_id=WORKER_ID,

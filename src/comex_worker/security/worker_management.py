@@ -10,7 +10,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -216,9 +216,12 @@ class WorkerManagementClient:
         self._config = config
         self._worker_id = worker_id
         self._registration = config.registration
-        self._conductor = config.conductor
-        parts = urlsplit(self._registration.base_url)
-        self._base_url = f"{parts.scheme}://{parts.netloc}/api/worker/v1"
+        settings = config.resolved_worker_management()
+        assert settings.base_url is not None
+        self._base_url = settings.base_url
+        self._proxy_config = config.conductor.model_copy(
+            update={"proxy": settings.proxy, "trust_env": settings.trust_env}
+        )
         self._credential_store = credential_store or CredentialStore.default(
             config, worker_id=worker_id
         )
@@ -227,10 +230,10 @@ class WorkerManagementClient:
         ssl_context: object = True
         if self._base_url.startswith("https://"):
             ssl_context = build_ssl_context(
-                self._conductor.ca_bundle,
-                allow_cert=self._conductor.allow_cert,
-                client_cert=self._conductor.client_cert,
-                client_key=self._conductor.client_key,
+                settings.ca_bundle,
+                allow_cert=bool(settings.allow_cert),
+                client_cert=settings.client_cert,
+                client_key=settings.client_key,
             )
         timeout = httpx.Timeout(
             timeout=self._registration.read_timeout_seconds,
@@ -243,12 +246,12 @@ class WorkerManagementClient:
             "http2": False,
             "follow_redirects": False,
             "verify": ssl_context,
-            "trust_env": self._conductor.trust_env,
+            "trust_env": bool(settings.trust_env),
             "headers": {"Accept": "application/json", "User-Agent": USER_AGENT},
             "timeout": timeout,
         }
-        if self._conductor.proxy:
-            client_kwargs["proxy"] = self._conductor.proxy
+        if settings.proxy:
+            client_kwargs["proxy"] = settings.proxy
         if transport is not None:
             client_kwargs["transport"] = transport
         self._client = httpx.Client(**client_kwargs)  # type: ignore[arg-type]
@@ -285,7 +288,7 @@ class WorkerManagementClient:
                 raise TlsError(
                     "TLS certificate verification failed for the Worker Management endpoint"
                 ) from exc
-            if _proxy_in_use(self._conductor, url):
+            if _proxy_in_use(self._proxy_config, url):
                 raise ProxyError(
                     "Worker Management connection failed through the configured proxy"
                 ) from exc

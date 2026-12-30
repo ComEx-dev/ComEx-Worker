@@ -13,6 +13,7 @@ from urllib.parse import quote
 import httpx
 import structlog
 
+from comex_worker.connectors.base import SqlConnector
 from comex_worker.core.config import AppConfig, load_config
 from comex_worker.core.constants import USER_AGENT
 from comex_worker.core.errors import (
@@ -28,10 +29,13 @@ from comex_worker.observability.logging import configure_logging
 from comex_worker.plugins.install import (
     installed_plugin_required_env,
     load_installed_plugins,
+    record_task_types,
     require_plugin_env,
 )
 from comex_worker.plugins.runtime import RuntimeAdapter, wrap_plugin_function
+from comex_worker.security.templates import TemplateRegistry
 from comex_worker.security.tls import build_ssl_context, resolve_ca_bundle
+from comex_worker.security.worker_management import ManagedTemplateSource
 
 logger = structlog.get_logger(__name__)
 
@@ -122,8 +126,30 @@ def installed_plugin_entry(state_dir: Path, plugin_id: str, entry_point: str) ->
     return entry
 
 
+def active_plugin_count(config: AppConfig, worker_id: str) -> int:
+    worker = config.worker(worker_id)
+    enabled = set(worker.task_types)
+    records = load_installed_plugins(config.host.state_dir)
+    return max(
+        1,
+        sum(
+            1
+            for plugin_id, record in records.items()
+            if enabled.intersection(record_task_types(record, plugin_id))
+        ),
+    )
+
+
 def load_plugin_workers(
-    config: AppConfig, record: dict[str, Any], worker_uuid: str, *, worker_id: str
+    config: AppConfig,
+    record: dict[str, Any],
+    worker_uuid: str,
+    *,
+    worker_id: str,
+    plugin_count: int = 1,
+    templates: TemplateRegistry | None = None,
+    connector_cache: dict[str, SqlConnector] | None = None,
+    connector_lock: threading.Lock | None = None,
 ) -> list[Any]:
     from conductor.client.automator.task_handler import _decorated_functions
     from conductor.client.worker.worker import Worker
@@ -131,14 +157,16 @@ def load_plugin_workers(
     require_plugin_env(installed_plugin_required_env(record), ConfigError)
     plugin_id = _record_text(record, "plugin_id")
     entry_point = _record_text(record, "entry_point")
-    task_name = _record_text(record, "task_definition_name")
-    adapter = RuntimeAdapter(
-        config,
-        worker_id=worker_id,
-        worker_instance_id=worker_uuid,
-        plugin_id=plugin_id,
-        task_definition_name=task_name,
-    )
+    worker = config.worker(worker_id)
+    task_types = [
+        task_type
+        for task_type in record_task_types(record, plugin_id)
+        if task_type in worker.task_types
+    ]
+    if not task_types:
+        raise ConfigError(
+            f"Plugin {plugin_id!r} declares no task type configured for worker {worker_id!r}"
+        )
     entry = installed_plugin_entry(config.host.state_dir, plugin_id, entry_point)
     module_name = f"{_ENTRY_MODULE_PREFIX}_{plugin_id.replace('.', '_')}"
     spec = importlib.util.spec_from_file_location(module_name, entry)
@@ -147,30 +175,44 @@ def load_plugin_workers(
     module = importlib.util.module_from_spec(spec)
     sys.modules[module_name] = module
     spec.loader.exec_module(module)
-    matches = [item for item in _decorated_functions.items() if item[0][0] == task_name]
-    if not matches:
-        raise ConfigError(f"Plugin entry point does not declare {task_name!r}")
+    shared_connectors = connector_cache if connector_cache is not None else {}
+    shared_lock = connector_lock if connector_lock is not None else threading.Lock()
     workers: list[Any] = []
-    for (name, _domain), definition in matches:
-        thread_count = int(definition.get("thread_count") or 1)
-        thread_count = min(max(1, thread_count), MAX_PLUGIN_POLL_COUNT)
-        workers.append(
-            Worker(
-                task_definition_name=name,
-                execute_function=wrap_plugin_function(definition["func"], adapter),
-                poll_interval=definition.get("poll_interval", 100),
-                domain=definition.get("domain"),
-                worker_id=worker_uuid,
-                thread_count=thread_count,
-                register_task_def=bool(definition.get("register_task_def", False)),
-                poll_timeout=int(definition.get("poll_timeout", 100)),
-                lease_extend_enabled=bool(definition.get("lease_extend_enabled", False)),
-                task_def_template=definition.get("task_def"),
-                overwrite_task_def=bool(definition.get("overwrite_task_def", True)),
-                strict_schema=bool(definition.get("strict_schema", False)),
-                register_schema=bool(definition.get("register_schema", False)),
-            )
+    for task_name in task_types:
+        matches = [item for item in _decorated_functions.items() if item[0][0] == task_name]
+        if not matches:
+            raise ConfigError(f"Plugin entry point does not declare {task_name!r}")
+        adapter = RuntimeAdapter(
+            config,
+            worker_id=worker_id,
+            worker_instance_id=worker_uuid,
+            plugin_id=plugin_id,
+            task_definition_name=task_name,
+            templates=templates,
+            connector_cache=shared_connectors,
+            connector_lock=shared_lock,
+            connection_shares=plugin_count,
         )
+        for (name, _domain), definition in matches:
+            thread_count = int(definition.get("thread_count") or 1)
+            thread_count = min(max(1, thread_count), MAX_PLUGIN_POLL_COUNT)
+            workers.append(
+                Worker(
+                    task_definition_name=name,
+                    execute_function=wrap_plugin_function(definition["func"], adapter),
+                    poll_interval=definition.get("poll_interval", 100),
+                    domain=definition.get("domain"),
+                    worker_id=worker_uuid,
+                    thread_count=thread_count,
+                    register_task_def=bool(definition.get("register_task_def", False)),
+                    poll_timeout=int(definition.get("poll_timeout", 100)),
+                    lease_extend_enabled=bool(definition.get("lease_extend_enabled", False)),
+                    task_def_template=definition.get("task_def"),
+                    overwrite_task_def=bool(definition.get("overwrite_task_def", True)),
+                    strict_schema=bool(definition.get("strict_schema", False)),
+                    register_schema=bool(definition.get("register_schema", False)),
+                )
+            )
     return workers
 
 
@@ -229,14 +271,26 @@ def run_plugin_runner(
     config = load_config(config_path)
     worker = config.worker(worker_id)
     record = _load_record(config, plugin_id)
-    task_name = _record_text(record, "task_definition_name")
-    if task_name not in worker.task_types:
+    task_types = record_task_types(record, plugin_id)
+    if not any(task_type in worker.task_types for task_type in task_types):
         raise ConfigError(
-            f"Plugin task definition {task_name!r} is not configured for worker {worker_id!r}"
+            f"Plugin {plugin_id!r} declares no task type configured for worker {worker_id!r}"
         )
     worker_uuid, api_key = resolve_worker_credential(config, worker_id)
     configuration = build_sdk_configuration(config, api_key=api_key)
-    workers = load_plugin_workers(config, record, worker_uuid, worker_id=worker_id)
+    managed_templates: ManagedTemplateSource | None = None
+    if config.host.template_source == "worker_management":
+        managed_templates = ManagedTemplateSource(config, worker_id)
+        managed_templates.load_or_refresh()
+    plugin_count = active_plugin_count(config, worker_id)
+    workers = load_plugin_workers(
+        config,
+        record,
+        worker_uuid,
+        worker_id=worker_id,
+        plugin_count=plugin_count,
+        templates=managed_templates,
+    )
     runners = [TaskRunner(worker_item, configuration) for worker_item in workers]
     stop = stop_event or threading.Event()
     failures: list[BaseException] = []
@@ -250,12 +304,34 @@ def run_plugin_runner(
         finally:
             stop.set()
 
-    for runner in runners:
+    for worker_item, runner in zip(workers, runners, strict=True):
         thread = threading.Thread(
-            target=execute, args=(runner,), name=f"plugin-{task_name}", daemon=True
+            target=execute,
+            args=(runner,),
+            name=f"plugin-{worker_item.task_definition_name}",
+            daemon=True,
         )
         threads.append(thread)
         thread.start()
+
+    if managed_templates is not None:
+
+        def refresh_templates() -> None:
+            interval = max(1.0, float(config.host.template_refresh_seconds))
+            while not stop.wait(interval):
+                try:
+                    managed_templates.refresh()
+                except Exception as exc:
+                    logger.warning(
+                        "plugin.template_refresh_failed",
+                        plugin_id=plugin_id,
+                        worker_id=worker_id,
+                        error_type=type(exc).__name__,
+                    )
+
+        threading.Thread(
+            target=refresh_templates, name="plugin-template-refresh", daemon=True
+        ).start()
 
     if control_stream is not None:
 

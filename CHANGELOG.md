@@ -5,6 +5,17 @@ a Changelog and the project uses semantic versioning.
 
 ## [Unreleased]
 
+### Changed
+
+- Removed all built-in task execution: the task registry, built-in handler
+  dispatch, generated task JSON Schemas, hardcoded task type vocabulary and the
+  worker runtime's Conductor polling/execution path are gone. The worker ships
+  with zero built-in task definitions; every configured task type must be
+  served by exactly one installed plugin and runs only through plugin runners.
+  Worker task type lists may be empty, `task validate` resolves installed
+  plugin ownership and worker assignment only, and doctor reports configured
+  task types without a serving plugin.
+
 ### Fixed
 
 - Supervisor no longer crash-loops a worker that exits with a deterministic
@@ -13,6 +24,34 @@ a Changelog and the project uses semantic versioning.
   and start it again.
 - `backoff_seconds` caps the exponent before float math, so a high restart
   count no longer raises `OverflowError` and kills the monitor/watcher loop.
+
+### Added
+
+- `comex-worker task validate` resolves plugin-backed task types from installed plugin
+  ownership and the selected worker's enabled types, reporting `plugin_id`, task type,
+  worker and `mode: plugin`, while rejecting uninstalled types, unassigned workers and
+  malformed/non-object input before resolution.
+- `comex-worker plugin update <plugin-id>` atomically updates an installed plugin to
+  the repository's current commit, adjusts affected workers for added/removed declared
+  task types while preserving unrelated types, reports old/new commit, type delta,
+  affected workers and restart state, and asks a running supervisor to restart affected
+  plugin runners against the new code/types.
+- Plugin manifests declare a non-empty, unique `task_types` list instead of one
+  `task_definition_name`; install stores the list, adds every declared type to
+  the selected worker, rejects duplicate ownership across installed plugins, and
+  the plugin runner and supervisor serve every declared type enabled on the
+  worker.
+- `comex-worker init` now emits an explicit top-level `worker_management` section
+  (`base_url`, `ca_bundle`, `allow_cert`, `client_cert`, `client_key`, `proxy`,
+  `trust_env`) targeting the canonical Worker Management worker API, with default
+  TLS/proxy values that preserve current behavior and remain operator-editable.
+- Optional top-level `worker_management` config section (`base_url`, `ca_bundle`,
+  `allow_cert`, `client_cert`, `client_key`, `proxy`, `trust_env`) for managed
+  templates and `wm:` managed secrets. Explicit values override; omitted values
+  fall back to `registration.base_url` (endpoint) and matching `conductor`
+  TLS/proxy settings. Production enforces the canonical
+  `https://worker.hecvncomex.com/api/worker/v1` endpoint; TLS verification stays
+  mandatory.
 
 ## [0.5.0] - 2026-12-29
 

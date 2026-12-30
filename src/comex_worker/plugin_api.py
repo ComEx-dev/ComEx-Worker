@@ -156,6 +156,58 @@ class ArtifactsService:
             limits=limits,
         )
 
+    async def transform(
+        self,
+        *,
+        task_type: str,
+        idempotency_key: str,
+        request_id: str,
+        artifact_id: str,
+        operations: list[dict[str, Any]],
+        output_format: str | None = None,
+        compression: str | None = None,
+        destination_id: str | None = None,
+        expires_in_seconds: int | None = None,
+        limits: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return await self._backend.artifact_transform(
+            task_type=task_type,
+            idempotency_key=idempotency_key,
+            request_id=request_id,
+            artifact_id=artifact_id,
+            operations=operations,
+            output_format=output_format,
+            compression=compression,
+            destination_id=destination_id,
+            expires_in_seconds=expires_in_seconds,
+            limits=limits,
+        )
+
+    async def export(
+        self,
+        *,
+        task_type: str,
+        idempotency_key: str,
+        request_id: str,
+        artifact_id: str,
+        destination_id: str,
+        output_format: str | None = None,
+        compression: str | None = None,
+        expires_in_seconds: int | None = None,
+        limits: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return await self._backend.artifact_export(
+            task_type=task_type,
+            idempotency_key=idempotency_key,
+            request_id=request_id,
+            artifact_id=artifact_id,
+            destination_id=destination_id,
+            output_format=output_format,
+            compression=compression,
+            expires_in_seconds=expires_in_seconds,
+            limits=limits,
+        )
+
 
 class ResultService:
     def __init__(self, backend: Any) -> None:
@@ -165,14 +217,134 @@ class ResultService:
         return self._backend.report_result(output)
 
 
+class HealthService:
+    def __init__(self, backend: Any) -> None:
+        self._backend = backend
+
+    def facts(self) -> dict[str, Any]:
+        return self._backend.worker_health_facts()
+
+
+class SqlService:
+    def __init__(self, backend: Any) -> None:
+        self._backend = backend
+
+    async def query(
+        self,
+        resource_id: str,
+        *,
+        template_id: str | None = None,
+        template_version: int | None = None,
+        parameters: dict[str, Any] | None = None,
+        sql: str | None = None,
+        limits: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return await self._backend.sql_query(
+            resource_id,
+            template_id=template_id,
+            template_version=template_version,
+            parameters=parameters,
+            sql=sql,
+            limits=limits,
+        )
+
+    async def extract(
+        self,
+        *,
+        task_type: str,
+        idempotency_key: str,
+        request_id: str,
+        resource_id: str,
+        destination_id: str,
+        template_id: str | None = None,
+        template_version: int | None = None,
+        parameters: dict[str, Any] | None = None,
+        sql: str | None = None,
+        output_format: str = "parquet",
+        compression: str = "none",
+        expires_in_seconds: int | None = None,
+        watermark: dict[str, Any] | None = None,
+        limits: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return await self._backend.sql_extract(
+            task_type=task_type,
+            idempotency_key=idempotency_key,
+            request_id=request_id,
+            resource_id=resource_id,
+            destination_id=destination_id,
+            template_id=template_id,
+            template_version=template_version,
+            parameters=parameters,
+            sql=sql,
+            output_format=output_format,
+            compression=compression,
+            expires_in_seconds=expires_in_seconds,
+            watermark=watermark,
+            limits=limits,
+        )
+
+    async def procedure(
+        self,
+        *,
+        task_type: str,
+        idempotency_key: str,
+        request_id: str,
+        resource_id: str,
+        procedure: str,
+        arguments: dict[str, Any] | None = None,
+        destination_id: str | None = None,
+        output_format: str = "json",
+        compression: str = "none",
+        expires_in_seconds: int | None = None,
+        limits: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return await self._backend.sql_procedure(
+            task_type=task_type,
+            idempotency_key=idempotency_key,
+            request_id=request_id,
+            resource_id=resource_id,
+            procedure=procedure,
+            arguments=arguments,
+            destination_id=destination_id,
+            output_format=output_format,
+            compression=compression,
+            expires_in_seconds=expires_in_seconds,
+            limits=limits,
+        )
+
+    async def mutate(
+        self,
+        *,
+        operation: str,
+        resource_id: str,
+        table: str,
+        key: dict[str, Any],
+        values: dict[str, Any] | None = None,
+        limits: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return await self._backend.sql_mutate(
+            operation=operation,
+            resource_id=resource_id,
+            table=table,
+            key=key,
+            values=values,
+            limits=limits,
+        )
+
+    async def healthcheck(self, resource_id: str) -> dict[str, Any]:
+        return await self._backend.sql_healthcheck(resource_id)
+
+
 class PluginRuntime:
     def __init__(self, backend: Any, context: TaskContext) -> None:
         self.context = context
         self.secrets = SecretsService(backend)
         self.connectors = ConnectorsService(backend)
+        self.sql = SqlService(backend)
         self.storage = StorageService(backend)
         self.artifacts = ArtifactsService(backend)
         self.result = ResultService(backend)
+        self.health = HealthService(backend)
 
 
 _runtime_var: ContextVar[PluginRuntime | None] = ContextVar("comex_plugin_runtime", default=None)

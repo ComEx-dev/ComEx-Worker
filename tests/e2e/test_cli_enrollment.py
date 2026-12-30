@@ -22,7 +22,13 @@ from comex_worker.core.errors import AuthenticationError
 from comex_worker.credentials.store import CredentialRecord, CredentialStore, fingerprint_for
 from comex_worker.registration.client import RegistrationClient
 from comex_worker.supervisor.lock import InstanceLock
-from tests.helpers import env_for_config, worker_credential_path, write_credential, write_project
+from tests.helpers import (
+    env_for_config,
+    worker_credential_path,
+    write_credential,
+    write_installed_plugins,
+    write_project,
+)
 
 pytestmark = pytest.mark.usefixtures("no_supervisor")
 runner = CliRunner()
@@ -161,8 +167,11 @@ def _project(tmp_path: Path, fake: FakeRegistrationServer) -> tuple[Path, Path]:
         raw["conductor"]["credential_ref"] = f"file:{base_credential_path}"
         raw["conductor"]["auth_mode"] = "basic"
         raw.setdefault("registration", {})["base_url"] = fake.base_url
+        raw["workers"][0]["task_types"] = ["test.enroll_task"]
 
-    return write_project(tmp_path, mutate=mutate), credential_path
+    path = write_project(tmp_path, mutate=mutate)
+    write_installed_plugins(tmp_path / "state", {"test.fixture": ["test.enroll_task"]})
+    return path, credential_path
 
 
 def _install_happy(fake: FakeRegistrationServer, states: list[str] | None = None) -> None:
@@ -959,7 +968,7 @@ def test_cli_enrolls_two_workers_and_re_enroll_is_isolated(
         {
             "id": "dev-worker-2",
             "name": "Second Worker",
-            "task_types": ["comex.sql.query"],
+            "task_types": ["test.enroll_task"],
             "concurrency": 1,
         }
     )
@@ -1030,7 +1039,7 @@ def test_cli_enrolls_two_workers_and_re_enroll_is_isolated(
         for body in request_bodies
     )
     assert len({body["name"] for body in request_bodies}) == 2
-    assert request_bodies[1]["requested_task_types"] == ["comex.sql.query"]
+    assert request_bodies[1]["requested_task_types"] == ["test.enroll_task"]
 
     first = CredentialStore(worker_one).read()
     second_credential = CredentialStore(worker_two).read()

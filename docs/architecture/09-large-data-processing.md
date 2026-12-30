@@ -26,7 +26,7 @@
 | Row streaming | Fetch batches with backpressure; enforce batch rows and schema stability | `connectors/mssql/connector.py`, `tasks/sql_engine.py` |
 | Encoding | Typed JSONL/CSV/Parquet writes with incremental limits | `processing/artifacts.py`, `processing/models.py` |
 | Pagination | Drive keyset pages and prevent non-advancing keys | `tasks/sql_engine.py` `_keyset_batches` |
-| Watermark | Bind `since`/`until` to template parameters; record `max_value` | `tasks/sql_engine.py`, `tasks/executor.py` `_with_watermark_tracking` |
+| Watermark | Bind `since`/`until` to template parameters; record `max_value` | `tasks/sql_engine.py`, `plugins/runtime.py` `with_watermark_tracking` |
 | Manifest | Build schema, counts, bytes, hash, timestamps, TTL, provenance | `processing/models.py`, `tasks/sql_engine.py` `write_artifact_from_batches` |
 | Commit/delete | Stage, fsync/rename locally; upload to S3; delete expired objects | `storage/manager.py`, `runtime/worker.py` `_maintenance_once` |
 | Governance | Destination resource/format allowlists; S3 `allow_egress`; TTL bounds | `core/config.py`, `tasks/sql_engine.py` `authorize_destination` |
@@ -59,7 +59,7 @@ flowchart LR
 | Models | `src/comex_worker/processing/models.py` | `ColumnMeta`, `ArtifactSchema`, `ArtifactManifest`, normalization, compression validation |
 | Writers/readers | `src/comex_worker/processing/artifacts.py` | `ArtifactWriter`, typed conversion, byte limit wrapper, sha256, `iter_artifact_batches` |
 | Storage | `src/comex_worker/storage/manager.py` | Staging paths, disk precheck, local atomic commit, S3 upload/delete, stale staging cleanup, destination check |
-| Task handlers | `src/comex_worker/tasks/executor.py` | `comex.sql.extract`, `comex.sql.procedure`, transform/export handlers; manifest fields; watermark tracking |
+| Plugin task services | `src/comex_worker/plugins/runtime.py`, `src/comex_worker/plugin_api.py` | `runtime.sql.extract`, `runtime.sql.procedure`, `runtime.artifacts.transform/export` services; manifest fields; watermark tracking |
 | Transform/export | `src/comex_worker/tasks/transform.py` | Streaming filter/select/rename/limit over local artifact; export to destination |
 | Templates | `src/comex_worker/security/templates.py` | Template limits, keyset pagination, watermark declarations, placeholder validation |
 | Registry | `src/comex_worker/registry/store.py` | `artifacts` table, expiry index, delete record |
@@ -71,15 +71,15 @@ flowchart LR
 - Microsoft SQL Server via `pyodbc` + ODBC Driver 18; read-only grants and TLS trust are external `[V]` `docs/operations/corporate-dependencies.md`.
 - `pyarrow>=18,<24` for Parquet; `boto3>=1.35,<2` for S3; Python stdlib `json`, `csv`, `gzip`, `hashlib` for text formats `[V]` `pyproject.toml`, `processing/artifacts.py`.
 - Local filesystem with free space and atomic rename semantics on the destination root; S3-compatible endpoint reachable through approved corporate egress, with credentials supplied by secret references `[V]` `storage/manager.py`, `security/secrets.py`.
-- Conductor only receives a task result containing a manifest/ref; it never receives row bodies for artifact outputs `[V]` `tasks/executor.py`, `docs/architecture/architecture.md`.
+- Conductor only receives a task result containing a manifest/ref; it never receives row bodies for artifact outputs `[V]` `plugins/runtime.py`, `docs/architecture/architecture.md`.
 
 ## 8. Interfaces and integration contracts
 
 **Task inputs.** `comex.sql.extract`: `request_id`, `correlation_id`, `idempotency_key`, `resource_id`, one of `template_id`/`template_version`/`parameters` or restricted `sql`, `output_format` in `jsonl|csv|parquet` (default `parquet`), `compression`, `destination_id`, optional `expires_in_seconds`, `watermark` (`since`/`until`, template mode only), `limits.max_rows|max_bytes|timeout_seconds|batch_rows` `[V]` `tasks/models.py`. `comex.sql.procedure` may stream to a destination with `jsonl|csv|parquet`; without a destination it is inline JSON `[V]` `tasks/models.py`.
 
-**Task outputs.** Inline `comex.sql.query`/procedure returns `columns`, `rows`, `row_count`, `duration_ms` under inline caps `[V]` `tasks/executor.py`. Artifact handlers return the `ArtifactManifest` as `outputData`; JSON key alias is `schema` `[V]` `processing/models.py`.
+**Task outputs.** Inline SQL query/procedure results returned by the plugin runtime service include `columns`, `rows`, `row_count`, `duration_ms` under inline caps `[V]` `plugins/runtime.py`. Artifact services return the `ArtifactManifest` as `outputData`; JSON key alias is `schema` `[V]` `processing/models.py`.
 
-**Manifest fields.** `artifact_id`, `artifact_ref` (`comex-artifact://<destination_id>/<object_key>`), `destination_id`, `format`, `compression`, `row_count`, `size_bytes`, `sha256` (lowercase hex), `schema.columns[]` with `name`, `type`, optional `nullable/precision/scale`, `extracted_at`, `processing_duration_ms`, `expires_at`, optional `resource_id`, `request_id`, `template_id`, `template_version`, `procedure`, `mode`, `watermark`, `source_artifacts`, `operation`, `transform_operations` `[V]` `processing/models.py`, `tasks/executor.py`.
+**Manifest fields.** `artifact_id`, `artifact_ref` (`comex-artifact://<destination_id>/<object_key>`), `destination_id`, `format`, `compression`, `row_count`, `size_bytes`, `sha256` (lowercase hex), `schema.columns[]` with `name`, `type`, optional `nullable/precision/scale`, `extracted_at`, `processing_duration_ms`, `expires_at`, optional `resource_id`, `request_id`, `template_id`, `template_version`, `procedure`, `mode`, `watermark`, `source_artifacts`, `operation`, `transform_operations` `[V]` `processing/models.py`, `plugins/runtime.py`.
 
 **Artifact reference and key.** `artifact_id = art_ + sha256('<task_type>:<idempotency_key>')[:24]`; object key is `<scope>/<artifact_id>.<ext>` under the destination prefix; scope is `resource_id` when present else `data`; local staging is `<root>/.staging/<artifact_id>-<token>.<ext>.part`; S3 staging is `<state_dir>/tmp/artifacts/...` `[V]` `tasks/sql_engine.py` `artifact_id_for`, `storage/manager.py` `object_key`, `staging_path`. The local `.gz` extension is used for gzip JSONL/CSV; Parquet compression is a codec inside the file `[V]` `storage/manager.py` `_extension`, `processing/artifacts.py`.
 
@@ -111,7 +111,7 @@ stateDiagram-v2
 
 **Registry rows.** `artifacts` stores `artifact_id`, `destination_id`, `object_key`, `format`, `row_count`, `size_bytes`, `sha256`, `expires_at`, `manifest_json`, `worker_id`, `created_at`; index on `expires_at` `[V]` `registry/store.py`.
 
-**Watermark.** A template declares `watermark: {column, since_parameter, until_parameter}`; request `watermark.since/until` are injected into parameters and cannot coincide with caller-supplied values; the worker records `max_value` from non-null observed column values in the manifest; the final manifest `watermark` contains `column`, `since`, `until`, `max_value` `[V]` `tasks/sql_engine.py`, `tasks/executor.py`. It does not persist a watermark cursor across runs; the caller/scheduler must advance from `max_value` `[V]` `config/queries/sales_incremental_extract.yaml`.
+**Watermark.** A template declares `watermark: {column, since_parameter, until_parameter}`; request `watermark.since/until` are injected into parameters and cannot coincide with caller-supplied values; the worker records `max_value` from non-null observed column values in the manifest; the final manifest `watermark` contains `column`, `since`, `until`, `max_value` `[V]` `tasks/sql_engine.py`, `plugins/runtime.py`. It does not persist a watermark cursor across runs; the caller/scheduler must advance from `max_value` `[V]` `config/queries/sales_incremental_extract.yaml`.
 
 **Keyset pagination.** Template `pagination: {strategy: keyset, key_column, parameter, limit_parameter?, page_size=5000}`; the worker injects the key value and page size; it stops on a short page, at `limits.max_rows`/max bytes, or when the key fails to advance (raises `DataProcessingError`) `[V]` `security/templates.py`, `tasks/sql_engine.py` `_keyset_batches`. Pages are separate queries and do not share a snapshot; concurrent data changes can shift rows between pages `[O]`.
 
@@ -136,7 +136,7 @@ stateDiagram-v2
 
 ## 11. Authentication and authorization
 
-- Task authorization is fail-closed: the worker's resource/policy binding, template policy match, SQL policy/template allowlist, and destination `allowed_resources`/`allowed_formats` must all allow the request `[V]` `tasks/executor.py`, `tasks/sql_engine.py` `authorize_destination`.
+- Task authorization is fail-closed: the worker's resource/policy binding, template policy match, SQL policy/template allowlist, and destination `allowed_resources`/`allowed_formats` must all allow the request `[V]` `plugins/runtime.py`, `tasks/sql_engine.py` `authorize_destination`.
 - Local destinations cannot declare egress; S3 requires `allow_egress: true` (a trusted-configuration governance approval, not a task decision) and HTTPS endpoints outside development `[V]` `core/config.py`.
 - No task-supplied URL, credential or filesystem path is accepted; destination IDs resolve only to configured destinations, and local paths are confined to the destination root with traversal rejection `[V]` `storage/manager.py` `_local_target`.
 - S3 credentials resolve through `SecretResolver` schemes `env:`, `file:`, `systemd:`, `dpapi:`; resolved values are registered with the redactor `[V]` `security/secrets.py`.

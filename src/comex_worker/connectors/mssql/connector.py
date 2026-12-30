@@ -303,6 +303,57 @@ class MSSQLConnector(SqlConnector):
         future = loop.run_in_executor(self._executor, self._probe_sync)
         return await future
 
+    def _execute_write_sync(
+        self,
+        sql: str,
+        params: Sequence[Any],
+        timeout_seconds: int,
+        timings: QueryTimings | None,
+    ) -> int:
+        started = time.perf_counter()
+        conn = self._acquire(self._config.pool.acquire_timeout_seconds)
+        if timings is not None:
+            timings.db_connect_ms += (time.perf_counter() - started) * 1000.0
+        broken = False
+        cursor = None
+        try:
+            cursor = conn.cursor()
+            with suppress(Exception):
+                cursor.timeout = timeout_seconds
+            started = time.perf_counter()
+            cursor.execute(sql, params)
+            if timings is not None:
+                timings.sql_execute_ms += (time.perf_counter() - started) * 1000.0
+            rowcount = getattr(cursor, "rowcount", None)
+            if isinstance(rowcount, bool) or not isinstance(rowcount, int) or rowcount < 0:
+                raise SqlExecutionError("SQL statement did not report affected rows")
+            return rowcount
+        except ComexError:
+            broken = True
+            raise
+        except Exception as exc:
+            broken = True
+            raise map_db_error(exc) from exc
+        finally:
+            if cursor is not None:
+                with suppress(Exception):
+                    cursor.close()
+            self._release(conn, broken=broken)
+
+    async def execute_write(
+        self,
+        sql: str,
+        params: Sequence[Any],
+        *,
+        timeout_seconds: int,
+        timings: QueryTimings | None = None,
+    ) -> int:
+        loop = asyncio.get_running_loop()
+        future = loop.run_in_executor(
+            self._executor, self._execute_write_sync, sql, params, timeout_seconds, timings
+        )
+        return await future
+
     def _put(
         self,
         queue_: asyncio.Queue[tuple[str, Any, Any]],
