@@ -1040,6 +1040,19 @@ def _current_task_fields() -> tuple[str, str, str, str | None]:
 
 
 def wrap_plugin_function(func: Callable[..., Any], adapter: RuntimeAdapter) -> Callable[..., Any]:
+    # The Conductor SDK introspects wrapper annotations and converts non-simple
+    # annotations itself (and treats a single `object` parameter as a Task).
+    # Plugin inputs are already JSON values, so expose parameters as `str`
+    # (a simple SDK type that passes the raw value through) and let the plugin
+    # validate its own contract.
+    signature = inspect.signature(func)
+    sdk_signature = signature.replace(
+        parameters=[
+            parameter.replace(annotation=str) for parameter in signature.parameters.values()
+        ],
+        return_annotation=object,
+    )
+
     def build_runtime() -> PluginRuntime:
         task_id, workflow_id, idempotency_key, correlation_id = _current_task_fields()
         return adapter.runtime_for_task(
@@ -1061,6 +1074,7 @@ def wrap_plugin_function(func: Callable[..., Any], adapter: RuntimeAdapter) -> C
             finally:
                 _reset_runtime(token)
 
+        async_wrapper.__signature__ = sdk_signature  # type: ignore[attr-defined]
         return async_wrapper
 
     @functools.wraps(func)
@@ -1073,4 +1087,5 @@ def wrap_plugin_function(func: Callable[..., Any], adapter: RuntimeAdapter) -> C
         finally:
             _reset_runtime(token)
 
+    sync_wrapper.__signature__ = sdk_signature  # type: ignore[attr-defined]
     return sync_wrapper

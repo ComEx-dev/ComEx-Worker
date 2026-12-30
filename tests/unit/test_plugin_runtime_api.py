@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import inspect
 import json
 import os
 import subprocess
@@ -18,7 +19,7 @@ from comex_worker.connectors.base import QueryBatch
 from comex_worker.core.config import load_config
 from comex_worker.core.constants import VERSION
 from comex_worker.plugin_api import PluginError
-from comex_worker.plugins.runtime import RuntimeAdapter
+from comex_worker.plugins.runtime import RuntimeAdapter, wrap_plugin_function
 from comex_worker.processing.models import ColumnMeta
 from comex_worker.registry.store import Registry
 from comex_worker.security.secrets import SecretResolver
@@ -373,3 +374,20 @@ def test_secret_is_redacted_from_logs_cli_output_and_task_result(
             if proc.poll() is None:
                 proc.kill()
                 proc.wait(timeout=5.0)
+
+
+def _plugin_sdk_signature_target(
+    request_id: str, values: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    return {"request_id": request_id, "values": values}
+
+
+def test_wrapped_plugin_function_exposes_plain_sdk_signature() -> None:
+    wrapped = wrap_plugin_function(
+        _plugin_sdk_signature_target,
+        object(),  # type: ignore[arg-type]
+    )
+    signature = inspect.signature(wrapped)
+    assert all(parameter.annotation is str for parameter in signature.parameters.values())
+    assert signature.return_annotation is object
+    assert signature.parameters["values"].default is None
