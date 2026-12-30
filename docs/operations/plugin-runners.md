@@ -8,14 +8,15 @@ configuration, and the install-time registration verification.
 
 - Installed files: `<host.state_dir>/plugins/<plugin_id>/` (`plugin.json`, entry point, README).
 - Installed record: `<host.state_dir>/plugins/installed.json` with `plugin_id`, `repo`,
-  `commit`, `task_definition_name`, and `entry_point` per plugin.
+  `commit`, `task_types`, and `entry_point` per plugin.
 - `comex-worker plugin install <repo-or-plugin-id> [--worker <id>]` writes both atomically.
 
 ## Process model
 
 - One plugin runner process per assigned `(worker slot, plugin)` pair. A plugin is
-  assigned to a worker slot when its `task_definition_name` is in that worker's
-  `task_types` and an installed record exists.
+  assigned to a worker slot when at least one of its `task_types` is in that worker's
+  `task_types` and an installed record exists. Install adds every declared task type
+  to the selected worker's configured `task_types`.
 - The supervisor spawns plugin runners alongside the built-in worker when the worker
   starts (initial start, `worker start`, scale/restart), restarts crashed plugin
   runners with the same backoff policy as workers, and forwards `DRAIN`/`STOP` to
@@ -27,8 +28,8 @@ configuration, and the install-time registration verification.
 - The built-in worker runtime excludes plugin-owned task definitions from polling so
   the two runtimes cannot double-claim the same task type. The configured
   `task_types` list still reports the plugin type for enrollment/approval and status.
-- Install starts a temporary runner to perform registration, verifies the task
-  definition through the worker-scoped read-back route, then stops that verification
+- Install starts a temporary runner to perform registration, verifies every enabled
+  task definition through the worker-scoped read-back route, then stops that verification
   runner before returning. The host supervisor starts the long-running runner after
   the install (it reloads the worker configuration for plugin assignments).
 
@@ -38,8 +39,8 @@ The reference `comex.data.export` plugin lives in `examples/plugins/cw.plugin.da
 
 ## SDK configuration
 
-- The runner imports the installed entry point and executes the decorated worker for
-  the record's `task_definition_name` inside the SDK `TaskRunner`.
+- The runner imports the installed entry point and executes the decorated workers for
+  every declared task type enabled on the worker inside SDK `TaskRunner`s.
 - `worker_id` is the enrolled credential's canonical worker UUID. Every SDK request
   (metadata registration/read-back and polling/update) uses a shared HTTPX client
   carrying the gateway `apikey` header; no token or Basic auth flow is used.
@@ -63,4 +64,4 @@ The reference `comex.data.export` plugin lives in `examples/plugins/cw.plugin.da
 4. On any startup/registration/read-back failure, stop the runner, restore the previous
    plugin directory, record, and config, and exit non-zero.
 5. On success, stop the temporary runner, delete the backup, and report id/repo/commit/
-   task definition name without credentials.
+   task type list without credentials.

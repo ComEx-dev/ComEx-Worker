@@ -33,13 +33,22 @@ API_KEY = "cw_" + "A" * 43
 _ENTRY_SOURCE = (
     "from conductor.client.worker.worker_task import worker_task\n\n"
     '@worker_task(task_definition_name="{task}", register_task_def={register})\n'
-    "def greet(name: str) -> dict:\n"
+    "def greet_{function}(name: str) -> dict:\n"
     '    return {{"result": f"Hello {{name}}"}}\n'
 )
 
 
-def _entry_source(task_name: str = "hello_work", *, register: bool = True) -> bytes:
-    return _ENTRY_SOURCE.format(task=task_name, register=register).encode()
+def _entry_source(*task_names: str, register: bool = True) -> bytes:
+    names = task_names or ("hello_work",)
+    blocks = [
+        _ENTRY_SOURCE.format(
+            task=name,
+            function=name.replace(".", "_"),
+            register=register,
+        ).rstrip()
+        for name in names
+    ]
+    return ("\n\n".join(blocks) + "\n").encode()
 
 
 def _manifest(
@@ -47,13 +56,14 @@ def _manifest(
     plugin_id: str = PLUGIN_ID,
     repo: str = REPO,
     task_name: str = "hello_work",
+    task_types: list[str] | None = None,
     entry_point: str = "hello_world.py",
     **extra: Any,
 ) -> bytes:
     data: dict[str, Any] = {
         "id": plugin_id,
         "repo": repo,
-        "task_definition_name": task_name,
+        "task_types": list(task_types) if task_types is not None else [task_name],
         "entry_point": entry_point,
         "version": "0.1.0",
         "inputs": ["name: str"],
@@ -64,10 +74,16 @@ def _manifest(
     return json.dumps(data, indent=2).encode()
 
 
-def _plugin_files(task_name: str = "hello_work", *, register: bool = True) -> dict[str, bytes]:
+def _plugin_files(
+    task_name: str = "hello_work",
+    *,
+    register: bool = True,
+    task_types: list[str] | None = None,
+) -> dict[str, bytes]:
+    names = list(task_types) if task_types is not None else [task_name]
     return {
-        "plugin.json": _manifest(task_name=task_name),
-        "hello_world.py": _entry_source(task_name, register=register),
+        "plugin.json": _manifest(task_name=task_name, task_types=names),
+        "hello_world.py": _entry_source(*names, register=register),
         "README.md": b"# CW.Plugin.HelloWorld\n",
     }
 
@@ -287,7 +303,7 @@ def test_install_accepts_reference_forms_and_persists_state(
     assert data["plugin_id"] == PLUGIN_ID
     assert data["repo"] == REPO
     assert data["commit"] == COMMIT_A
-    assert data["task_definition_name"] == "hello_work"
+    assert data["task_types"] == ["hello_work"]
     assert data["entry_point"] == "hello_world.py"
     assert data["worker_id"] == "dev-worker-1"
     plugins_dir = tmp_path / "state" / "plugins"
@@ -299,7 +315,7 @@ def test_install_accepts_reference_forms_and_persists_state(
         "plugin_id": PLUGIN_ID,
         "repo": REPO,
         "commit": COMMIT_A,
-        "task_definition_name": "hello_work",
+        "task_types": ["hello_work"],
         "entry_point": "hello_world.py",
         "version": "0.1.0",
         "inputs": ["name: str"],
@@ -420,8 +436,37 @@ def _rejection_scenario(
         files["plugin.json"] = _manifest(repo="ComEx-dev/CW.Plugin.Other")
         return files, None, "repo does not match"
     if kind == "invalid_task_name":
-        files["plugin.json"] = _manifest(task_name="Hello Work")
-        return files, None, "task_definition_name is invalid"
+        files["plugin.json"] = _manifest(task_types=["Hello Work"])
+        return files, None, "task_types contains an invalid task type"
+    if kind == "old_task_definition_name_field":
+        manifest = json.loads(_manifest())
+        manifest.pop("task_types")
+        manifest["task_definition_name"] = "hello_work"
+        files["plugin.json"] = json.dumps(manifest).encode()
+        return files, None, "missing required field(s): task_types"
+    if kind == "empty_task_types":
+        files["plugin.json"] = _manifest(task_types=[])
+        return files, None, "task_types must be a non-empty list of task types"
+    if kind == "non_list_task_types":
+        manifest = json.loads(_manifest())
+        manifest["task_types"] = "hello_work"
+        files["plugin.json"] = json.dumps(manifest).encode()
+        return files, None, "task_types must be a non-empty list of task types"
+    if kind == "duplicate_task_types":
+        files["plugin.json"] = _manifest(task_types=["hello_work", "hello_work"])
+        return files, None, "task_types must be unique"
+    if kind == "missing_decorated_task":
+        files["plugin.json"] = _manifest(task_types=["hello_work", "second_task"])
+        files["hello_world.py"] = _entry_source("hello_work")
+        return files, None, "does not declare a worker for 'second_task'"
+    if kind == "missing_register_flag_on_second_task":
+        files["plugin.json"] = _manifest(task_types=["hello_work", "second_task"])
+        files["hello_world.py"] = (
+            _entry_source("hello_work")
+            + b'\n@worker_task(task_definition_name="second_task", register_task_def=False)\n'
+            + b"def greet_second(name: str) -> dict:\n    return {'result': name}\n"
+        )
+        return files, None, "Plugin worker 'second_task' must set register_task_def=True"
     if kind == "missing_entry_point":
         files.pop("hello_world.py")
         return files, None, "entry_point does not exist"
@@ -453,6 +498,12 @@ def _rejection_scenario(
         "bad_dependencies",
         "bad_required_env",
         "bad_required_env_duplicate",
+        "old_task_definition_name_field",
+        "empty_task_types",
+        "non_list_task_types",
+        "duplicate_task_types",
+        "missing_decorated_task",
+        "missing_register_flag_on_second_task",
         "id_mismatch",
         "repo_mismatch",
         "invalid_task_name",
@@ -675,3 +726,64 @@ def test_install_requires_declared_env_and_lists_missing_names_without_values(
         (tmp_path / "state" / "plugins" / "installed.json").read_text(encoding="utf-8")
     )
     assert record["plugins"][PLUGIN_ID]["required_env"] == missing_names
+
+
+def test_install_declares_multiple_task_types_and_reports_safe_cli_output(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    files = _plugin_files(task_types=["hello_work", "second_task"])
+    with FakeConductor(api_key=API_KEY) as conductor, _FakeGitHub(files) as github:
+        config_path = _api_key_config(tmp_path, conductor.base_url, monkeypatch)
+        _use_github(monkeypatch, github)
+        result = _invoke(config_path, "plugin", "install", PLUGIN_ID)
+        assert result.exit_code == 0, result.output
+        assert conductor.task_defs["hello_work"]["name"] == "hello_work"
+        assert conductor.task_defs["second_task"]["name"] == "second_task"
+        assert API_KEY not in result.output
+        data = json.loads(result.output)["data"]
+        assert data["plugin_id"] == PLUGIN_ID
+        assert data["repo"] == REPO
+        assert data["commit"] == COMMIT_A
+        assert data["task_types"] == ["hello_work", "second_task"]
+        assert data["worker_id"] == "dev-worker-1"
+        assert "test-worker-password" not in result.output
+    record = json.loads(
+        (tmp_path / "state" / "plugins" / "installed.json").read_text(encoding="utf-8")
+    )
+    assert record["plugins"][PLUGIN_ID]["task_types"] == ["hello_work", "second_task"]
+    config = load_config(config_path)
+    assert {"hello_work", "second_task"}.issubset(config.workers[0].task_types)
+
+
+def test_install_rejects_partial_task_type_claim_without_assigning_other_types(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    files_other = {
+        "plugin.json": _manifest(
+            plugin_id="cw.plugin.other",
+            repo="ComEx-dev/CW.Plugin.Other",
+            task_types=["fresh_task", "hello_work"],
+        ),
+        "hello_world.py": _entry_source("fresh_task", "hello_work"),
+    }
+    with FakeConductor(api_key=API_KEY) as conductor, _FakeGitHub() as github:
+        config_path = _api_key_config(tmp_path, conductor.base_url, monkeypatch)
+        _use_github(monkeypatch, github)
+        first = _invoke(config_path, "plugin", "install", PLUGIN_ID)
+        assert first.exit_code == 0, first.output
+        original_config = config_path.read_text(encoding="utf-8")
+        plugins_dir = tmp_path / "state" / "plugins"
+        original_record = (plugins_dir / "installed.json").read_text(encoding="utf-8")
+        with _FakeGitHub(files_other, repo_name="CW.Plugin.Other") as other:
+            _use_github(monkeypatch, other)
+            second = _invoke(config_path, "plugin", "install", "ComEx-dev/CW.Plugin.Other")
+        assert second.exit_code == 5, second.output
+        payload = json.loads(second.output)
+        assert payload["error"]["code"] == "E_CONFLICT"
+        assert "hello_work" in payload["error"]["message"]
+        assert "cw.plugin.helloworld" in payload["error"]["message"]
+        assert (plugins_dir / "installed.json").read_text(encoding="utf-8") == original_record
+        assert config_path.read_text(encoding="utf-8") == original_config
+        assert not (plugins_dir / "cw.plugin.other").exists()
+    config = load_config(config_path)
+    assert "fresh_task" not in config.workers[0].task_types

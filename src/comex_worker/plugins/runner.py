@@ -28,6 +28,7 @@ from comex_worker.observability.logging import configure_logging
 from comex_worker.plugins.install import (
     installed_plugin_required_env,
     load_installed_plugins,
+    record_task_types,
     require_plugin_env,
 )
 from comex_worker.plugins.runtime import RuntimeAdapter, wrap_plugin_function
@@ -131,14 +132,16 @@ def load_plugin_workers(
     require_plugin_env(installed_plugin_required_env(record), ConfigError)
     plugin_id = _record_text(record, "plugin_id")
     entry_point = _record_text(record, "entry_point")
-    task_name = _record_text(record, "task_definition_name")
-    adapter = RuntimeAdapter(
-        config,
-        worker_id=worker_id,
-        worker_instance_id=worker_uuid,
-        plugin_id=plugin_id,
-        task_definition_name=task_name,
-    )
+    worker = config.worker(worker_id)
+    task_types = [
+        task_type
+        for task_type in record_task_types(record, plugin_id)
+        if task_type in worker.task_types
+    ]
+    if not task_types:
+        raise ConfigError(
+            f"Plugin {plugin_id!r} declares no task type configured for worker {worker_id!r}"
+        )
     entry = installed_plugin_entry(config.host.state_dir, plugin_id, entry_point)
     module_name = f"{_ENTRY_MODULE_PREFIX}_{plugin_id.replace('.', '_')}"
     spec = importlib.util.spec_from_file_location(module_name, entry)
@@ -147,30 +150,38 @@ def load_plugin_workers(
     module = importlib.util.module_from_spec(spec)
     sys.modules[module_name] = module
     spec.loader.exec_module(module)
-    matches = [item for item in _decorated_functions.items() if item[0][0] == task_name]
-    if not matches:
-        raise ConfigError(f"Plugin entry point does not declare {task_name!r}")
     workers: list[Any] = []
-    for (name, _domain), definition in matches:
-        thread_count = int(definition.get("thread_count") or 1)
-        thread_count = min(max(1, thread_count), MAX_PLUGIN_POLL_COUNT)
-        workers.append(
-            Worker(
-                task_definition_name=name,
-                execute_function=wrap_plugin_function(definition["func"], adapter),
-                poll_interval=definition.get("poll_interval", 100),
-                domain=definition.get("domain"),
-                worker_id=worker_uuid,
-                thread_count=thread_count,
-                register_task_def=bool(definition.get("register_task_def", False)),
-                poll_timeout=int(definition.get("poll_timeout", 100)),
-                lease_extend_enabled=bool(definition.get("lease_extend_enabled", False)),
-                task_def_template=definition.get("task_def"),
-                overwrite_task_def=bool(definition.get("overwrite_task_def", True)),
-                strict_schema=bool(definition.get("strict_schema", False)),
-                register_schema=bool(definition.get("register_schema", False)),
-            )
+    for task_name in task_types:
+        matches = [item for item in _decorated_functions.items() if item[0][0] == task_name]
+        if not matches:
+            raise ConfigError(f"Plugin entry point does not declare {task_name!r}")
+        adapter = RuntimeAdapter(
+            config,
+            worker_id=worker_id,
+            worker_instance_id=worker_uuid,
+            plugin_id=plugin_id,
+            task_definition_name=task_name,
         )
+        for (name, _domain), definition in matches:
+            thread_count = int(definition.get("thread_count") or 1)
+            thread_count = min(max(1, thread_count), MAX_PLUGIN_POLL_COUNT)
+            workers.append(
+                Worker(
+                    task_definition_name=name,
+                    execute_function=wrap_plugin_function(definition["func"], adapter),
+                    poll_interval=definition.get("poll_interval", 100),
+                    domain=definition.get("domain"),
+                    worker_id=worker_uuid,
+                    thread_count=thread_count,
+                    register_task_def=bool(definition.get("register_task_def", False)),
+                    poll_timeout=int(definition.get("poll_timeout", 100)),
+                    lease_extend_enabled=bool(definition.get("lease_extend_enabled", False)),
+                    task_def_template=definition.get("task_def"),
+                    overwrite_task_def=bool(definition.get("overwrite_task_def", True)),
+                    strict_schema=bool(definition.get("strict_schema", False)),
+                    register_schema=bool(definition.get("register_schema", False)),
+                )
+            )
     return workers
 
 
@@ -229,10 +240,10 @@ def run_plugin_runner(
     config = load_config(config_path)
     worker = config.worker(worker_id)
     record = _load_record(config, plugin_id)
-    task_name = _record_text(record, "task_definition_name")
-    if task_name not in worker.task_types:
+    task_types = record_task_types(record, plugin_id)
+    if not any(task_type in worker.task_types for task_type in task_types):
         raise ConfigError(
-            f"Plugin task definition {task_name!r} is not configured for worker {worker_id!r}"
+            f"Plugin {plugin_id!r} declares no task type configured for worker {worker_id!r}"
         )
     worker_uuid, api_key = resolve_worker_credential(config, worker_id)
     configuration = build_sdk_configuration(config, api_key=api_key)
@@ -250,9 +261,12 @@ def run_plugin_runner(
         finally:
             stop.set()
 
-    for runner in runners:
+    for worker_item, runner in zip(workers, runners, strict=True):
         thread = threading.Thread(
-            target=execute, args=(runner,), name=f"plugin-{task_name}", daemon=True
+            target=execute,
+            args=(runner,),
+            name=f"plugin-{worker_item.task_definition_name}",
+            daemon=True,
         )
         threads.append(thread)
         thread.start()

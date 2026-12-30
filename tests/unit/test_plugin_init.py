@@ -32,7 +32,7 @@ def test_plugin_init_defaults_scaffold_standard_template(tmp_path: Path, monkeyp
         "root": str(root),
         "repo": "ComEx-dev/CW.Plugin.HelloWorld",
         "plugin_id": "cw.plugin.helloworld",
-        "task_definition_name": "hello_work",
+        "task_types": ["hello_work"],
         "entry_point": "hello_world.py",
         "files": ["plugin.json", "pyproject.toml", "hello_world.py", "README.md"],
     }
@@ -40,7 +40,7 @@ def test_plugin_init_defaults_scaffold_standard_template(tmp_path: Path, monkeyp
     assert manifest == {
         "id": "cw.plugin.helloworld",
         "repo": "ComEx-dev/CW.Plugin.HelloWorld",
-        "task_definition_name": "hello_work",
+        "task_types": ["hello_work"],
         "entry_point": "hello_world.py",
         "version": "0.1.0",
         "inputs": ["name: str"],
@@ -50,7 +50,7 @@ def test_plugin_init_defaults_scaffold_standard_template(tmp_path: Path, monkeyp
     assert list(manifest) == [
         "id",
         "repo",
-        "task_definition_name",
+        "task_types",
         "entry_point",
         "version",
         "inputs",
@@ -85,7 +85,7 @@ def test_plugin_init_flags_override_name_entry_point_and_derive_id(
         "plugin",
         "init",
         "ComEx-dev/CW.Plugin.MyTasks",
-        "--task-definition-name",
+        "--task-type",
         "my.custom_task",
         "--entry-point",
         "entry/tasks.py",
@@ -93,13 +93,13 @@ def test_plugin_init_flags_override_name_entry_point_and_derive_id(
     assert result.exit_code == 0, result.output
     data = _json_output(result)["data"]
     assert data["plugin_id"] == "cw.plugin.mytasks"
-    assert data["task_definition_name"] == "my.custom_task"
+    assert data["task_types"] == ["my.custom_task"]
     assert data["entry_point"] == "entry/tasks.py"
     root = tmp_path / "CW.Plugin.MyTasks"
     manifest = json.loads((root / "plugin.json").read_text(encoding="utf-8"))
     assert manifest["id"] == "cw.plugin.mytasks"
     assert manifest["entry_point"] == "entry/tasks.py"
-    assert manifest["task_definition_name"] == "my.custom_task"
+    assert manifest["task_types"] == ["my.custom_task"]
     entry = (root / "entry" / "tasks.py").read_text(encoding="utf-8")
     assert 'task_definition_name="my.custom_task"' in entry
     readme = (root / "README.md").read_text(encoding="utf-8")
@@ -129,3 +129,28 @@ def test_plugin_init_refuses_non_empty_directory_without_force(
     manifest = json.loads((root / "plugin.json").read_text(encoding="utf-8"))
     assert manifest["id"] == "cw.plugin.helloworld"
     assert (root / "extra.txt").read_text(encoding="utf-8") == "keep"
+
+
+def test_plugin_init_accepts_multiple_task_types(tmp_path: Path, monkeypatch: Any) -> None:
+    result = _invoke(
+        tmp_path,
+        monkeypatch,
+        "plugin",
+        "init",
+        "ComEx-dev/CW.Plugin.Multi",
+        "--task-type",
+        "hello_work",
+        "--task-type",
+        "second_task",
+    )
+    assert result.exit_code == 0, result.output
+    data = _json_output(result)["data"]
+    assert data["task_types"] == ["hello_work", "second_task"]
+    root = tmp_path / "CW.Plugin.Multi"
+    manifest = json.loads((root / "plugin.json").read_text(encoding="utf-8"))
+    assert manifest["task_types"] == ["hello_work", "second_task"]
+    entry = (root / "hello_world.py").read_text(encoding="utf-8")
+    assert 'task_definition_name="hello_work"' in entry
+    assert 'task_definition_name="second_task"' in entry
+    assert "def greet(" in entry
+    assert "def greet_second_task(" in entry

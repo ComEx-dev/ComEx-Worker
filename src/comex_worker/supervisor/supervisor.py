@@ -360,10 +360,14 @@ class Supervisor:
             return {}
 
     def _plugin_assignments(self, worker: WorkerConfig) -> list[tuple[str, dict[str, Any]]]:
+        from comex_worker.plugins.install import record_task_types
+
         return [
             (plugin_id, record)
             for plugin_id, record in self._installed_plugin_records().items()
-            if record.get("task_definition_name") in worker.task_types
+            if any(
+                task_type in worker.task_types for task_type in record_task_types(record, plugin_id)
+            )
         ]
 
     def _schedule_plugin_restart(self, key: tuple[str, str]) -> float:
@@ -418,7 +422,7 @@ class Supervisor:
             "supervisor.plugin_runner_spawned",
             worker_id=worker.id,
             plugin_id=plugin_id,
-            task_definition_name=record.get("task_definition_name"),
+            task_types=list(record.get("task_types") or []),
             pid=proc.pid,
         )
 
@@ -492,11 +496,16 @@ class Supervisor:
         self._notify_heartbeat()
 
     async def _ensure_plugin_runners(self) -> None:
+        from comex_worker.plugins.install import record_task_types
+
         records = self._installed_plugin_records()
         assigned: dict[tuple[str, str], tuple[WorkerConfig, dict[str, Any]]] = {}
         for worker in self.config.workers:
             for plugin_id, record in records.items():
-                if record.get("task_definition_name") in worker.task_types:
+                if any(
+                    task_type in worker.task_types
+                    for task_type in record_task_types(record, plugin_id)
+                ):
                     assigned[(worker.id, plugin_id)] = (worker, record)
         for key, (worker, record) in assigned.items():
             if self._stopping:

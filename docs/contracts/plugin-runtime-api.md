@@ -2,11 +2,15 @@
 
 This is the supported interface between an installed ComEx-Worker plugin and the
 worker process that runs it. A plugin is operator-installed code; the manifest
-declares `id`, `repo`, `task_definition_name`, `entry_point`, `version`,
+declares `id`, `repo`, `task_types`, `entry_point`, `version`,
 `inputs`, `outputs`, `dependencies` and optional `required_env` (see
 `docs/plugins/plugin-lifecycle.md` in Worker Management for the full schema).
 Dependencies are declarative for author-side `uv sync`; worker install does not
 install them into the worker environment.
+
+`task_types` is a non-empty, unique list of syntactically valid task type names
+owned by the plugin. Ownership is exclusive per host: installing a plugin whose
+`task_types` overlap another installed plugin's declared types fails closed.
 
 ## Import and dependency policy
 
@@ -22,7 +26,8 @@ install them into the worker environment.
   not in the worker environment cannot be migrated until the worker runtime adds
   that package through a normal worker release.
 - The entry point declares
-  `@worker_task(task_definition_name=..., register_task_def=True)`.
+  `@worker_task(task_definition_name=..., register_task_def=True)` for every
+  declared task type; a missing decorated task function fails verification.
 
 ## Task invocation and result reporting
 
@@ -149,7 +154,7 @@ All services are attributes of the object returned by `get_runtime()`.
   schema.
 - Secret handling: resolved secrets are redacted from `result.report` output and
   from worker structured logs; CLI install output reports only plugin id, repo,
-  commit, task definition name, entry point and worker slot.
+  commit, task type list, entry point and worker slot.
 
 ## Reference plugin
 

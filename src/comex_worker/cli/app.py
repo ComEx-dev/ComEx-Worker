@@ -190,10 +190,10 @@ def init(
 def plugin_init(
     ctx: typer.Context,
     repo: str = typer.Argument(..., help="Plugin repository in owner/repo form."),
-    task_definition_name: str = typer.Option(
-        "hello_work",
-        "--task-definition-name",
-        help="Conductor task definition name declared by the plugin.",
+    task_types: list[str] | None = typer.Option(
+        None,
+        "--task-type",
+        help="Task type declared by the plugin; repeat for multiple task types.",
     ),
     entry_point: str = typer.Option(
         "hello_world.py",
@@ -208,14 +208,14 @@ def plugin_init(
     with error_boundary(ctx):
         result = scaffold_plugin(
             repo,
-            task_definition_name=task_definition_name,
+            task_types=task_types or ("hello_work",),
             entry_point=entry_point,
             force=force,
         )
 
         def render(data: dict[str, Any]) -> None:
             Console().print(f"Initialized plugin scaffold in {data['root']}")
-            for key in ("plugin_id", "task_definition_name", "entry_point", "files"):
+            for key in ("plugin_id", "task_types", "entry_point", "files"):
                 Console().print(f"  {key}: {data[key]}")
 
         emit(ctx, result, render)
@@ -239,7 +239,7 @@ def plugin_install(
             Console().print(f"Installed plugin {data['plugin_id']} from {data['repo']}")
             for key in (
                 "commit",
-                "task_definition_name",
+                "task_types",
                 "entry_point",
                 "worker_id",
                 "installed_path",

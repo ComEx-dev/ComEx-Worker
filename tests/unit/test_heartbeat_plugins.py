@@ -37,7 +37,7 @@ def _record(plugin_id: str = "cw.plugin.helloworld", **over: Any) -> dict[str, A
         "plugin_id": plugin_id,
         "repo": "ComEx-dev/CW.Plugin.HelloWorld",
         "commit": "a" * 40,
-        "task_definition_name": "hello_work",
+        "task_types": ["hello_work"],
         "entry_point": "hello_world.py",
     }
     record.update(over)
@@ -71,12 +71,12 @@ async def test_heartbeat_reports_installed_records_and_explicit_empty(dev_projec
         body = server.requests[-1]["json"]
         assert [p["id"] for p in body["plugins"]] == ["cw.plugin.helloworld", "cw.plugin.zeta"]
         first = body["plugins"][0]
-        assert set(first) == {"id", "repo", "commit", "task_definition_name", "entry_point"}
+        assert set(first) == {"id", "repo", "commit", "task_types", "entry_point"}
         assert first == {
             "id": "cw.plugin.helloworld",
             "repo": "ComEx-dev/CW.Plugin.HelloWorld",
             "commit": "a" * 40,
-            "task_definition_name": "hello_work",
+            "task_types": ["hello_work"],
             "entry_point": "hello_world.py",
         }
         assert "SECRET-MARKER" not in json.dumps(body)
@@ -92,7 +92,7 @@ def test_heartbeat_plugin_payload_bounds_and_validation() -> None:
             id=f"cw.plugin.p{i}",
             repo=f"ComEx-dev/CW.Plugin.P{i}",
             commit="b" * 40,
-            task_definition_name="hello_work",
+            task_types=["hello_work"],
             entry_point="hello_world.py",
         )
         for i in range(32)
@@ -119,7 +119,7 @@ def test_heartbeat_plugin_payload_bounds_and_validation() -> None:
         "id": "cw.plugin.helloworld",
         "repo": "ComEx-dev/CW.Plugin.HelloWorld",
         "commit": "a" * 40,
-        "task_definition_name": "hello_work",
+        "task_types": ["hello_work"],
         "entry_point": "hello_world.py",
     }
     for over in (
@@ -127,7 +127,10 @@ def test_heartbeat_plugin_payload_bounds_and_validation() -> None:
         {"repo": "not-a-repo"},
         {"commit": "abc"},
         {"commit": "Z" * 40},
-        {"task_definition_name": "Bad Type"},
+        {"task_types": []},
+        {"task_types": "hello_work"},
+        {"task_types": ["Bad Type"]},
+        {"task_types": ["hello_work", "hello_work"]},
         {"entry_point": "../escape.py"},
         {"entry_point": "/abs.py"},
         {"entry_point": "win\\path.py"},

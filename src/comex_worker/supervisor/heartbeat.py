@@ -86,10 +86,18 @@ class HeartbeatPlugin(BaseModel):
     id: str = Field(min_length=1, max_length=128, pattern=r"^[a-z0-9][a-z0-9._-]{0,127}$")
     repo: str = Field(max_length=201, pattern=r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
     commit: str = Field(max_length=64, pattern=r"^[0-9a-f]{7,64}$")
-    task_definition_name: str = Field(
-        min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9_.]{0,63}$"
-    )
+    task_types: list[str] = Field(min_length=1)
     entry_point: str = Field(min_length=1, max_length=255)
+
+    @field_validator("task_types")
+    @classmethod
+    def validate_task_types(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("plugins.task_types must be unique")
+        for task_type in value:
+            if not re.fullmatch(r"^[a-z][a-z0-9_.]{0,63}$", task_type):
+                raise ValueError("plugins.task_types contains an invalid task type")
+        return value
 
     @field_validator("entry_point")
     @classmethod
@@ -126,7 +134,7 @@ def installed_plugin_inventory(config: AppConfig) -> list[HeartbeatPlugin] | Non
             "id": record.get("plugin_id", key),
             "repo": record.get("repo"),
             "commit": record.get("commit"),
-            "task_definition_name": record.get("task_definition_name"),
+            "task_types": record.get("task_types"),
             "entry_point": record.get("entry_point"),
         }
         try:

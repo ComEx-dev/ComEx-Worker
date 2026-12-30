@@ -23,7 +23,7 @@ def _write_installed(state_dir: Path, *plugins: tuple[str, str]) -> None:
             "plugin_id": plugin_id,
             "repo": f"ComEx-dev/{plugin_id}",
             "commit": "a" * 40,
-            "task_definition_name": task_definition_name,
+            "task_types": [task_definition_name],
             "entry_point": "entry.py",
         }
         for plugin_id, task_definition_name in plugins

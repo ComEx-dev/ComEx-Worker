@@ -14,7 +14,7 @@ import uuid
 import zipfile
 from contextlib import suppress
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, cast
 from urllib.parse import quote
 
 import httpx
@@ -49,7 +49,7 @@ _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _MANIFEST_REQUIRED_FIELDS = (
     "id",
     "repo",
-    "task_definition_name",
+    "task_types",
     "entry_point",
     "version",
     "inputs",
@@ -208,6 +208,23 @@ def _string_list(value: Any) -> bool:
     return isinstance(value, list) and all(isinstance(item, str) and item.strip() for item in value)
 
 
+def _valid_task_types(value: Any) -> bool:
+    return (
+        isinstance(value, list)
+        and bool(value)
+        and all(isinstance(item, str) for item in value)
+        and len(set(value)) == len(value)
+        and all(_TASK_DEFINITION_RE.fullmatch(item) for item in value)
+    )
+
+
+def record_task_types(record: dict[str, Any], plugin_id: str) -> list[str]:
+    value = record.get("task_types")
+    if not _valid_task_types(value):
+        raise ConfigError(f"Installed plugin {plugin_id!r} has an invalid task_types value")
+    return list(cast("list[str]", value))
+
+
 def _valid_env_names(value: Any) -> bool:
     return (
         _string_list(value)
@@ -256,7 +273,6 @@ def _validate_manifest(root: Path, expected_id: str, expected_repo: str) -> dict
     for field in (
         "id",
         "repo",
-        "task_definition_name",
         "entry_point",
         "version",
     ):
@@ -268,8 +284,20 @@ def _validate_manifest(root: Path, expected_id: str, expected_repo: str) -> dict
         raise RequestValidationError("Plugin manifest id does not match repository name")
     if manifest["repo"] != expected_repo:
         raise RequestValidationError("Plugin manifest repo does not match resolved repository")
-    if not _TASK_DEFINITION_RE.fullmatch(manifest["task_definition_name"]):
-        raise RequestValidationError("Plugin manifest task_definition_name is invalid")
+    task_types = payload["task_types"]
+    if (
+        not isinstance(task_types, list)
+        or not task_types
+        or not all(isinstance(item, str) and item for item in task_types)
+    ):
+        raise RequestValidationError(
+            "Plugin manifest task_types must be a non-empty list of task types"
+        )
+    if len(set(task_types)) != len(task_types):
+        raise RequestValidationError("Plugin manifest task_types must be unique")
+    if not all(_TASK_DEFINITION_RE.fullmatch(item) for item in task_types):
+        raise RequestValidationError("Plugin manifest task_types contains an invalid task type")
+    manifest["task_types"] = list(task_types)
     if not _VERSION_RE.fullmatch(manifest["version"]):
         raise RequestValidationError(
             "Plugin manifest version must be a semantic version (MAJOR.MINOR.PATCH)"
@@ -292,7 +320,7 @@ def _validate_manifest(root: Path, expected_id: str, expected_repo: str) -> dict
     return manifest
 
 
-def _verify_decorated_worker(root: Path, entry_point: str, task_definition_name: str) -> None:
+def _verify_decorated_worker(root: Path, entry_point: str, task_types: list[str]) -> None:
     try:
         # The plugin entry point is intentionally imported to validate its decorator.
         completed = subprocess.run(  # noqa: S603
@@ -316,19 +344,20 @@ def _verify_decorated_worker(root: Path, entry_point: str, task_definition_name:
                 raise RequestValidationError("Plugin entry point metadata is invalid") from exc
     if not isinstance(records, list):
         raise RequestValidationError("Plugin entry point did not declare any decorated worker")
-    matched = [
-        record
-        for record in records
-        if isinstance(record, dict) and record.get("name") == task_definition_name
-    ]
-    if not matched:
-        raise RequestValidationError(
-            f"Plugin entry point does not declare a worker for {task_definition_name!r}"
-        )
-    if not any(record.get("register_task_def") is True for record in matched):
-        raise RequestValidationError(
-            f"Plugin worker {task_definition_name!r} must set register_task_def=True"
-        )
+    for task_type in task_types:
+        matched = [
+            record
+            for record in records
+            if isinstance(record, dict) and record.get("name") == task_type
+        ]
+        if not matched:
+            raise RequestValidationError(
+                f"Plugin entry point does not declare a worker for {task_type!r}"
+            )
+        if not any(record.get("register_task_def") is True for record in matched):
+            raise RequestValidationError(
+                f"Plugin worker {task_type!r} must set register_task_def=True"
+            )
 
 
 def _select_worker_id(config: AppConfig, worker_id: str | None) -> str:
@@ -358,7 +387,7 @@ def _updated_config_text(
     config: AppConfig,
     raw: dict[str, Any],
     worker_id: str,
-    task_definition_name: str,
+    plugin_task_types: list[str],
 ) -> str | None:
     workers = raw.get("workers")
     if not isinstance(workers, list):
@@ -373,9 +402,10 @@ def _updated_config_text(
     task_types = target.get("task_types")
     if not isinstance(task_types, list):
         raise ConfigError(f"Worker {worker_id!r} task_types must be a list")
-    if task_definition_name in task_types:
+    missing = [task_type for task_type in plugin_task_types if task_type not in task_types]
+    if not missing:
         return None
-    task_types.append(task_definition_name)
+    task_types.extend(missing)
     base_dir = config.source_path.parent if config.source_path is not None else Path.cwd()
     try:
         AppConfig.model_validate(expand_env(raw), context={"base_dir": base_dir})
@@ -410,10 +440,7 @@ def installed_plugin_task_types(state_dir: Path) -> set[str]:
     """Task-definition names owned by installed plugins; built-in runtime must not poll them."""
     names: set[str] = set()
     for plugin_id, record in load_installed_plugins(state_dir).items():
-        name = record.get("task_definition_name")
-        if not isinstance(name, str) or not _TASK_DEFINITION_RE.fullmatch(name):
-            raise ConfigError(f"Installed plugin {plugin_id!r} has an invalid task_definition_name")
-        names.add(name)
+        names.update(record_task_types(record, plugin_id))
     return names
 
 
@@ -498,7 +525,7 @@ def _stop_plugin_runner(proc: subprocess.Popen[bytes], timeout: float) -> None:
 def _verify_plugin_runner(
     config: AppConfig,
     worker_id: str,
-    task_definition_name: str,
+    task_types: list[str],
     proc: subprocess.Popen[bytes],
     *,
     timeout: float = 15.0,
@@ -516,7 +543,7 @@ def _verify_plugin_runner(
         while time.monotonic() < deadline:
             if proc.poll() is not None:
                 raise WorkerRuntimeError("Plugin runner exited before task definition registration")
-            if read_task_definition(client, config, task_definition_name):
+            if all(read_task_definition(client, config, name) for name in task_types):
                 return
             time.sleep(0.1)
         raise WorkerRuntimeError("Plugin runner did not confirm task definition registration")
@@ -579,33 +606,33 @@ def install_plugin(
         plugin_id = plugin_id_for_repo(repository["name"])
         manifest = _validate_manifest(root, plugin_id, repository["full_name"])
         require_plugin_env(manifest["required_env"], RequestValidationError)
-        _verify_decorated_worker(root, manifest["entry_point"], manifest["task_definition_name"])
-        task_definition_name = manifest["task_definition_name"]
-        new_config_text = _updated_config_text(config, raw, selected_worker, task_definition_name)
+        task_types = manifest["task_types"]
+        _verify_decorated_worker(root, manifest["entry_point"], task_types)
+        new_config_text = _updated_config_text(config, raw, selected_worker, task_types)
         state_dir = config.host.state_dir
         plugins_dir = state_dir / "plugins"
         record_path = installed_plugins_path(state_dir)
         existing_plugins = load_installed_plugins(state_dir)
-        collision = next(
-            (
-                other_id
-                for other_id, other in existing_plugins.items()
-                if other_id != plugin_id
-                and other.get("task_definition_name") == task_definition_name
-            ),
-            None,
-        )
-        if collision is not None:
+        conflicts: list[tuple[str, str]] = []
+        for other_id, other in existing_plugins.items():
+            if other_id == plugin_id:
+                continue
+            claimed = set(record_task_types(other, other_id))
+            conflicts.extend(
+                (task_type, other_id) for task_type in task_types if task_type in claimed
+            )
+        if conflicts:
+            conflict_type, collision = conflicts[0]
             raise ConflictError(
-                f"Task definition {task_definition_name!r} is already provided by installed "
-                f"plugin {collision!r} on this host; use a distinct task_definition_name or "
-                f"remove the existing install before installing {plugin_id!r}"
+                f"Task type {conflict_type!r} is already provided by installed plugin "
+                f"{collision!r} on this host; remove the existing install before installing "
+                f"{plugin_id!r}"
             )
         record = {
             "plugin_id": plugin_id,
             "repo": repository["full_name"],
             "commit": commit,
-            "task_definition_name": task_definition_name,
+            "task_types": list(task_types),
             "entry_point": manifest["entry_point"],
             "version": manifest["version"],
             "inputs": manifest["inputs"],
@@ -655,7 +682,7 @@ def install_plugin(
             runner = None
             try:
                 runner = _start_plugin_runner(config_path, selected_worker, plugin_id)
-                _verify_plugin_runner(config, selected_worker, task_definition_name, runner)
+                _verify_plugin_runner(config, selected_worker, task_types, runner)
             except BaseException:
                 if runner is not None:
                     _stop_plugin_runner(runner, config.supervisor.shutdown_timeout_seconds + 5.0)
@@ -684,7 +711,7 @@ def install_plugin(
         "plugin_id": plugin_id,
         "repo": repository["full_name"],
         "commit": commit,
-        "task_definition_name": task_definition_name,
+        "task_types": list(task_types),
         "entry_point": manifest["entry_point"],
         "worker_id": selected_worker,
         "installed_path": str(final_dir),

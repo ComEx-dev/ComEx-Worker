@@ -16,6 +16,11 @@ a Changelog and the project uses semantic versioning.
 
 ### Added
 
+- Plugin manifests declare a non-empty, unique `task_types` list instead of one
+  `task_definition_name`; install stores the list, adds every declared type to
+  the selected worker, rejects duplicate ownership across installed plugins, and
+  the plugin runner and supervisor serve every declared type enabled on the
+  worker.
 - `comex-worker init` now emits an explicit top-level `worker_management` section
   (`base_url`, `ca_bundle`, `allow_cert`, `client_cert`, `client_key`, `proxy`,
   `trust_env`) targeting the canonical Worker Management worker API, with default
