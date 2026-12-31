@@ -68,6 +68,7 @@ from comex_worker.observability.logging import configure_logging
 from comex_worker.observability.metrics import compute_metrics, render_prometheus
 from comex_worker.plugins.clone import clone_plugin
 from comex_worker.plugins.install import install_plugin, update_plugin
+from comex_worker.plugins.push import push_plugin
 from comex_worker.plugins.scaffold import scaffold_plugin
 from comex_worker.plugins.start import start_plugin
 from comex_worker.plugins.validation import validate_plugin_project
@@ -334,6 +335,33 @@ def plugin_validate(
             Console().print(f"Validated plugin {data['plugin_id']} at {data['path']}")
             for key in ("repo", "version", "task_types", "entry_point"):
                 Console().print(f"  {key}: {data[key]}")
+
+        emit(ctx, result, render)
+
+
+@plugin_app.command("push")
+def plugin_push(
+    ctx: typer.Context,
+    path: str = typer.Argument(".", help="Plugin project directory."),
+    message: str | None = typer.Option(
+        None, "--message", help="Commit message when a commit is created."
+    ),
+) -> None:
+    """Validate, commit, and push a plugin project to its public GitHub repository."""
+    with error_boundary(ctx):
+        result = push_plugin(Path(path), message=message)
+
+        def render(data: dict[str, Any]) -> None:
+            short = data["commit"][:7]
+            if data["pushed"]:
+                Console().print(
+                    f"Pushed plugin {data['repo']} to branch {data['branch']} at {short}"
+                )
+            else:
+                Console().print(
+                    f"Plugin {data['repo']} is already up to date on branch "
+                    f"{data['branch']} at {short}"
+                )
 
         emit(ctx, result, render)
 
