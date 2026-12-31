@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import stat
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -776,7 +777,8 @@ def test_cli_register_invalid_exchange_then_explicit_retry_installs(
     assert first_error["diagnostic_ref"]
     assert not credential_path.exists()
     assert pending_path.is_file()
-    assert stat.S_IMODE(pending_path.stat().st_mode) == 0o600
+    if os.name != "nt":
+        assert stat.S_IMODE(pending_path.stat().st_mode) == 0o600
     pending = json.loads(pending_path.read_text(encoding="utf-8"))
     assert pending["state"] == "failed"
     assert pending["exchange_attempts"] == 1
