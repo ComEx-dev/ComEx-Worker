@@ -6,9 +6,10 @@ from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from comex_worker.core.errors import ConflictError, RequestValidationError
+from comex_worker.core.errors import ConflictError, RequestValidationError, StorageError
 
 _REPO_PART_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+_PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
 _TASK_DEFINITION_RE = re.compile(r"^[a-z][a-z0-9_.]{0,63}$")
 _PLUGIN_VERSION = "0.1.0"
 _PLUGIN_DEPENDENCIES = ["conductor-python==2.1.0"]
@@ -55,7 +56,7 @@ def parse_repo(repo: str) -> tuple[str, str]:
         if raw.startswith(prefix):
             raw = raw[len(prefix) :]
             break
-    raw = raw.removesuffix(".git").strip("/")
+    raw = raw.rstrip("/").removesuffix(".git").rstrip("/")
     parts = raw.split("/")
     if (
         len(parts) != 2
@@ -74,7 +75,10 @@ def _validate_entry_point(entry_point: str) -> PurePosixPath:
     path = PurePosixPath(entry_point)
     if (
         not entry_point
+        or "\x00" in entry_point
         or "\\" in entry_point
+        or entry_point.endswith("/")
+        or re.match(r"^[A-Za-z]:", entry_point) is not None
         or path.is_absolute()
         or ".." in path.parts
         or not path.name.endswith(".py")
@@ -85,10 +89,15 @@ def _validate_entry_point(entry_point: str) -> PurePosixPath:
 
 def _entry_point_source(task_types: list[str]) -> str:
     functions: list[str] = []
+    used_names: set[str] = set()
     for index, task_type in enumerate(task_types):
-        function_name = (
-            "greet" if index == 0 else "greet_" + re.sub(r"[^A-Za-z0-9_]", "_", task_type)
-        )
+        base_name = "greet" if index == 0 else "greet_" + re.sub(r"[^A-Za-z0-9_]", "_", task_type)
+        function_name = base_name
+        suffix = 2
+        while function_name in used_names:
+            function_name = f"{base_name}_{suffix}"
+            suffix += 1
+        used_names.add(function_name)
         functions.append(
             _ENTRY_POINT_TEMPLATE.format(
                 task_definition_name_json=json.dumps(task_type),
@@ -115,6 +124,8 @@ def scaffold_plugin(
         raise RequestValidationError("task type must match ^[a-z][a-z0-9_.]{0,63}$")
     entry_path = _validate_entry_point(entry_point)
     plugin_id = plugin_id_for_repo(repo_name)
+    if not _PLUGIN_ID_RE.fullmatch(plugin_id):
+        raise RequestValidationError("Plugin id derived from the repository name is invalid")
     target = Path.cwd() / repo_name
     if target.exists():
         if not target.is_dir():
@@ -123,11 +134,19 @@ def scaffold_plugin(
             raise ConflictError(
                 f"Refusing to overwrite non-empty plugin directory without --force: {target}"
             )
-    target.mkdir(parents=True, exist_ok=True)
     entry_file = target / entry_path
     if entry_file.is_dir():
         raise ConflictError(f"Entry point path is a directory: {entry_file}")
-    entry_file.parent.mkdir(parents=True, exist_ok=True)
+    generated_paths = {
+        target / "plugin.json",
+        target / "pyproject.toml",
+        target / "README.md",
+    }
+    ancestor = target
+    for part in entry_path.parts[:-1]:
+        ancestor = ancestor / part
+        if ancestor in generated_paths or (ancestor.exists() and not ancestor.is_dir()):
+            raise ConflictError(f"Entry point path conflicts with an existing path: {ancestor}")
     manifest = {
         "id": plugin_id,
         "repo": f"{owner}/{repo_name}",
@@ -139,30 +158,30 @@ def scaffold_plugin(
         },
         "dependencies": list(_PLUGIN_DEPENDENCIES),
     }
-    manifest_path = target / "plugin.json"
-    pyproject_path = target / "pyproject.toml"
-    readme_path = target / "README.md"
-    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    pyproject_path.write_text(
-        _PYPROJECT_TEMPLATE.format(
-            package_name=plugin_id.replace(".", "-"),
-            version=_PLUGIN_VERSION,
-            dependencies=json.dumps(_PLUGIN_DEPENDENCIES),
-        ),
-        encoding="utf-8",
+    manifest_source = json.dumps(manifest, indent=2) + "\n"
+    pyproject_source = _PYPROJECT_TEMPLATE.format(
+        package_name=plugin_id.replace(".", "-"),
+        version=_PLUGIN_VERSION,
+        dependencies=json.dumps(_PLUGIN_DEPENDENCIES),
     )
     first_function = "greet"
-    entry_file.write_text(_entry_point_source(declared), encoding="utf-8")
-    readme_path.write_text(
-        _README_TEMPLATE.format(
-            repo_name=repo_name,
-            task_types=", ".join(f"`{task_type}`" for task_type in declared),
-            function_name=first_function,
-            plugin_id=plugin_id,
-            entry_point=entry_path.as_posix(),
-        ),
-        encoding="utf-8",
+    entry_source = _entry_point_source(declared)
+    readme_source = _README_TEMPLATE.format(
+        repo_name=repo_name,
+        task_types=", ".join(f"`{task_type}`" for task_type in declared),
+        function_name=first_function,
+        plugin_id=plugin_id,
+        entry_point=entry_path.as_posix(),
     )
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        entry_file.parent.mkdir(parents=True, exist_ok=True)
+        (target / "plugin.json").write_text(manifest_source, encoding="utf-8")
+        (target / "pyproject.toml").write_text(pyproject_source, encoding="utf-8")
+        entry_file.write_text(entry_source, encoding="utf-8")
+        (target / "README.md").write_text(readme_source, encoding="utf-8")
+    except OSError as exc:
+        raise StorageError("Plugin scaffold files could not be written") from exc
     return {
         "root": str(target),
         "repo": manifest["repo"],

@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import json
+import socket
+import subprocess
 from pathlib import Path
 from typing import Any
 
+import pytest
 from typer.testing import CliRunner
 
 from comex_worker.cli.app import app
@@ -189,3 +192,324 @@ def test_plugin_init_requires_at_least_one_task_type(tmp_path: Path, monkeypatch
     result = _invoke(tmp_path, monkeypatch, "plugin", "init", "ComEx-dev/CW.Plugin.HelloWorld")
     assert result.exit_code == 2, result.output
     assert _json_output(result)["error"]["code"] == "E_VALIDATION"
+
+
+@pytest.mark.parametrize(
+    "repo",
+    [
+        "ComEx-dev/CW.Plugin.HelloWorld",
+        "https://github.com/ComEx-dev/CW.Plugin.HelloWorld",
+        "https://github.com/ComEx-dev/CW.Plugin.HelloWorld.git",
+        "git@github.com:ComEx-dev/CW.Plugin.HelloWorld",
+        "git@github.com:ComEx-dev/CW.Plugin.HelloWorld.git",
+        "https://github.com/ComEx-dev/CW.Plugin.HelloWorld.git/",
+    ],
+)
+def test_plugin_init_accepts_repo_forms_and_parses_canonical_repo(
+    tmp_path: Path, monkeypatch: Any, repo: str
+) -> None:
+    result = _invoke(
+        tmp_path,
+        monkeypatch,
+        "plugin",
+        "init",
+        repo,
+        "--task-type",
+        "hello_work",
+    )
+    assert result.exit_code == 0, result.output
+    data = _json_output(result)["data"]
+    assert data["repo"] == "ComEx-dev/CW.Plugin.HelloWorld"
+    assert data["plugin_id"] == "cw.plugin.helloworld"
+    assert data["root"] == str(tmp_path / "CW.Plugin.HelloWorld")
+
+
+@pytest.mark.parametrize(
+    "repo",
+    [
+        "",
+        "owner/",
+        "owner/repo/extra",
+        "../evil",
+        "owner/..",
+        "owner/repo with space",
+        "owner/repo\\evil",
+        "owner/repo\x00evil",
+        "https://gitlab.com/owner/repo",
+        "git@gitlab.com:owner/repo",
+        "https://github.com/owner",
+    ],
+)
+def test_plugin_init_rejects_invalid_repo_values(
+    tmp_path: Path, monkeypatch: Any, repo: str
+) -> None:
+    result = _invoke(
+        tmp_path,
+        monkeypatch,
+        "plugin",
+        "init",
+        repo,
+        "--task-type",
+        "hello_work",
+    )
+    assert result.exit_code == 2, result.output
+    assert _json_output(result)["error"]["code"] == "E_VALIDATION"
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("task_type", ["", "Bad", "1task", "bad-task", "a" * 65, "a b"])
+def test_plugin_init_rejects_invalid_task_types(
+    tmp_path: Path, monkeypatch: Any, task_type: str
+) -> None:
+    result = _invoke(
+        tmp_path,
+        monkeypatch,
+        "plugin",
+        "init",
+        "ComEx-dev/CW.Plugin.HelloWorld",
+        "--task-type",
+        task_type,
+    )
+    assert result.exit_code == 2, result.output
+    assert _json_output(result)["error"]["code"] == "E_VALIDATION"
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_plugin_init_rejects_duplicate_task_types(tmp_path: Path, monkeypatch: Any) -> None:
+    result = _invoke(
+        tmp_path,
+        monkeypatch,
+        "plugin",
+        "init",
+        "ComEx-dev/CW.Plugin.HelloWorld",
+        "--task-type",
+        "hello_work",
+        "--task-type",
+        "hello_work",
+    )
+    assert result.exit_code == 2, result.output
+    assert _json_output(result)["error"]["code"] == "E_VALIDATION"
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("repo_name", [".hidden", "-leading", "_leading", "a" * 129])
+def test_plugin_init_validates_derived_plugin_id_before_writing_files(
+    tmp_path: Path, monkeypatch: Any, repo_name: str
+) -> None:
+    result = _invoke(
+        tmp_path,
+        monkeypatch,
+        "plugin",
+        "init",
+        f"ComEx-dev/{repo_name}",
+        "--task-type",
+        "hello_work",
+    )
+    assert result.exit_code == 2, result.output
+    assert _json_output(result)["error"]["code"] == "E_VALIDATION"
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "entry_point",
+    [
+        "",
+        "/abs.py",
+        "../escape.py",
+        "dir/../../escape.py",
+        "dir\\tasks.py",
+        "hello\x00.py",
+        "hello.py/",
+        "C:/abs.py",
+        "tasks.txt",
+    ],
+)
+def test_plugin_init_rejects_unsafe_entry_points(
+    tmp_path: Path, monkeypatch: Any, entry_point: str
+) -> None:
+    result = _invoke(
+        tmp_path,
+        monkeypatch,
+        "plugin",
+        "init",
+        "ComEx-dev/CW.Plugin.HelloWorld",
+        "--task-type",
+        "hello_work",
+        "--entry-point",
+        entry_point,
+    )
+    assert result.exit_code == 2, result.output
+    assert _json_output(result)["error"]["code"] == "E_VALIDATION"
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_plugin_init_rejects_entry_point_path_conflicts_before_writing(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    root = tmp_path / "CW.Plugin.HelloWorld"
+    root.mkdir()
+    (root / "entry").write_text("keep", encoding="utf-8")
+    result = _invoke(
+        tmp_path,
+        monkeypatch,
+        "plugin",
+        "init",
+        "ComEx-dev/CW.Plugin.HelloWorld",
+        "--task-type",
+        "hello_work",
+        "--entry-point",
+        "entry/tasks.py",
+        "--force",
+    )
+    assert result.exit_code == 5, result.output
+    assert _json_output(result)["error"]["code"] == "E_CONFLICT"
+    assert (root / "entry").read_text(encoding="utf-8") == "keep"
+    assert not (root / "plugin.json").exists()
+
+
+def test_plugin_init_rejects_entry_point_conflicting_with_scaffold_file(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    result = _invoke(
+        tmp_path,
+        monkeypatch,
+        "plugin",
+        "init",
+        "ComEx-dev/CW.Plugin.HelloWorld",
+        "--task-type",
+        "hello_work",
+        "--entry-point",
+        "plugin.json/tasks.py",
+    )
+    assert result.exit_code == 5, result.output
+    assert _json_output(result)["error"]["code"] == "E_CONFLICT"
+    assert not (tmp_path / "CW.Plugin.HelloWorld").exists()
+
+
+def test_plugin_init_rejects_entry_point_directory(tmp_path: Path, monkeypatch: Any) -> None:
+    root = tmp_path / "CW.Plugin.HelloWorld"
+    (root / "hello_world.py").mkdir(parents=True)
+    (root / "keep.txt").write_text("keep", encoding="utf-8")
+    result = _invoke(
+        tmp_path,
+        monkeypatch,
+        "plugin",
+        "init",
+        "ComEx-dev/CW.Plugin.HelloWorld",
+        "--task-type",
+        "hello_work",
+        "--force",
+    )
+    assert result.exit_code == 5, result.output
+    assert _json_output(result)["error"]["code"] == "E_CONFLICT"
+    assert (root / "keep.txt").read_text(encoding="utf-8") == "keep"
+    assert not (root / "plugin.json").exists()
+
+
+def test_plugin_init_rejects_file_at_target(tmp_path: Path, monkeypatch: Any) -> None:
+    target = tmp_path / "CW.Plugin.HelloWorld"
+    target.write_text("keep", encoding="utf-8")
+    result = _invoke(
+        tmp_path,
+        monkeypatch,
+        "plugin",
+        "init",
+        "ComEx-dev/CW.Plugin.HelloWorld",
+        "--task-type",
+        "hello_work",
+        "--force",
+    )
+    assert result.exit_code == 5, result.output
+    assert _json_output(result)["error"]["code"] == "E_CONFLICT"
+    assert target.read_text(encoding="utf-8") == "keep"
+
+
+def test_plugin_init_force_overwrites_scaffold_files_and_preserves_extras(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    first = _invoke(
+        tmp_path,
+        monkeypatch,
+        "plugin",
+        "init",
+        "ComEx-dev/CW.Plugin.HelloWorld",
+        "--task-type",
+        "hello_work",
+    )
+    assert first.exit_code == 0, first.output
+    root = tmp_path / "CW.Plugin.HelloWorld"
+    for name in ("plugin.json", "pyproject.toml", "hello_world.py", "README.md"):
+        (root / name).write_text("stale", encoding="utf-8")
+    (root / "extra.txt").write_text("keep", encoding="utf-8")
+    forced = _invoke(
+        tmp_path,
+        monkeypatch,
+        "plugin",
+        "init",
+        "ComEx-dev/CW.Plugin.HelloWorld",
+        "--task-type",
+        "hello_work",
+        "--force",
+    )
+    assert forced.exit_code == 0, forced.output
+    assert (root / "extra.txt").read_text(encoding="utf-8") == "keep"
+    manifest = json.loads((root / "plugin.json").read_text(encoding="utf-8"))
+    assert manifest["id"] == "cw.plugin.helloworld"
+    assert 'name = "cw-plugin-helloworld"' in (root / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'task_definition_name="hello_work"' in (root / "hello_world.py").read_text(
+        encoding="utf-8"
+    )
+    assert "comex-worker plugin install cw.plugin.helloworld" in (root / "README.md").read_text(
+        encoding="utf-8"
+    )
+
+
+def test_plugin_init_write_failure_reports_storage_error_and_keeps_user_files(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    root = tmp_path / "CW.Plugin.HelloWorld"
+    (root / "plugin.json").mkdir(parents=True)
+    (root / "extra.txt").write_text("keep", encoding="utf-8")
+    result = _invoke(
+        tmp_path,
+        monkeypatch,
+        "plugin",
+        "init",
+        "ComEx-dev/CW.Plugin.HelloWorld",
+        "--task-type",
+        "hello_work",
+        "--force",
+    )
+    assert result.exit_code == 1, result.output
+    assert _json_output(result)["error"]["code"] == "E_STORAGE"
+    assert (root / "extra.txt").read_text(encoding="utf-8") == "keep"
+    assert (root / "plugin.json").is_dir()
+
+
+def test_plugin_init_is_offline_and_does_not_enforce_publishing_name(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    def forbidden(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("plugin init must not spawn processes or use the network")
+
+    monkeypatch.setattr(subprocess, "run", forbidden)
+    monkeypatch.setattr(subprocess, "Popen", forbidden)
+    monkeypatch.setattr(socket.socket, "connect", forbidden)
+    result = _invoke(
+        tmp_path,
+        monkeypatch,
+        "plugin",
+        "init",
+        "ComEx-dev/plain-plugin",
+        "--task-type",
+        "hello_work",
+    )
+    assert result.exit_code == 0, result.output
+    data = _json_output(result)["data"]
+    assert data["repo"] == "ComEx-dev/plain-plugin"
+    assert data["plugin_id"] == "plain-plugin"
+    root = tmp_path / "plain-plugin"
+    assert not (root / ".git").exists()
+    manifest = json.loads((root / "plugin.json").read_text(encoding="utf-8"))
+    assert manifest["repo"] == "ComEx-dev/plain-plugin"
+    assert manifest["id"] == "plain-plugin"
