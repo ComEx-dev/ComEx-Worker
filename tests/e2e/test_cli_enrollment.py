@@ -290,6 +290,41 @@ def test_cli_register_prompts_for_worker_name_then_opens_browser(
     assert parse_qs(opened.query) == {"code": [USER_CODE], "name": ["Prompted Worker"]}
 
 
+def test_cli_register_bootstraps_worker_when_none_configured(
+    tmp_path: Path,
+    fake_registration: FakeRegistrationServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path, _credential_path = _project(tmp_path, fake_registration)
+    raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    raw.pop("workers", None)
+    config_path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+    _install_happy(fake_registration)
+
+    def fake_verify(
+        self: RegistrationClient,
+        worker_id: str,
+        api_key: str,
+        *,
+        task_type: str | None = None,
+    ) -> None:
+        assert task_type == "comex.sql.healthcheck"
+
+    monkeypatch.setattr(RegistrationClient, "verify_api_key", fake_verify)
+    result = _invoke(config_path, "register", "--name", "Admin", "--headless")
+    assert result.exit_code == 0, result.output
+    request_call = fake_registration.operations("request")[0]
+    assert request_call["body"]["requested_task_types"] == [
+        "comex.sql.healthcheck",
+        "comex.worker.healthcheck",
+    ]
+    saved = load_config(config_path)
+    assert len(saved.workers) == 1
+    assert saved.workers[0].id.startswith("admin-")
+    assert saved.workers[0].task_types == []
+    assert saved.workers[0].name == "Admin"
+
+
 def test_cli_register_name_argument_skips_prompt(
     tmp_path: Path,
     fake_registration: FakeRegistrationServer,

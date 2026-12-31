@@ -269,7 +269,8 @@ def init_project(*, force: bool = False) -> dict[str, Any]:
         "host_id": config["host"]["id"],
         "environment": config["host"]["environment"],
         "next_steps": [
-            "Configure workers[].task_types or install a plugin, then: comex-worker register --name <worker name>",
+            "Run: comex-worker register --name <worker name>, then install a plugin: "
+            "comex-worker plugin install <repo-or-plugin-id>",
             "Run: comex-worker config validate",
             "Run: comex-worker doctor --offline",
         ],

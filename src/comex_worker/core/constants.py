@@ -5,7 +5,7 @@ from pathlib import Path
 
 from comex_worker.core.paths import comex_home
 
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 
 
 def default_config_path() -> Path:
@@ -20,6 +20,9 @@ CANONICAL_WORKER_MANAGEMENT_URL = "https://worker.hecvncomex.com/api/worker/v1"
 CONTRACT_VERSION = "1.0.0"
 SUPPORTED_WORKER_VERSION_MIN = "0.2.0"
 SUPPORTED_WORKER_VERSION_MAX_EXCLUSIVE: str | None = None
+# The enrollment contract requires 1-16 catalog task types even before any plugin
+# is installed. These types seed the request only and are never written to config.
+BOOTSTRAP_ENROLLMENT_TASK_TYPES = ("comex.sql.healthcheck", "comex.worker.healthcheck")
 USER_AGENT = f"comex-worker/{VERSION} (HTTP/1.1)"
 COMPATIBILITY_GUIDANCE = (
     "Upgrade comex-worker to a supported version and restart this instance; "

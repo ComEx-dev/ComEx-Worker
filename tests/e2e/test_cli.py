@@ -51,7 +51,7 @@ def test_version_json_and_human() -> None:
     payload = _json_output(result)
     assert payload["ok"] is True
     assert payload["data"]["name"] == "comex-worker"
-    assert payload["data"]["version"] == "0.6.0"
+    assert payload["data"]["version"] == "0.6.1"
     assert payload["data"]["contract_version"] == "1.0.0"
     assert payload["data"]["supported_worker_versions"] == {
         "minimum": "0.2.0",
@@ -59,7 +59,7 @@ def test_version_json_and_human() -> None:
     }
     human = _invoke(None, "version", json_output=False)
     assert human.exit_code == 0
-    assert "comex-worker 0.6.0 (contract 1.0.0" in human.output
+    assert "comex-worker 0.6.1 (contract 1.0.0" in human.output
 
 
 def test_init_scaffold_and_config_validate(tmp_path: Path) -> None:
@@ -127,7 +127,8 @@ def test_init_scaffold_and_config_validate(tmp_path: Path) -> None:
     assert validated["data"]["valid"] is True
     assert validated["data"]["templates"] == []
     assert payload["data"]["next_steps"] == [
-        "Configure workers[].task_types or install a plugin, then: comex-worker register --name <worker name>",
+        "Run: comex-worker register --name <worker name>, then install a plugin: "
+        "comex-worker plugin install <repo-or-plugin-id>",
         "Run: comex-worker config validate",
         "Run: comex-worker doctor --offline",
     ]

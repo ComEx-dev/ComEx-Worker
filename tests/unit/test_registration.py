@@ -226,7 +226,7 @@ def test_enrollment_request_reports_package_version_and_pinned_contract(
     config_path, _credential_path = project_config(tmp_path)
     config = load_config(config_path)
     request = build_enrollment_request(config)
-    assert request.worker_version == VERSION == "0.6.0"
+    assert request.worker_version == VERSION == "0.6.1"
     assert CONTRACT_VERSION == "1.0.0"
 
 
@@ -273,11 +273,23 @@ def test_enrollment_request_uses_only_configured_task_types(tmp_path: Path) -> N
 
 def test_enrollment_request_requires_configured_task_types(tmp_path: Path) -> None:
     def mutate(raw: dict[str, Any]) -> None:
-        raw["workers"] = []
+        raw["workers"][0]["task_types"] = []
 
     config_path = write_project(tmp_path, mutate=mutate)
     with pytest.raises(RequestValidationError, match="No task types configured"):
         build_enrollment_request(load_config(config_path))
+
+
+def test_enrollment_request_bootstraps_without_configured_workers(tmp_path: Path) -> None:
+    def mutate(raw: dict[str, Any]) -> None:
+        raw["workers"] = []
+
+    config_path = write_project(tmp_path, mutate=mutate)
+    request = build_enrollment_request(load_config(config_path))
+    assert request.requested_task_types == [
+        "comex.sql.healthcheck",
+        "comex.worker.healthcheck",
+    ]
 
 
 def test_enrollment_request_explicit_name_overrides_worker_config(tmp_path: Path) -> None:

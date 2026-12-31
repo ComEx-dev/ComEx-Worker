@@ -5,6 +5,16 @@ a Changelog and the project uses semantic versioning.
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-31
+
+### Fixed
+
+- Clean-install enrollment no longer deadlocks before any plugin is installed:
+  `register` creates the worker's `workers[]` entry with an empty `task_types`
+  list and seeds the enrollment request with the catalog bootstrap types
+  `comex.sql.healthcheck` and `comex.worker.healthcheck`; `plugin install`
+  then attaches the plugin's declared task types to that worker.
+
 ## [0.6.0] - 2026-12-31
 
 ### Changed
