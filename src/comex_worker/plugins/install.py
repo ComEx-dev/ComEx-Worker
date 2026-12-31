@@ -815,7 +815,10 @@ def update_plugin(plugin_id: str, config_path: Path) -> dict[str, Any]:
     repo_value = record.get("repo")
     if not isinstance(repo_value, str) or not repo_value:
         raise ConfigError(f"Installed plugin {plugin_id!r} has an invalid repo value")
-    owner, name = parse_repo(repo_value)
+    try:
+        owner, name = parse_repo(repo_value)
+    except RequestValidationError as exc:
+        raise ConfigError(f"Installed plugin {plugin_id!r} has an invalid repo value") from exc
     with tempfile.TemporaryDirectory(prefix="comex-plugin-") as temporary:
         destination = Path(temporary)
         repository, commit, archive = _fetch_plugin(owner, name)
