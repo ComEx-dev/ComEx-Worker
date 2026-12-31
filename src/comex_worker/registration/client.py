@@ -45,6 +45,10 @@ class VerificationTaskTypeNotAllowed(AuthorizationError):
         self.task_type = task_type
 
 
+class InvalidExchangeResponseError(NetworkError):
+    """Exchange returned a response that failed client-side validation."""
+
+
 class RegistrationClient:
     """Synchronous HTTPS/1.1 enrollment client against the worker registration API."""
 
@@ -468,7 +472,7 @@ class RegistrationClient:
                 try:
                     exchange = ExchangeResponse.model_validate(response.json())
                 except Exception as exc:
-                    raise NetworkError(
+                    raise InvalidExchangeResponseError(
                         "Registration server returned an invalid exchange response; "
                         "no credential was installed",
                         retryable=False,

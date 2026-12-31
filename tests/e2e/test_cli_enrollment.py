@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import stat
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -742,6 +743,105 @@ def test_cli_register_invalid_exchange_url_fails_closed(
     assert payload["error"]["code"] == "E_NETWORK"
     assert not credential_path.exists()
     assert DEVICE_SECRET not in result.output
+
+
+def test_cli_register_invalid_exchange_then_explicit_retry_installs(
+    tmp_path: Path,
+    fake_registration: FakeRegistrationServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path, credential_path = _project(tmp_path, fake_registration)
+    _install_happy(fake_registration, states=["ready"])
+    monkeypatch.setattr(RegistrationClient, "verify_api_key", lambda *args, **kwargs: None)
+    exchange_calls = {"count": 0}
+
+    def exchange(headers: dict[str, str], body: dict[str, Any]) -> tuple[int, Any, dict[str, str]]:
+        exchange_calls["count"] += 1
+        if exchange_calls["count"] == 1:
+            return (
+                200,
+                _exchange_payload(server_url="https://evil.example.com/api"),
+                {},
+            )
+        return (200, _exchange_payload(contract_version="1.2.0"), {})
+
+    fake_registration.handlers["exchange"] = exchange
+    pending_path = load_config(config_path).host.state_dir / "registration-pending.json"
+
+    first = _invoke(config_path, "register", "--headless")
+    assert first.exit_code == 7
+    first_error = json.loads(first.stdout)["error"]
+    assert first_error["code"] == "E_NETWORK"
+    assert first_error["retryable"] is True
+    assert first_error["diagnostic_ref"]
+    assert not credential_path.exists()
+    assert pending_path.is_file()
+    assert stat.S_IMODE(pending_path.stat().st_mode) == 0o600
+    pending = json.loads(pending_path.read_text(encoding="utf-8"))
+    assert pending["state"] == "failed"
+    assert pending["exchange_attempts"] == 1
+    assert pending["user_code"] == USER_CODE
+    assert pending["diagnostic_ref"] == first_error["diagnostic_ref"]
+    assert DEVICE_SECRET not in first.output and API_KEY not in first.output
+
+    status_before = len(fake_registration.operations("status"))
+    second = _invoke(config_path, "register", "--headless", "--retry-exchange")
+    assert second.exit_code == 0, second.output
+    data = json.loads(second.stdout)["data"]
+    assert data["state"] == "installed"
+    assert data["worker_id"] == WORKER_ID
+    assert data["contract_version"] == "1.2.0"
+    assert credential_path.is_file()
+    assert not pending_path.exists()
+    assert len(fake_registration.operations("exchange")) == 2
+    assert len(fake_registration.operations("status")) > status_before
+    assert USER_CODE in second.stderr
+    assert DEVICE_SECRET not in second.output and API_KEY not in second.output
+    for call in fake_registration.operations("status") + fake_registration.operations("exchange"):
+        assert call["headers"]["x-enrollment-secret"] == DEVICE_SECRET
+        assert call["body"] == {"enrollment_id": ENROLLMENT_ID}
+
+
+def test_cli_register_invalid_exchange_attempt_limit_preserves_diagnostics(
+    tmp_path: Path, fake_registration: FakeRegistrationServer
+) -> None:
+    config_path, credential_path = _project(tmp_path, fake_registration)
+    _install_happy(fake_registration, states=["ready"])
+    fake_registration.handlers["exchange"] = lambda headers, body: (
+        200,
+        _exchange_payload(server_url="https://evil.example.com/api"),
+        {},
+    )
+    pending_path = load_config(config_path).host.state_dir / "registration-pending.json"
+    references: list[str] = []
+    for attempt in range(1, 4):
+        args = ["register", "--headless"]
+        if attempt > 1:
+            args.append("--retry-exchange")
+        result = _invoke(config_path, *args)
+        assert result.exit_code == 7
+        error = json.loads(result.stdout)["error"]
+        assert error["diagnostic_ref"]
+        references.append(error["diagnostic_ref"])
+        assert DEVICE_SECRET not in result.output
+        pending = json.loads(pending_path.read_text(encoding="utf-8"))
+        assert pending["state"] == "failed"
+        assert pending["exchange_attempts"] == attempt
+        assert pending["diagnostic_ref"] == error["diagnostic_ref"]
+        if attempt < 3:
+            assert error["retryable"] is True
+        else:
+            assert error["retryable"] is False
+            assert pending["device_secret"] == ""
+    assert not credential_path.exists()
+    assert len(fake_registration.operations("exchange")) == 3
+
+    blocked = _invoke(config_path, "register", "--headless", "--retry-exchange")
+    assert blocked.exit_code == 5
+    blocked_error = json.loads(blocked.stdout)["error"]
+    assert blocked_error["code"] == "E_CONFLICT"
+    assert references[-1] in blocked_error["message"]
+    assert len(fake_registration.operations("exchange")) == 3
 
 
 def test_cli_register_lockout_exit_code(

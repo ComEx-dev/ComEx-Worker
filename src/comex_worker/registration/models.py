@@ -12,6 +12,7 @@ from comex_worker.core.constants import (
     CANONICAL_SERVER_URL,
     CONTRACT_VERSION,
 )
+from comex_worker.core.versioning import contract_compatibility
 
 UUID_PATTERN = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
 API_KEY_PATTERN = r"^cw_[A-Za-z0-9_-]{43}$"
@@ -166,8 +167,10 @@ class ExchangeResponse(BaseModel):
     @field_validator("contract_version")
     @classmethod
     def validate_contract_version(cls, value: str) -> str:
-        if value != CONTRACT_VERSION:
-            raise ValueError(f"contract_version is not supported (expected {CONTRACT_VERSION})")
+        if contract_compatibility(value, CONTRACT_VERSION) == "refuse":
+            raise ValueError(
+                f"contract_version is not compatible with pinned contract {CONTRACT_VERSION}"
+            )
         return value
 
 

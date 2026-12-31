@@ -7,7 +7,7 @@ import re
 import socket
 import tempfile
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -20,8 +20,10 @@ from comex_worker.core.config import AppConfig, WorkerConfig, load_config
 from comex_worker.core.constants import BOOTSTRAP_ENROLLMENT_TASK_TYPES
 from comex_worker.core.errors import (
     AuthorizationError,
+    ComexError,
     ConfigError,
     ConflictError,
+    NetworkError,
     RequestValidationError,
     StorageError,
 )
@@ -31,12 +33,21 @@ from comex_worker.credentials.store import (
     PreviousCredential,
     fingerprint_for,
 )
-from comex_worker.registration.client import RegistrationClient, VerificationTaskTypeNotAllowed
+from comex_worker.registration.client import (
+    InvalidExchangeResponseError,
+    RegistrationClient,
+    VerificationTaskTypeNotAllowed,
+)
 from comex_worker.registration.models import (
     EnrollmentRequest,
     EnrollmentSession,
     ExchangeResponse,
     Platform,
+)
+from comex_worker.registration.pending import (
+    MAX_EXCHANGE_ATTEMPTS,
+    PendingRegistration,
+    PendingStore,
 )
 from comex_worker.security.credentials import validate_worker_slot
 from comex_worker.supervisor.lock import InstanceLock
@@ -371,15 +382,10 @@ def enroll_worker(
     store: CredentialStore | None = None,
     display: Callable[[EnrollmentSession], None] | None = None,
     opener: Callable[[str], bool] | None = None,
+    retry_exchange: bool = False,
 ) -> dict[str, Any]:
     if timeout_seconds is not None and timeout_seconds <= 0:
         raise RequestValidationError("--timeout must be a positive number of seconds")
-    worker = resolve_worker(config, worker_id)
-    request = build_enrollment_request(config, worker=worker, name=name)
-    route_worker_id = worker_credential_route_id(
-        worker, name if worker is not None else request.name
-    )
-    credential_store = store or CredentialStore.default(config, worker_id=route_worker_id)
     lock = InstanceLock(config.host.state_dir / "registration.lock")
     if not lock.acquire():
         raise ConflictError(
@@ -389,6 +395,65 @@ def enroll_worker(
     active_client = client or RegistrationClient(config)
     session: EnrollmentSession | None = None
     try:
+        if retry_exchange:
+            pending_store = PendingStore.default(config)
+            pending = pending_store.read()
+            if pending is None:
+                raise ConflictError(
+                    "No pending worker registration to retry; run 'comex-worker register' first"
+                )
+            if pending.exchange_attempts >= MAX_EXCHANGE_ATTEMPTS:
+                raise ConflictError(
+                    "Pending registration reached its exchange attempt limit; no credential was "
+                    "installed. Preserved diagnostics: "
+                    f"diagnostic_ref={pending.diagnostic_ref or 'none'}. "
+                    "Run 'comex-worker register' for a new enrollment"
+                )
+            if not pending.device_secret:
+                raise ConflictError(
+                    "Pending registration cannot be retried because its enrollment secret was "
+                    "cleared; run 'comex-worker register' for a new enrollment"
+                )
+            worker = resolve_worker(config, pending.worker_config_id)
+            route_worker_id = pending.route_worker_id
+            credential_store = store or CredentialStore.default(config, worker_id=route_worker_id)
+            if credential_store.read() is not None:
+                pending_store.delete()
+                raise ConflictError(
+                    f"A credential is already installed for worker {route_worker_id!r}; "
+                    "no retry is needed"
+                )
+            session = _session_from_pending(pending, active_client)
+            deadline = session.expires_at
+            if timeout_seconds is not None:
+                deadline = min(deadline, active_client.monotonic() + timeout_seconds)
+            (display or _default_display)(session)
+            pending.state = "validating"
+            pending_store.write(pending)
+            try:
+                active_client.wait_for_ready(session, deadline=deadline)
+            except ComexError as exc:
+                _record_failure(pending_store, pending, exc)
+                raise
+            return _exchange_and_install(
+                config,
+                active_client,
+                session,
+                pending,
+                pending_store,
+                credential_store,
+                worker=worker,
+                route_worker_id=route_worker_id,
+                worker_name=pending.worker_name,
+                requested_task_types=pending.requested_task_types,
+            )
+
+        worker = resolve_worker(config, worker_id)
+        request = build_enrollment_request(config, worker=worker, name=name)
+        route_worker_id = worker_credential_route_id(
+            worker, name if worker is not None else request.name
+        )
+        credential_store = store or CredentialStore.default(config, worker_id=route_worker_id)
         if credential_store.read() is not None:
             if worker is not None and route_worker_id == worker.id:
                 raise ConflictError(
@@ -412,6 +477,24 @@ def enroll_worker(
             worker_name=request.name,
             hostname=request.hostname,
         )
+        pending_store = PendingStore.default(config)
+        pending = PendingRegistration(
+            enrollment_id=session.enrollment_id,
+            device_secret=response.device_secret,
+            user_code=session.user_code,
+            verification_uri=session.verification_uri,
+            expires_at=(datetime.now(UTC) + timedelta(seconds=response.expires_in))
+            .isoformat()
+            .replace("+00:00", "Z"),
+            interval_seconds=session.interval_seconds,
+            worker_name=request.name,
+            hostname=request.hostname,
+            requested_task_types=request.requested_task_types,
+            worker_config_id=worker.id if worker is not None else None,
+            route_worker_id=route_worker_id,
+            state="pending",
+        )
+        pending_store.write(pending)
         deadline = session.expires_at
         if timeout_seconds is not None:
             deadline = min(deadline, active_client.monotonic() + timeout_seconds)
@@ -423,68 +506,171 @@ def enroll_worker(
                 )
             except Exception:
                 pass
-        active_client.wait_for_ready(session, deadline=deadline)
-        exchange = active_client.exchange_once(session)
         try:
-            active_client.verify_api_key(
-                exchange.worker_id,
-                exchange.api_key,
-                task_type=(
-                    worker.task_types[0]
-                    if worker is not None and worker.task_types
-                    else request.requested_task_types[0]
-                ),
-            )
-        except VerificationTaskTypeNotAllowed as exc:
-            raise AuthorizationError(
-                f"The configured task type '{exc.task_type}' was not approved "
-                "(HTTP 403 TASK_TYPE_NOT_ALLOWED). The enrollment exchange succeeded and cannot "
-                "be repeated. No credential was installed and configuration was not changed. "
-                "Align workers[].task_types with the approved policy or arrange approval for the "
-                "task types you need. Ask an administrator to revoke worker "
-                f"{exchange.worker_id} in Worker Management, then run 'comex-worker register' "
-                "for a fresh enrollment."
-            ) from exc
-        record = build_credential_record(exchange)
-        try:
-            credential_store.write(record)
-        except StorageError as exc:
-            raise StorageError(
-                "Enrollment exchange succeeded but the credential could not be installed; "
-                f"run 'comex-worker register' again and revoke any orphan worker in {active_client.management_url}"
-            ) from exc
-        config_updated, warning = update_enrolled_worker_config(
+            active_client.wait_for_ready(session, deadline=deadline)
+        except ComexError as exc:
+            _record_failure(pending_store, pending, exc)
+            raise
+        return _exchange_and_install(
             config,
+            active_client,
+            session,
+            pending,
+            pending_store,
+            credential_store,
             worker=worker,
             route_worker_id=route_worker_id,
             worker_name=request.name,
-            server_worker_id=record.worker_id,
-            store_path=credential_store.path,
+            requested_task_types=request.requested_task_types,
         )
-        result: dict[str, Any] = {
-            "enrolled": True,
-            "worker": worker.id if worker is not None else route_worker_id,
-            "worker_name": request.name,
-            "name": exchange.name,
-            "worker_id": record.worker_id,
-            "credential_version": record.credential_version,
-            "fingerprint": record.fingerprint,
-            "consumer_name": record.consumer_name,
-            "contract_version": record.contract_version,
-            "server_url": record.server_url,
-            "heartbeat_url": record.heartbeat_url,
-            "registration_url": record.registration_url,
-            "installed_at": record.installed_at,
-            "store_type": credential_store.store_type,
-            "store_path": str(credential_store.path),
-            "config_updated": config_updated,
-        }
-        if warning:
-            result["warning"] = warning
-        return result
     finally:
         if session is not None:
             session.clear()
         if owned_client:
             active_client.close()
         lock.release()
+
+
+def _record_failure(
+    pending_store: PendingStore,
+    pending: PendingRegistration,
+    exc: ComexError,
+) -> None:
+    pending.state = "failed"
+    pending.diagnostic_ref = exc.diagnostic_ref
+    if not exc.retryable:
+        pending.device_secret = ""
+    pending_store.write(pending)
+
+
+def _session_from_pending(
+    pending: PendingRegistration, active_client: RegistrationClient
+) -> EnrollmentSession:
+    try:
+        expires = datetime.fromisoformat(pending.expires_at.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ConflictError(
+            "Pending registration expiry is invalid; run 'comex-worker register' again"
+        ) from exc
+    if expires.tzinfo is None:
+        expires = expires.replace(tzinfo=UTC)
+    remaining = (expires - datetime.now(UTC)).total_seconds()
+    if remaining <= 0:
+        raise ConflictError(
+            "Pending registration expired; no credential was installed. "
+            "Run 'comex-worker register' for a new enrollment"
+        )
+    return EnrollmentSession(
+        enrollment_id=pending.enrollment_id,
+        user_code=pending.user_code,
+        verification_uri=pending.verification_uri,
+        device_secret=pending.device_secret,
+        expires_at=active_client.monotonic() + remaining,
+        interval_seconds=pending.interval_seconds,
+        worker_name=pending.worker_name,
+        hostname=pending.hostname,
+        state="pending",
+    )
+
+
+def _exchange_and_install(
+    config: AppConfig,
+    active_client: RegistrationClient,
+    session: EnrollmentSession,
+    pending: PendingRegistration,
+    pending_store: PendingStore,
+    credential_store: CredentialStore,
+    *,
+    worker: WorkerConfig | None,
+    route_worker_id: str,
+    worker_name: str,
+    requested_task_types: list[str],
+) -> dict[str, Any]:
+    pending.state = "validating"
+    pending_store.write(pending)
+    try:
+        exchange = active_client.exchange_once(session)
+    except InvalidExchangeResponseError as exc:
+        pending.exchange_attempts += 1
+        pending.diagnostic_ref = exc.diagnostic_ref
+        if pending.exchange_attempts >= MAX_EXCHANGE_ATTEMPTS:
+            pending.state = "failed"
+            pending.device_secret = ""
+            pending_store.write(pending)
+            raise NetworkError(
+                "Registration server returned an invalid exchange response; "
+                f"maximum exchange attempts ({MAX_EXCHANGE_ATTEMPTS}) reached and no credential "
+                "was installed. Diagnostics were preserved in the failed registration state "
+                f"(diagnostic_ref={exc.diagnostic_ref}). Run 'comex-worker register' for a new "
+                "enrollment.",
+                retryable=False,
+                diagnostic_ref=exc.diagnostic_ref,
+            ) from exc
+        pending.state = "failed"
+        pending_store.write(pending)
+        raise NetworkError(
+            "Registration server returned an invalid exchange response; no credential was "
+            f"installed. The pending registration was kept (attempt {pending.exchange_attempts} "
+            f"of {MAX_EXCHANGE_ATTEMPTS}) and can be retried explicitly with "
+            "'comex-worker register --retry-exchange'.",
+            retryable=True,
+            diagnostic_ref=exc.diagnostic_ref,
+        ) from exc
+    task_type = (
+        worker.task_types[0]
+        if worker is not None and worker.task_types
+        else requested_task_types[0]
+    )
+    try:
+        active_client.verify_api_key(exchange.worker_id, exchange.api_key, task_type=task_type)
+    except VerificationTaskTypeNotAllowed as exc:
+        _record_failure(pending_store, pending, exc)
+        raise AuthorizationError(
+            f"The configured task type '{exc.task_type}' was not approved "
+            "(HTTP 403 TASK_TYPE_NOT_ALLOWED). The enrollment exchange succeeded and cannot "
+            "be repeated. No credential was installed and configuration was not changed. "
+            "Align workers[].task_types with the approved policy or arrange approval for the "
+            "task types you need. Ask an administrator to revoke worker "
+            f"{exchange.worker_id} in Worker Management, then run 'comex-worker register' "
+            "for a fresh enrollment."
+        ) from exc
+    record = build_credential_record(exchange)
+    try:
+        credential_store.write(record)
+    except StorageError as exc:
+        _record_failure(pending_store, pending, exc)
+        raise StorageError(
+            "Enrollment exchange succeeded but the credential could not be installed; "
+            f"run 'comex-worker register' again and revoke any orphan worker in {active_client.management_url}"
+        ) from exc
+    config_updated, warning = update_enrolled_worker_config(
+        config,
+        worker=worker,
+        route_worker_id=route_worker_id,
+        worker_name=worker_name,
+        server_worker_id=record.worker_id,
+        store_path=credential_store.path,
+    )
+    pending_store.delete()
+    result: dict[str, Any] = {
+        "enrolled": True,
+        "state": "installed",
+        "worker": worker.id if worker is not None else route_worker_id,
+        "worker_name": worker_name,
+        "name": exchange.name,
+        "worker_id": record.worker_id,
+        "credential_version": record.credential_version,
+        "fingerprint": record.fingerprint,
+        "consumer_name": record.consumer_name,
+        "contract_version": record.contract_version,
+        "server_url": record.server_url,
+        "heartbeat_url": record.heartbeat_url,
+        "registration_url": record.registration_url,
+        "installed_at": record.installed_at,
+        "store_type": credential_store.store_type,
+        "store_path": str(credential_store.path),
+        "config_updated": config_updated,
+    }
+    if warning:
+        result["warning"] = warning
+    return result

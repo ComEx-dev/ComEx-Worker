@@ -835,6 +835,25 @@ def _rotate_workers(
     emit(ctx, data, render)
 
 
+def _render_registered(ctx: typer.Context, payload: dict[str, Any]) -> None:
+    def render(inner: dict[str, Any]) -> None:
+        console = Console()
+        for item in inner.get("workers") or [inner]:
+            console.print(
+                f"Enrolled worker {item['worker_id']} "
+                f"(credential version {item['credential_version']})"
+            )
+            console.print(f"  state: {item.get('state', 'installed')}")
+            console.print(f"  worker: {item.get('worker_name') or item.get('worker', '-')}")
+            console.print(f"  fingerprint: {item['fingerprint']}")
+            console.print(f"  consumer: {item['consumer_name']}")
+            console.print(f"  credential store: {item['store_path']}")
+            if item.get("warning"):
+                console.print(f"  warning: {item['warning']}")
+
+    emit(ctx, payload, render)
+
+
 @app.command()
 def register(
     ctx: typer.Context,
@@ -853,6 +872,14 @@ def register(
         "--rotate",
         help="Rotate the current credential using an open admin rotation request.",
     ),
+    retry_exchange: bool = typer.Option(
+        False,
+        "--retry-exchange",
+        help=(
+            "Explicitly revalidate and retry the exchange for the pending registration "
+            "(user-triggered, limited attempts)."
+        ),
+    ),
     headless: bool = typer.Option(
         False,
         "--headless",
@@ -867,6 +894,8 @@ def register(
     with error_boundary(ctx):
         config = load_app_config(ctx)
         json_mode = state_from(ctx).json_output
+        if rotate and retry_exchange:
+            raise RequestValidationError("--rotate and --retry-exchange cannot be combined")
         if rotate:
             _rotate_workers(ctx, config, worker, timeout)
             return
@@ -875,6 +904,24 @@ def register(
             console = Console(stderr=json_mode)
             console.print(f"Open this URL to approve the worker: {session.verification_uri}")
             console.print(f"User code: {session.user_code}")
+
+        if retry_exchange:
+            if name is not None:
+                raise RequestValidationError("--name cannot be combined with --retry-exchange")
+            if worker is not None:
+                raise RequestValidationError(
+                    "--worker cannot be combined with --retry-exchange; the pending registration "
+                    "identifies its worker"
+                )
+            data = enroll_worker(
+                config,
+                headless=headless,
+                timeout_seconds=timeout,
+                display=display,
+                retry_exchange=True,
+            )
+            _render_registered(ctx, data)
+            return
 
         if worker is not None:
             worker_ids: list[str | None] = [worker]
@@ -927,21 +974,7 @@ def register(
             )
         data = results[0] if len(results) == 1 else {"enrolled": True, "workers": results}
 
-        def render(payload: dict[str, Any]) -> None:
-            console = Console()
-            for item in payload.get("workers") or [payload]:
-                console.print(
-                    f"Enrolled worker {item['worker_id']} "
-                    f"(credential version {item['credential_version']})"
-                )
-                console.print(f"  worker: {item.get('worker_name') or item.get('worker', '-')}")
-                console.print(f"  fingerprint: {item['fingerprint']}")
-                console.print(f"  consumer: {item['consumer_name']}")
-                console.print(f"  credential store: {item['store_path']}")
-                if item.get("warning"):
-                    console.print(f"  warning: {item['warning']}")
-
-        emit(ctx, data, render)
+        _render_registered(ctx, data)
 
 
 @app.command()

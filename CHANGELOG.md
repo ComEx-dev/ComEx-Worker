@@ -5,6 +5,22 @@ a Changelog and the project uses semantic versioning.
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-31
+
+### Fixed
+
+- Enrollment exchange no longer fails with "invalid exchange response" when
+  the registration server reports a same-major contract version (for example
+  `1.2.0`): exchange and credential validation now accept same-major contract
+  versions while still refusing incompatible majors and malformed values.
+- A failed exchange no longer strands the user at a terminal error. The pending
+  registration state is kept (0600 state file), credentials are installed only
+  from a valid exchange response, and `comex-worker register --retry-exchange`
+  explicitly revalidates and retries the exchange for the same user code with a
+  three-attempt limit. Status states are `pending`, `validating`, `failed`
+  and `installed`; diagnostics are preserved on final failure and secrets are
+  never logged.
+
 ## [0.6.1] - 2026-12-31
 
 ### Fixed

@@ -20,6 +20,7 @@ from comex_worker.core.constants import (
 )
 from comex_worker.core.errors import ConfigError, StorageError
 from comex_worker.core.redaction import GLOBAL_REDACTOR
+from comex_worker.core.versioning import contract_compatibility
 from comex_worker.security.credentials import default_credential_path, validate_worker_slot
 
 API_KEY_PATTERN = r"^cw_[A-Za-z0-9_-]{43}$"
@@ -119,8 +120,10 @@ class CredentialRecord(BaseModel):
     @field_validator("contract_version")
     @classmethod
     def validate_contract_version(cls, value: str) -> str:
-        if value != CONTRACT_VERSION:
-            raise ValueError("credential contract_version must be 1.0.0")
+        if contract_compatibility(value, CONTRACT_VERSION) == "refuse":
+            raise ValueError(
+                f"credential contract_version is not compatible with {CONTRACT_VERSION}"
+            )
         return value
 
     @field_validator("installed_at")

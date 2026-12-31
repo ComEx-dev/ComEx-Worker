@@ -27,7 +27,7 @@ from comex_worker.registration.models import ExchangeResponse
 
 
 def test_release_versions_are_pinned_and_consistent() -> None:
-    assert VERSION == "0.6.1"
+    assert VERSION == "0.6.2"
     assert __version__ == VERSION
     assert CONTRACT_VERSION == "1.0.0"
     assert SUPPORTED_WORKER_VERSION_MIN == "0.2.0"
@@ -102,9 +102,16 @@ def _exchange_payload(**overrides: object) -> dict[str, object]:
     return payload
 
 
-def test_exchange_refuses_incompatible_or_missing_contract_version() -> None:
+def test_exchange_accepts_compatible_and_refuses_incompatible_contract_version() -> None:
     assert ExchangeResponse.model_validate(_exchange_payload())
-    for bad in ("1.1.0", "2.0.0", "bogus"):
+    for compatible in ("1.1.0", "1.2.0"):
+        assert (
+            ExchangeResponse.model_validate(
+                _exchange_payload(contract_version=compatible)
+            ).contract_version
+            == compatible
+        )
+    for bad in ("2.0.0", "bogus"):
         with pytest.raises(ValidationError):
             ExchangeResponse.model_validate(_exchange_payload(contract_version=bad))
     missing = _exchange_payload()

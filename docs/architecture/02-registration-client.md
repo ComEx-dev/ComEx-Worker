@@ -186,8 +186,9 @@ own config and state dir. [P]
 2. Receive the exchange response; validate its strings/types, `server_url` ends
    `/api` and equals fixed `CONDUCTOR_SERVER_URL`, `heartbeat_url` equals fixed
    `WORKER_HEARTBEAT_URL`, `registration_url` equals fixed
-   `WORKER_REGISTRATION_URL`, `contract_version` is 1.0.0 (warn/stop on
-   unsupported major), `name` allowed. Do not write if validation fails. [V]
+   `WORKER_REGISTRATION_URL`, `contract_version` is same-major compatible with
+   1.0.0 (minor/patch drift warns; unsupported major stops), `name` allowed.
+   Do not write if validation fails. [V]
    contract §5 / [P]
 3. Verify the key with an authenticated safe probe (`GET` poll with `count=0`,
    `timeout=0`, W-04) — claims no task. If verification fails, do not install;
