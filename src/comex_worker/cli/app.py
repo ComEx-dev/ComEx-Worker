@@ -68,6 +68,7 @@ from comex_worker.observability.logging import configure_logging
 from comex_worker.observability.metrics import compute_metrics, render_prometheus
 from comex_worker.plugins.install import install_plugin, update_plugin
 from comex_worker.plugins.scaffold import scaffold_plugin
+from comex_worker.plugins.validation import validate_plugin_project
 from comex_worker.registration.enroll import enroll_worker
 from comex_worker.registration.inventory import (
     MAX_CURSOR_LENGTH,
@@ -295,6 +296,23 @@ def plugin_update(
                 "restarted_workers",
                 "restart_state",
             ):
+                Console().print(f"  {key}: {data[key]}")
+
+        emit(ctx, result, render)
+
+
+@plugin_app.command("validate")
+def plugin_validate(
+    ctx: typer.Context,
+    path: str = typer.Argument(".", help="Plugin project directory."),
+) -> None:
+    """Validate a plugin project offline."""
+    with error_boundary(ctx):
+        result = validate_plugin_project(Path(path))
+
+        def render(data: dict[str, Any]) -> None:
+            Console().print(f"Validated plugin {data['plugin_id']} at {data['path']}")
+            for key in ("repo", "version", "task_types", "entry_point"):
                 Console().print(f"  {key}: {data[key]}")
 
         emit(ctx, result, render)
