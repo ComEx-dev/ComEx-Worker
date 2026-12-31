@@ -69,6 +69,7 @@ from comex_worker.observability.metrics import compute_metrics, render_prometheu
 from comex_worker.plugins.clone import clone_plugin
 from comex_worker.plugins.install import install_plugin, update_plugin
 from comex_worker.plugins.scaffold import scaffold_plugin
+from comex_worker.plugins.start import start_plugin
 from comex_worker.plugins.validation import validate_plugin_project
 from comex_worker.registration.enroll import enroll_worker
 from comex_worker.registration.inventory import (
@@ -333,6 +334,35 @@ def plugin_validate(
             Console().print(f"Validated plugin {data['plugin_id']} at {data['path']}")
             for key in ("repo", "version", "task_types", "entry_point"):
                 Console().print(f"  {key}: {data[key]}")
+
+        emit(ctx, result, render)
+
+
+@plugin_app.command("start")
+def plugin_start(
+    ctx: typer.Context,
+    path: str = typer.Argument(".", help="Plugin project directory."),
+    task_type: str | None = typer.Option(
+        None, "--task-type", help="Task type whose decorated function to execute."
+    ),
+    inputs: list[str] | None = typer.Option(
+        None,
+        "--input",
+        help="Argument value for a function parameter as KEY=VALUE; repeat for multiple.",
+    ),
+) -> None:
+    """Run one plugin task function locally."""
+    with error_boundary(ctx):
+        state = state_from(ctx)
+        result = start_plugin(
+            Path(path),
+            task_type=task_type,
+            inputs=inputs or [],
+            json_output=state.json_output,
+        )
+
+        def render(data: dict[str, Any]) -> None:
+            typer.echo(json.dumps(data["result"], indent=2, allow_nan=False))
 
         emit(ctx, result, render)
 

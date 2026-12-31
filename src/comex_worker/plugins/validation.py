@@ -293,11 +293,20 @@ def _verify_decorated_workers(root: Path, entry_point: str, task_types: list[str
             check=False,
         )
     except subprocess.TimeoutExpired as exc:
-        raise RequestValidationError("Plugin entry point import timed out") from exc
+        raise RequestValidationError(
+            "Plugin entry point import timed out; run `uv sync` in the plugin project "
+            "to install its environment"
+        ) from exc
     except (OSError, subprocess.SubprocessError) as exc:
-        raise RequestValidationError("Plugin entry point could not be imported") from exc
+        raise RequestValidationError(
+            "Plugin entry point could not be imported; run `uv sync` in the plugin project "
+            "to install its environment"
+        ) from exc
     if completed.returncode != 0:
-        raise RequestValidationError("Plugin entry point could not be imported")
+        raise RequestValidationError(
+            "Plugin entry point could not be imported; run `uv sync` in the plugin project "
+            "to install its environment"
+        )
     records: Any = None
     for line in completed.stdout.splitlines():
         if line.startswith(_TASK_PROBE_MARKER):
