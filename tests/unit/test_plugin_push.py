@@ -119,16 +119,20 @@ class _FakeGitHubHandler(BaseHTTPRequestHandler):
             )
             return
         private = bool(body.get("private", False)) if isinstance(body, dict) else False
+        default_branch = fake.created_default_branch or "main"
         repo = {
             "owner": owner,
             "name": name,
             "private": private,
-            "default_branch": fake.created_default_branch,
+            "default_branch": default_branch,
         }
         fake.repos[f"{owner}/{name}".casefold()] = repo
         if fake.remote_root is not None:
-            _create_bare(fake.remote_root, owner, name, fake.created_default_branch)
-        self._send(201, fake.payload(repo))
+            _create_bare(fake.remote_root, owner, name, default_branch)
+        created_payload = fake.payload(repo)
+        if fake.created_default_branch is None:
+            created_payload.pop("default_branch", None)
+        self._send(201, created_payload)
 
     def do_PATCH(self) -> None:
         fake = self.fake
@@ -175,7 +179,7 @@ class _FakeGitHub:
         *,
         login: str = "Leonard-Data",
         repos: dict[str, dict[str, Any]] | None = None,
-        created_default_branch: str = "main",
+        created_default_branch: str | None = "main",
         remote_root: Path | None = None,
         repo_status: int | None = None,
         user_status: int | None = None,
@@ -469,6 +473,25 @@ def test_plugin_push_created_remote_sets_default_branch_to_main(
     assert fake.repos[REPO.casefold()]["default_branch"] == "main"
     patches = [request for request in fake.requests if request[0] == "PATCH"]
     assert patches == [("PATCH", f"/repos/{REPO}", {"default_branch": "main"})]
+    head = _git(root, "rev-parse", "HEAD")
+    bare = remote_root / OWNER / f"{REPO_NAME}.git"
+    assert _git(root, "ls-remote", str(bare), "refs/heads/main").split()[0] == head
+
+
+def test_plugin_push_created_remote_without_default_branch_metadata_sets_main(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    remote_root = tmp_path / "remotes"
+    root = _write_plugin(tmp_path / "plugin")
+    _configure_git(tmp_path, monkeypatch, remote_root)
+    fake = _FakeGitHub(repos={}, created_default_branch=None, remote_root=remote_root)
+    with _fake_github(fake, monkeypatch):
+        result = _invoke(tmp_path, monkeypatch, "plugin", "push", "plugin")
+    assert result.exit_code == 0, result.output
+    assert _payload(result)["data"]["created_remote"] is True
+    patches = [request for request in fake.requests if request[0] == "PATCH"]
+    assert patches == [("PATCH", f"/repos/{REPO}", {"default_branch": "main"})]
+    assert fake.repos[REPO.casefold()]["default_branch"] == "main"
     head = _git(root, "rev-parse", "HEAD")
     bare = remote_root / OWNER / f"{REPO_NAME}.git"
     assert _git(root, "ls-remote", str(bare), "refs/heads/main").split()[0] == head

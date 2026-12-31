@@ -365,11 +365,7 @@ def push_plugin(path: Path, *, message: str | None = None) -> dict[str, Any]:
         pushed = _push_if_needed(
             root, head, target_branch, committed=committed, created_remote=created_remote
         )
-        if (
-            created_remote
-            and created_default_branch is not None
-            and created_default_branch != target_branch
-        ):
+        if created_remote and created_default_branch != target_branch:
             _ensure_default_branch(client, owner, name, target_branch)
     return {
         "repo": repo,
