@@ -1030,6 +1030,7 @@ def test_update_command_accepts_only_positional_plugin_id_and_reports_contract_f
             ("plugin", "update", PLUGIN_ID, "--worker", "dev-worker-1"),
             ("plugin", "update", PLUGIN_ID, "--force"),
             ("plugin", "update", PLUGIN_ID, "extra"),
+            ("plugin", "rollback", PLUGIN_ID),
         ):
             rejected = _invoke(config_path, *bad_args)
             assert rejected.exit_code == 2, rejected.output
