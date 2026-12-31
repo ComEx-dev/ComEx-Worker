@@ -66,6 +66,7 @@ from comex_worker.credentials.store import CredentialStore
 from comex_worker.observability.diagnostics import build_support_bundle, run_doctor
 from comex_worker.observability.logging import configure_logging
 from comex_worker.observability.metrics import compute_metrics, render_prometheus
+from comex_worker.plugins.clone import clone_plugin
 from comex_worker.plugins.install import install_plugin, update_plugin
 from comex_worker.plugins.scaffold import scaffold_plugin
 from comex_worker.plugins.validation import validate_plugin_project
@@ -183,6 +184,24 @@ def init(
             Console().print("Next steps:")
             for step in data["next_steps"]:
                 Console().print(f"  - {step}")
+
+        emit(ctx, result, render)
+
+
+@plugin_app.command("clone")
+def plugin_clone(
+    ctx: typer.Context,
+    repo: str = typer.Argument(..., help="owner/repo, GitHub URL, or plugin id."),
+    dest: str | None = typer.Argument(None, help="Destination directory."),
+) -> None:
+    """Clone a published plugin repository into a local workspace."""
+    with error_boundary(ctx):
+        result = clone_plugin(repo, dest)
+
+        def render(data: dict[str, Any]) -> None:
+            Console().print(f"Cloned plugin {data['repo']} into {data['path']}")
+            for key in ("branch", "commit"):
+                Console().print(f"  {key}: {data[key]}")
 
         emit(ctx, result, render)
 

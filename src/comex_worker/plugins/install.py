@@ -73,7 +73,7 @@ _TASK_PROBE_SCRIPT = (
 )
 
 
-def _reference_parts(reference: str) -> tuple[str, str]:
+def plugin_reference_parts(reference: str) -> tuple[str, str]:
     raw = reference.strip()
     if not raw:
         raise RequestValidationError("Plugin repository or plugin id is required")
@@ -167,6 +167,26 @@ def _fetch_plugin(owner: str, name: str) -> tuple[dict[str, str], str, bytes]:
     except httpx.HTTPError as exc:
         raise NetworkError("GitHub API request failed") from exc
     return repository, commit, archive
+
+
+def resolve_plugin_repository(owner: str, name: str) -> tuple[dict[str, str], str]:
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "comex-worker",
+    }
+    try:
+        with httpx.Client(
+            base_url=GITHUB_API_URL,
+            headers=headers,
+            follow_redirects=True,
+            timeout=30.0,
+        ) as client:
+            repository = _resolve_repository(client, owner, name)
+            commit = _fetch_commit(client, repository)
+    except httpx.HTTPError as exc:
+        raise NetworkError("GitHub API request failed") from exc
+    return repository, commit
 
 
 def _archive_path(name: str) -> PurePosixPath:
@@ -764,7 +784,7 @@ def install_plugin(
     config = load_config(config_path, validate_task_types=False)
     selected_worker = _select_worker_id(config, worker_id)
     raw = _read_raw_config(config_path)
-    owner, name = _reference_parts(reference)
+    owner, name = plugin_reference_parts(reference)
     with tempfile.TemporaryDirectory(prefix="comex-plugin-") as temporary:
         destination = Path(temporary)
         repository, commit, archive = _fetch_plugin(owner, name)
