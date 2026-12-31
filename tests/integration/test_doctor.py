@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from comex_worker.core.config import load_config
+from comex_worker.core.scaffold import init_project
 from comex_worker.observability.diagnostics import run_doctor
 from tests.fakes import FakeConductor
 from tests.helpers import worker_credential_path, write_credential, write_project
@@ -74,6 +75,20 @@ async def test_doctor_offline_skips_network(tmp_path: Path) -> None:
     )
     assert result["network"]["skipped"] is True
     assert result["network"]["timings_ms"] == {}
+
+
+async def test_doctor_offline_accepts_worker_management_templates_without_local_queries_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    scaffold = init_project()
+    config = load_config(scaffold["config"])
+    assert config.host.template_source == "worker_management"
+    assert not (tmp_path / ".comex" / "queries").exists()
+    result = await run_doctor(config, offline=True)
+    checks = {check["name"]: check for check in result["checks"]}
+    assert checks["templates"]["status"] == "pass", checks["templates"]
 
 
 async def test_doctor_missing_secret_reports_auth_failure(

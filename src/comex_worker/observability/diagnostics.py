@@ -1229,23 +1229,30 @@ async def run_doctor(
             collector.warn("heartbeat", "platform", heartbeat_detail)
         else:
             collector.pass_("heartbeat", "platform", heartbeat_detail)
-    try:
-        templates = load_templates(
-            config.host.queries_dir or config.host.state_dir / "queries", config.sql_policies
-        )
+    if config.host.template_source == "worker_management":
         collector.pass_(
             "templates",
             "configuration",
-            f"Loaded and policy-validated {len(templates)} query template(s)",
+            "Templates are sourced from Worker Management; no local queries directory required",
         )
-    except ComexError as exc:
-        collector.fail(
-            "templates",
-            "configuration",
-            exc.message,
-            cause=exc.message,
-            remediation="Fix query template/policy configuration and rerun comex-worker config validate.",
-        )
+    else:
+        try:
+            templates = load_templates(
+                config.host.queries_dir or config.host.state_dir / "queries", config.sql_policies
+            )
+            collector.pass_(
+                "templates",
+                "configuration",
+                f"Loaded and policy-validated {len(templates)} query template(s)",
+            )
+        except ComexError as exc:
+            collector.fail(
+                "templates",
+                "configuration",
+                exc.message,
+                cause=exc.message,
+                remediation="Fix query template/policy configuration and rerun comex-worker config validate.",
+            )
     from comex_worker.plugins.install import task_type_owners
 
     try:
