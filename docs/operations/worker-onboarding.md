@@ -430,7 +430,7 @@ worker `ready: true` with `conductor_connected: true`, heartbeat age below
 | `tls_conductor` category `basic_auth_challenge` | Gateway returned a Basic-auth challenge while `conductor.auth_mode` is `api_key` | Fix the gateway route to use APISIX key-auth, or set `auth_mode: basic` with `username` and `password_ref` during the migration window. |
 | `conductor_auth` failed | Username and password secret present in the service environment | Verify the gateway htpasswd identity and `password_ref`; never print the password. |
 | `dns_conductor`/`tcp_conductor` failed | Host DNS and outbound HTTPS/1.1 policy | Allow egress to `worker.hecvncomex.com:443`; do not bypass the approved proxy. |
-| SQL check failed | ODBC Driver 18, OS trust store, read-only login, grants | Fix driver/trust/login/grants; `TrustServerCertificate` stays disabled. |
+| SQL check failed | ODBC Driver 18, OS trust store, read-only login, grants | Fix driver/trust/login/grants; `TrustServerCertificate` stays disabled unless that resource explicitly opts in with `trust_server_certificate: true` as a temporary stopgap (ADR-0012). |
 | Worker shows `DEGRADED` | `logs`, `worker inspect`, `host status` | Confirm gateway routes/credentials; worker retries automatically. |
 | `host status --check` exits 5 | Supervisor not running or worker not ready | Start the supervisor/service, inspect logs and fix config. |
 | Service-account check fails | `doctor` running under a different account | Run `doctor` under the configured service account. |

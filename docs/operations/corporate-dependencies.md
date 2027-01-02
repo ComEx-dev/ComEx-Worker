@@ -7,7 +7,7 @@ explicitly **pending validation**, not verified claims.
 |---|---|---|---|
 | SQL Server network path | Corporate IT/Network | DNS and TCP 1433 from the approved worker host; no public VPS-to-SQL path | Pending |
 | SQL read-only login and grants | DBA | Create least-privilege read-only login; grant only approved tables/views/procedures; deny writes/system catalogs | Pending |
-| SQL Server certificate trust | Corporate PKI/DBA | Issue/identify SQL Server certificate; install issuing CA into OS trust store used by ODBC Driver 18; verify with `doctor`; never `TrustServerCertificate=yes` | Pending |
+| SQL Server certificate trust | Corporate PKI/DBA | Issue/identify the DKSH-issued SQL Server certificate; install issuing CA into OS trust store used by ODBC Driver 18; verify with `doctor`; then remove any temporary per-resource `trust_server_certificate: true` opt-in (ADR-0012); never default the bypass on | Pending |
 | ODBC Driver 18 installation | Windows/Linux platform | Install Microsoft ODBC Driver 18 x64 and unixODBC (Linux); verify driver version and TLS to SQL | Pending |
 | Zscaler/proxy egress policy | Corporate IT/Security | Allow outbound HTTPS/1.1 from worker host to approved Conductor worker gateway and approved storage endpoint; provide PAC/`NO_PROXY` guidance; no TLS bypass; validate proxy/TLS via doctor | Pending |
 | Corporate CA bundle for HTTPS | Corporate PKI | Supply approved PEM bundle for `conductor.ca_bundle`/`SSL_CERT_FILE`; validate chain with `doctor` preflight | Pending |

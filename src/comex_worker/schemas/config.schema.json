@@ -951,7 +951,6 @@
           "default": null
         },
         "trust_server_certificate": {
-          "const": false,
           "default": false,
           "title": "Trust Server Certificate",
           "type": "boolean"

@@ -10,7 +10,9 @@ from typing import Any
 import pytest
 
 from comex_worker.core.config import load_config
+from comex_worker.core.errors import TlsError
 from comex_worker.core.scaffold import init_project
+from comex_worker.observability import diagnostics
 from comex_worker.observability.diagnostics import run_doctor
 from tests.fakes import FakeConductor
 from tests.helpers import worker_credential_path, write_credential, write_project
@@ -243,3 +245,82 @@ async def test_doctor_identifies_configured_task_types_without_serving_plugin(
     assert "worker=dev-worker-1 task_type=unserved.task" in checks["task_types"]["detail"]
     assert "install" in (checks["task_types"]["remediation"] or "").lower()
     assert result["healthy"] is False
+
+
+class _FakeSqlConnector:
+    def __init__(self, error: Exception | None = None) -> None:
+        self.error = error
+
+    async def probe(self) -> float:
+        if self.error is not None:
+            raise self.error
+        return 0.01
+
+    async def aclose(self) -> None:
+        return None
+
+
+def _mssql_resource(port: int, trust_server_certificate: bool) -> dict[str, Any]:
+    return {
+        "type": "mssql",
+        "server": "127.0.0.1",
+        "port": port,
+        "database": "Reporting",
+        "authentication": "sql",
+        "username": "comex_reader",
+        "password_ref": "env:COMEX_SQL_PASSWORD",
+        "trust_server_certificate": trust_server_certificate,
+    }
+
+
+@pytest.mark.parametrize(
+    ("trust_server_certificate", "expected"),
+    [(False, "TrustServerCertificate=no"), (True, "TrustServerCertificate=yes")],
+)
+async def test_doctor_reports_effective_sql_trust_server_certificate(
+    tmp_path: Path,
+    fake_conductor: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    trust_server_certificate: bool,
+    expected: str,
+) -> None:
+    def mutate(raw: dict[str, Any]) -> None:
+        raw["resources"]["demo-sales"] = _mssql_resource(
+            fake_conductor.port, trust_server_certificate
+        )
+
+    path = write_project(tmp_path, conductor_url=fake_conductor.base_url, mutate=mutate)
+    monkeypatch.setattr(
+        diagnostics, "create_connector", lambda *args, **kwargs: _FakeSqlConnector()
+    )
+    config = load_config(path)
+    result = await run_doctor(config)
+    checks = {check["name"]: check for check in result["checks"]}
+    assert checks["sql_network:demo-sales"]["status"] == "pass"
+    assert expected in checks["sql_network:demo-sales"]["detail"]
+    assert checks["sql_tls:demo-sales"]["status"] == "pass"
+    assert expected in checks["sql_tls:demo-sales"]["detail"]
+
+
+async def test_doctor_tls_failure_guidance_mentions_explicit_opt_in_without_recommending(
+    tmp_path: Path, fake_conductor: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def mutate(raw: dict[str, Any]) -> None:
+        raw["resources"]["demo-sales"] = _mssql_resource(fake_conductor.port, False)
+
+    path = write_project(tmp_path, conductor_url=fake_conductor.base_url, mutate=mutate)
+    monkeypatch.setattr(
+        diagnostics,
+        "create_connector",
+        lambda *args, **kwargs: _FakeSqlConnector(
+            TlsError("SQL Server TLS certificate validation failed")
+        ),
+    )
+    config = load_config(path)
+    result = await run_doctor(config)
+    checks = {check["name"]: check for check in result["checks"]}
+    tls_check = checks["sql_tls:demo-sales"]
+    assert tls_check["status"] == "fail"
+    remediation = tls_check["remediation"] or ""
+    assert "trust_server_certificate: true" in remediation
+    assert "not recommended" in remediation.lower()

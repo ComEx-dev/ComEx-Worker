@@ -480,13 +480,14 @@ async def _network_checks(
             continue
         assert resource.server is not None
         sql_host = resource.server.removeprefix("tcp:").split("\\")[0].strip()
+        trust_server_certificate = "yes" if resource.trust_server_certificate else "no"
         try:
             await _resolve(sql_host, resource.port)
             await _tcp(sql_host, resource.port)
             collector.pass_(
                 f"sql_network:{resource_id}",
                 "sql",
-                f"TCP {sql_host}:{resource.port} connected (Encrypt=yes, TrustServerCertificate=no)",
+                f"TCP {sql_host}:{resource.port} connected (Encrypt=yes, TrustServerCertificate={trust_server_certificate})",
                 owner="corporate-it",
             )
         except (OSError, TimeoutError) as exc:
@@ -524,6 +525,7 @@ async def _sql_probe_checks(config: AppConfig, collector: _Collector) -> None:
         try:
             connector = create_connector(resource_id, resource, secrets)
             latency = await connector.probe()
+            trust_server_certificate = "yes" if resource.trust_server_certificate else "no"
             collector.pass_(
                 f"sql_connectivity:{resource_id}",
                 "sql",
@@ -533,7 +535,15 @@ async def _sql_probe_checks(config: AppConfig, collector: _Collector) -> None:
             collector.pass_(
                 f"sql_tls:{resource_id}",
                 "tls",
-                "TLS certificate validation and SQL login succeeded with Encrypt=yes and TrustServerCertificate=no",
+                (
+                    "SQL login succeeded with Encrypt=yes and TrustServerCertificate=yes "
+                    "(certificate validation bypassed by explicit trust_server_certificate opt-in)"
+                    if resource.trust_server_certificate
+                    else (
+                        "TLS certificate validation and SQL login succeeded with Encrypt=yes "
+                        f"and TrustServerCertificate={trust_server_certificate}"
+                    )
+                ),
                 owner="corporate-it",
             )
         except ComexError as exc:
@@ -559,8 +569,11 @@ async def _sql_probe_checks(config: AppConfig, collector: _Collector) -> None:
                     exc.message,
                     cause="SQL Server certificate not trusted",
                     remediation=(
-                        "Install the approved SQL Server issuing CA in the OS trust store used by ODBC Driver 18. "
-                        "Do not enable TrustServerCertificate; HTTPX CA bundles do not configure ODBC SQL TLS."
+                        "Install the DKSH-approved SQL Server issuing CA in the OS trust store used by ODBC Driver 18, "
+                        "then remove any temporary bypass. The explicit per-resource `trust_server_certificate: true` "
+                        "opt-in permits `TrustServerCertificate=yes` only as a documented temporary stopgap; it is "
+                        "never enabled automatically and is not recommended as the permanent fix. HTTPX CA bundles do "
+                        "not configure ODBC SQL TLS."
                     ),
                     owner="corporate-it",
                 )

@@ -119,7 +119,7 @@ Current edge is Traefik -> Nginx worker-edge (Basic, exact poll/update routes); 
 ## 11. Authentication and authorization
 
 - **Channel auth:** current Basic over TLS verifies worker gateway credential only; target APISIX key-auth + WM consumer→worker mapping plus task-type/policy/ownership checks in the adapter; gateway key auth alone is not authorization of task type/ownership `[V]` brief §27, §50 `[P]` ADR-0004.
-- **TLS is authentication of the server:** certificate verification and hostname validation are mandatory; no `verify=False`, no removal of `VERIFY_X509_STRICT`, no `TrustServerCertificate=yes`, no Zscaler bypass `[V]` connectivity guide, `security/tls.py`.
+- **TLS is authentication of the server:** certificate verification and hostname validation are mandatory; no `verify=False`, no removal of `VERIFY_X509_STRICT`, no Zscaler bypass `[V]` connectivity guide, `security/tls.py`. The only SQL exception is the explicit per-resource `trust_server_certificate: true` opt-in for the MSSQL connector (off by default, never auto-enabled; ADR-0012).
 - **Proxy auth:** credentials only in proxy env URL; config forbids embedded credentials; HTTPX supports proxy-Basic-style auth; NTLM/Kerberos proxy authentication is not supported by HTTPX and requires corporate proxy/PAC solution `[V]` `core/config.py` `[O]`.
 - **No Cloudflare Access on worker host:** machine routes use API keys only (no Cloudflare Service Tokens); Cloudflare Access remains human-only on `conductor.hecvncomex.com` `[V]` brief §33, §62 `[P]`.
 - **Keys:** never in query strings, URLs, logs or error bodies; `apikey` header stripped by APISIX; WM adapter receives `X-Consumer-Username` `[P]` brief §39-40.
@@ -141,7 +141,7 @@ Current edge is Traefik -> Nginx worker-edge (Basic, exact poll/update routes); 
 | 429/5xx | Rate limit/conductor/upstream unavailable | Retryable; poll records breaker failure; update retries then outbox; backoff `[V]` |
 | Connect/read timeout | Zscaler/proxy slow or path broken | `E_NETWORK` or `E_PROXY`; backoff; ensure read timeout > poll timeout + gateway timeout `[V]` |
 | DNS failure | Corporate DNS/proxy can't resolve worker host/proxy/SQL | `E_NETWORK`; diagnostics DNS check with corporate-it owner; `NO_PROXY` not a workaround for policy `[V]` |
-| SQL TLS/auth failure | SQL cert not trusted in OS store or login wrong | Separate from HTTP trust; doctor `sql_tls`/`sql_connectivity`; install CA in OS store; do not use `TrustServerCertificate` `[V]` `docs/operations/corporate-dependencies.md` |
+| SQL TLS/auth failure | SQL cert not trusted in OS store or login wrong | Separate from HTTP trust; doctor `sql_tls`/`sql_connectivity`; install CA in OS store; explicit per-resource `trust_server_certificate: true` is a temporary stopgap only (not recommended; ADR-0012) `[V]` `docs/operations/corporate-dependencies.md` |
 | Zscaler outage | Intermittent TLS/network failures across hosts | Worker remains alive/DEGRADED; outbox retains results; reconcile after recovery; no bypass `[A]` `[P]` `[O]` |
 
 ## 13. Logging, monitoring and audit requirements
@@ -164,7 +164,7 @@ Current edge is Traefik -> Nginx worker-edge (Basic, exact poll/update routes); 
 
 ## 15. Security considerations
 
-- **Never disable TLS verification:** config literal `verify=True`, code builds verified context; do not remove `VERIFY_X509_STRICT`, do not use `verify=False`, `TrustServerCertificate=yes`, or Zscaler bypass `[V]` `core/config.py`, `security/tls.py`, connectivity guide.
+- **Never disable HTTP TLS verification:** config literal `verify=True`, code builds verified context; do not remove `VERIFY_X509_STRICT`, do not use `verify=False` or Zscaler bypass `[V]` `core/config.py`, `security/tls.py`, connectivity guide. SQL `TrustServerCertificate=yes` requires the explicit per-resource opt-in (ADR-0012), never default-on.
 - **Trust anchor integrity:** use only CA material from managed corporate source; verify SHA-256/thumbprint and Basic Constraints before importing; do not generate a replacement Zscaler CA; back up bundle before swap `[V]` connectivity guide.
 - **Windows cert store:** `LocalMachine\Root` import affects all users on the host; requires admin and thumbprint check; use service-account validation; ODBC uses OS store, not the HTTPX bundle `[V]` `configure-corporate-ca.ps1`, `runbook.md` §7.
 - **Proxy credentials:** use env only, percent-encoded; do not put in YAML, URLs logged, process args or docs; prefer short-lived/rotated credentials; HTTPX proxy auth support limited (no NTLM/Kerberos) `[V]` `core/config.py` `[O]`.

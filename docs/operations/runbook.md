@@ -18,8 +18,10 @@ Before production use, complete the approvals and values tracked in
 - Data-governance approval for artifact destination(s), formats, TTL and
   whether remote/S3 egress is permitted.
 
-Do not disable TLS verification, use `TrustServerCertificate=yes`, or bypass
-Zscaler to make a test pass.
+Do not disable TLS verification or bypass Zscaler to make a test pass. SQL
+`TrustServerCertificate=yes` is permitted only through the explicit per-resource
+`trust_server_certificate: true` opt-in as a temporary stopgap (ADR-0012);
+remove it once the DKSH-issued certificate is served.
 
 ## 2. Configuration and secrets
 
@@ -28,6 +30,9 @@ or the Windows example. Key decisions:
 
 - `host.environment: production` requires HTTPS Conductor and rejects
   synthetic resources.
+- `resources.<id>.trust_server_certificate` defaults to `false`; only an explicit
+  `true` on that MSSQL resource emits `TrustServerCertificate=yes` (temporary
+  stopgap, ADR-0012). `doctor` reports the effective value.
 - `host.service_account` must match the service account used by systemd/SCM.
   `doctor` fails if run under a different identity.
 - `host.id` can be left null; first start persists a UUID in
@@ -317,7 +322,9 @@ Linux CA and proxy semantics: put `HTTPS_PROXY`/`NO_PROXY` (and
 proxy auth). `conductor.ca_bundle` or `SSL_CERT_FILE` provides the approved
 corporate/Zscaler PEM bundle additive to the OS trust store for HTTPX; ODBC
 Driver 18/SQL Server TLS uses the OS trust store only (install the approved CA
-with the OS tooling; do not set `TrustServerCertificate=yes`). `doctor` surfaces
+with the OS tooling; do not set `TrustServerCertificate=yes` unless that
+resource explicitly opts in with `trust_server_certificate: true` as a
+temporary stopgap per ADR-0012). `doctor` surfaces
 proxy, DNS, TCP, TLS, CA bundle, SQL network/TLS and clock-skew failures with
 owner/remediation and never disables verification or prints secret values.
 
@@ -528,7 +535,9 @@ Order of checks:
    `/etc/ssl/certs/ca-certificates.crt` with `SSL_CERT_FILE` and
    `AWS_CA_BUNDLE` (boto3/S3); ODBC uses that OS trust path. Restart/reload the
    service after a CA change. Never generate a replacement Zscaler CA, set
-   `verify=False`, use `TrustServerCertificate=yes`, or bypass Zscaler/VPN.
+   `verify=False`, or bypass Zscaler/VPN. SQL `TrustServerCertificate=yes` is
+   permitted only through the explicit per-resource `trust_server_certificate:
+   true` opt-in as a temporary stopgap (ADR-0012).
    Where no bundle is configured, `comex-worker config --allow-cert true`
    persists `conductor.allow_cert: true` and trusts the embedded renewed
    Zscaler root CA (verification stays enabled); explicit
@@ -717,7 +726,7 @@ the enrollment, so do not reuse it.
 - Code release: run full CI, build wheel/container, validate schemas/metadata,
   update changelog/ADRs; pin container by digest for deployment. Package,
   package `__version__`, `core/constants.py` `VERSION` and `pyproject.toml`
-  must report the same version (`0.7.1` currently); `comex-worker version`
+  must report the same version (`0.7.2` currently); `comex-worker version`
   prints the contract version and supported worker window.
 - Conductor upgrade: re-validate routes, `count=0` semantics, poll timeout limit,
   `update-v2` behavior and task result fields; run compatibility tests and

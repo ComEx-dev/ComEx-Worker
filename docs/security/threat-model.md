@@ -32,7 +32,7 @@ Trust boundaries:
 | Unauthorized data access | Request asks for table outside policy or resource not bound | Worker resource/policy binding, template policy match, procedure/table allowlists, destination `allowed_resources`/`allowed_formats` |
 | Data exfiltration | Extracting company data to attacker-controlled S3/local path | Destination allowlists, explicit S3 `allow_egress`, local root traversal protection, database/network approvals; no arbitrary URLs in task inputs |
 | Credential leakage | Logs/exceptions/task output contain password or connection string | Secret references only, redaction processor + known-value scrubbing, safe error messages, no SQL/params in output/logs, gitleaks scan |
-| Transport MITM / certificate bypass | Self-signed/intercepted TLS accepted | `verify=true` enforced, CA bundle/OS trust, TLS error mapping, HTTP/1.1, no redirects, TLS tests; never `verify=False` or `TrustServerCertificate=yes` |
+| Transport MITM / certificate bypass | Self-signed/intercepted TLS accepted | `verify=true` enforced, CA bundle/OS trust, TLS error mapping, HTTP/1.1, no redirects, TLS tests; never `verify=False`; SQL `TrustServerCertificate=yes` only through explicit per-resource `trust_server_certificate: true` (off by default, never auto-enabled, scoped to the MSSQL connector; ADR-0012) |
 | Proxy abuse / SSRF | Task-specified URL fetched by worker | Base URL fixed in config, no user URLs; explicit proxy config/env; doctor checks; only approved destinations |
 | Duplicate execution / side effects | At-least-once delivery, lease expiry | Idempotency keys + payload hash, completed cache, stale takeover, atomic artifact key/rename, outbox report without re-execution |
 | Result loss | Network failure after task completion | Durable pending_update outbox retried with v1; idempotency caches output; diagnostic logs |
@@ -49,6 +49,9 @@ Trust boundaries:
 - Corporate TLS inspection exposes payloads/credentials to the inspection
   service; use approved destinations/data classes and least-privilege worker
   credentials.
+- The explicit per-resource MSSQL `trust_server_certificate: true` opt-in
+  skips SQL Server certificate validation for that connection until the
+  DKSH-issued certificate is installed; install it and remove the opt-in.
 - Stored-procedure and DB-grant misconfiguration can allow writes; database
   permissions and change control are authoritative.
 - Multiple worker processes share one Conductor gateway identity; a leaked

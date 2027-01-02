@@ -180,6 +180,27 @@ def test_connection_string_has_secure_tls_and_no_leak_in_config() -> None:
     assert "PWD=secret" not in repr(conn)
 
 
+def test_connection_string_trust_server_certificate_defaults_off() -> None:
+    conn_str = build_connection_string(_resource(), "secret")
+    assert "Encrypt=yes" in conn_str
+    assert "TrustServerCertificate=no" in conn_str
+
+
+def test_connection_string_trust_server_certificate_explicit_false_keeps_verification() -> None:
+    conn_str = build_connection_string(_resource(trust_server_certificate=False), "secret")
+    assert "Encrypt=yes" in conn_str
+    assert "TrustServerCertificate=no" in conn_str
+
+
+def test_connection_string_trust_server_certificate_explicit_true_enables_bypass() -> None:
+    resource = _resource(trust_server_certificate=True)
+    assert resource.encrypt is True
+    conn_str = build_connection_string(resource, "secret")
+    assert "Encrypt=yes" in conn_str
+    assert "TrustServerCertificate=yes" in conn_str
+    assert "TrustServerCertificate=no" not in conn_str
+
+
 @pytest.mark.parametrize(
     ("error", "expected"),
     [

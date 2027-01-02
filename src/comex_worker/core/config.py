@@ -461,7 +461,7 @@ class ResourceConfig(BaseModel):
     username: str | None = None
     password_ref: str | None = None
     encrypt: Literal[True] = True
-    trust_server_certificate: Literal[False] = False
+    trust_server_certificate: bool = False
     connect_timeout_seconds: int = Field(default=10, ge=1, le=120)
     query_timeout_seconds: int = Field(default=60, ge=1, le=3600)
     pool: PoolConfig = Field(default_factory=PoolConfig)
@@ -502,9 +502,10 @@ class ResourceConfig(BaseModel):
                 self.server is not None
                 or self.database is not None
                 or self.password_ref is not None
+                or self.trust_server_certificate
             ):
                 raise ValueError(
-                    "synthetic resources must not set SQL server/database/secret fields"
+                    "synthetic resources must not set SQL server/database/secret/trust_server_certificate fields"
                 )
             return self
         if self.synthetic is not None:

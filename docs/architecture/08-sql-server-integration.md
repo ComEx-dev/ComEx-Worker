@@ -31,8 +31,10 @@ artifact storage internals (W-09), connection transport auth (W-04).
 ## 4. Responsibilities
 
 - Connect only to configured `resources` with ODBC Driver 18, `encrypt=true`,
-  `trust_server_certificate=false`, verified certificate chain, timeouts and
-  bounded pools. [V] `core/config.py`, `connectors/mssql/`.
+  `trust_server_certificate=false` by default (an explicit per-resource `true`
+  opt-in permits `TrustServerCertificate=yes` as a temporary stopgap, ADR-0012),
+  verified certificate chain otherwise, timeouts and bounded pools. [V]
+  `core/config.py`, `connectors/mssql/`.
 - Enforce SQL policy on every template/restricted SQL via `sqlglot` T-SQL and
   exact allowlists; bind parameters positionally, never interpolate. [V]
 - Enforce effective limits (min of policy/template/request/host), streaming
@@ -93,7 +95,8 @@ flowchart TB
 `ResourceConfig`: `type: mssql|synthetic`, `driver: "ODBC Driver 18 for SQL
 Server"`, `server`, `port: 1433`, `database`, `authentication: integrated|sql`,
 `username`, `password_ref`, `encrypt: true` (literal),
-`trust_server_certificate: false` (literal), `connect_timeout_seconds` 10
+`trust_server_certificate: bool = false` (explicit opt-in, ADR-0012),
+`connect_timeout_seconds` 10
 (1-120), `query_timeout_seconds` 60 (1-3600), `pool.max_connections` 4 (1-64),
 `pool.acquire_timeout_seconds` 15 (0.1-300). [V] `core/config.py:307-324`.
 
@@ -103,8 +106,11 @@ Server"`, `server`, `port: 1433`, `database`, `authentication: integrated|sql`,
 - Connection pool creates lazily up to maximum; reports acquire timeout as
   `DatabaseConnectionError`; broken connections discarded. [V] architecture.md.
 - SQL TLS: `encrypt=yes`, `TrustServerCertificate=no`; verification failure
-  classified as TLS error; never disable verification or use
-  `TrustServerCertificate=yes`. [V] threat model, runbook §1.
+  classified as TLS error. Only an explicit per-resource
+  `trust_server_certificate: true` emits `TrustServerCertificate=yes`; it is
+  never default-on or auto-enabled on failure, is scoped to the MSSQL
+  connection string, and the DKSH-issued certificate is the exit path (ADR-0012).
+  [V] threat model, runbook §1.
 
 ### 8.2 Three execution modes
 
@@ -280,7 +286,9 @@ platform policy. [P]/[O]
   allowlists; no string interpolation of values; DB grants final. [V]
 - No arbitrary agent SQL; templates/procedures default; restricted SQL off. [V]
 - TLS verification mandatory for SQL (ODBC Driver 18 encrypt/verify); never
-  `TrustServerCertificate=yes`; OS store separate from HTTPX CA. [V]
+  `TrustServerCertificate=yes` except through the explicit per-resource
+  `trust_server_certificate: true` opt-in (off by default, never auto-enabled,
+  ADR-0012); OS store separate from HTTPX CA. [V]
 - Least privilege: read-only login/grants; deny system catalogs, cross-db,
   linked servers; DBA script is reference only. [V]
 - Data classification: export approval, destination allowlists, no S3 egress
@@ -292,7 +300,9 @@ platform policy. [P]/[O]
 
 Current: `tests/security/test_sql_policy.py` (injection/DML/cross-db/system
 catalog cases), `tests/unit/test_templates.py`, `tests/unit/test_mssql_connector.py`
-(fake ODBC), `tests/unit/test_processing.py`, `tests/integration/test_doctor.py`
+(fake ODBC; `trust_server_certificate` on/off/default),
+`tests/security/test_sql_tls_optin.py` (scoped opt-in and fixed HTTP TLS
+literals), `tests/unit/test_processing.py`, `tests/integration/test_doctor.py`
 (SQL probe mocking), acceptance matrix items 2, 3, 10, 12, 17. [V]
 
 Target: [P]/[O]
@@ -315,7 +325,8 @@ Target: [P]/[O]
 - Streaming with PyArrow/Parquet and stdlib JSONL/CSV (ADR-0006); Polars not
   required. [V]
 - No write task types; writes only via approved procedure + DBA grant. [V]/[P]
-- `trust_server_certificate` and `encrypt` fixed literals; no TLS bypass config. [V]
+- `encrypt` fixed literal; `trust_server_certificate` defaults `false` with an
+  explicit per-resource opt-in for the MSSQL connector only (ADR-0012). [V]
 
 ## 18. Open questions and technical blockers
 

@@ -5,6 +5,17 @@ a Changelog and the project uses semantic versioning.
 
 ## [Unreleased]
 
+## [0.7.2] - 2027-01-02
+
+### Added
+
+- MSSQL resources accept an explicit per-resource `trust_server_certificate: true`
+  opt-in that emits `TrustServerCertificate=yes` for that connector's connection
+  string only. It defaults to `false`, is never auto-enabled on TLS failure, and
+  keeps `Encrypt=yes`; all other TLS verification paths are unchanged. `doctor`
+  reports the effective per-resource value and TLS guidance names the DKSH-issued
+  certificate as the exit path (ADR-0012).
+
 ## [0.7.1] - 2027-01-02
 
 ### Fixed

@@ -29,13 +29,14 @@ _PUT_MAX_BLOCK_SECONDS = 0.25
 
 
 def build_connection_string(config: ResourceConfig, password: str | None) -> str:
+    trust_server_certificate = "yes" if config.trust_server_certificate else "no"
     parts = [
         f"DRIVER={{{config.driver}}}",
         f"SERVER=tcp:{config.server},{config.port}",
         f"DATABASE={config.database}",
         "APP=ComEx-Worker",
         "Encrypt=yes",
-        "TrustServerCertificate=no",
+        f"TrustServerCertificate={trust_server_certificate}",
         f"Connection Timeout={config.connect_timeout_seconds}",
     ]
     if config.authentication == "integrated":
