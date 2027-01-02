@@ -127,14 +127,17 @@ All worker routes must be HTTPS; production rejects non-HTTPS. [V] runbook §2
 - TLS verification is mandatory (`verify: Literal[True]`, `http2: Literal[False]`
   in config). [V] `core/config.py:154-176`. Never add `verify=False` flags or
   environment toggles. [V] threat model.
-- CA trust: `conductor.ca_bundle` (PEM) preferred; `SSL_CERT_FILE` when used by
-  HTTPX environment; on Windows the existing script imports the corporate CA
-  into `LocalMachine\Root` and copies the PEM bundle for HTTPX. [V] runbook §4,
-  `deploy/windows/configure-corporate-ca.ps1`.
-- Linux: provide PEM bundle path in config or install into the OS trust store
-  used by Python/OpenSSL; Docker: mount the bundle and point `ca_bundle`/
-  `SSL_CERT_FILE` (or add to image trust store). [V] Dockerfile/runbook patterns;
-  [P] Docker CA doc.
+- CA trust: `conductor.ca_bundle` (PEM) preferred; `SSL_CERT_FILE` when set.
+  Explicit trust (`ca_bundle`, `SSL_CERT_FILE` or `allow_cert`) replaces the
+  platform trust store for HTTPX, which trusts only the approved roots; with
+  none configured, HTTPX uses the platform trust store. On Windows the existing
+  script imports the corporate CA into `LocalMachine\Root` for ODBC and copies
+  the PEM bundle for HTTPX. [V] runbook §4, `deploy/windows/configure-corporate-ca.ps1`.
+- Linux: provide the PEM bundle path in config (or `SSL_CERT_FILE`); Docker:
+  mount the bundle and point `ca_bundle`/`SSL_CERT_FILE`. Installing a CA only
+  in the OS/image store does not affect HTTPX when explicit trust is
+  configured; ODBC still uses the OS trust store. [V] Dockerfile/runbook
+  patterns; [P] Docker CA doc.
 - Zscaler path requires HTTP/1.1, outbound 443 and the approved renewed root CA;
   legacy 2014 root fails strict verification. Do not disable TLS or HTTP/2
   negotiation workarounds beyond `http2=False`. [V] brief §25.

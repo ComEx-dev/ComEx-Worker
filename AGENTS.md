@@ -140,11 +140,13 @@ Never run destructive tests against production systems.
 
 - **Transport**: HTTPS/1.1 only for Conductor; TLS verification always on.
   `verify: true`, `http2: false` are enforced by types/validators. `ca_bundle`
-  loads corporate roots on top of the OS trust store; ODBC uses the OS trust
-  store separately. Never set `TrustServerCertificate=yes` in HTTP/Conductor
-  TLS. SQL `TrustServerCertificate=yes` is permitted only through the explicit
-  per-resource `trust_server_certificate: true` opt-in (off by default, never
-  auto-enabled, scoped to the MSSQL connector; ADR-0012).
+  (or `SSL_CERT_FILE`) replaces the platform trust store for HTTPX when
+  configured; `allow_cert` trusts only the embedded renewed root when no bundle
+  is set. Without explicit trust, HTTPX uses the platform trust store; ODBC
+  uses the OS trust store separately. Never set `TrustServerCertificate=yes`
+  in HTTP/Conductor TLS. SQL `TrustServerCertificate=yes` is permitted only
+  through the explicit per-resource `trust_server_certificate: true` opt-in
+  (off by default, never auto-enabled, scoped to the MSSQL connector; ADR-0012).
 - **Secrets**: only `env:`, `file:`, `systemd:`, `dpapi:` references in config.
   Resolve at runtime; never log values. `file:` paths must be absolute. Prefer
   DPAPI or file ACLs for Windows service secrets; systemd credentials/file for
