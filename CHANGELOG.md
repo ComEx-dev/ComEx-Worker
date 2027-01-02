@@ -5,6 +5,18 @@ a Changelog and the project uses semantic versioning.
 
 ## [Unreleased]
 
+## [0.7.4] - 2027-01-02
+
+### Fixed
+
+ - Conductor, plugin-runner and other worker HTTPS clients now trust only the
+   configured approved CA bundle (`conductor.ca_bundle` or `SSL_CERT_FILE`) or
+   the embedded renewed Zscaler root (`conductor.allow_cert`) when explicit
+   trust is configured, instead of adding to the platform trust store. A legacy
+   Zscaler root present only in the Windows store can no longer break HTTP TLS
+   verification. Verification, hostname checks and the TLS 1.2 floor are
+   unchanged; the platform store remains the default when neither is configured.
+
 ## [0.7.3] - 2027-01-02
 
 ### Added

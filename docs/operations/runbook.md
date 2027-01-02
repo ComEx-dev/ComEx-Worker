@@ -163,7 +163,9 @@ its service is `ComExWorker-<instance>` and its config pointer is
   Verify subject/issuer/thumbprint before import; the script imports into
   `LocalMachine\Root` after thumbprint match and copies the HTTPX bundle.
   ODBC Driver 18 uses the Windows certificate store; HTTPX uses
-  `conductor.ca_bundle`/`SSL_CERT_FILE`. They are separate trust configurations.
+  `conductor.ca_bundle`/`SSL_CERT_FILE`. They are separate trust configurations:
+  when explicit HTTP trust (`ca_bundle`, `SSL_CERT_FILE` or `allow_cert`) is
+  configured, HTTPX loads only those approved roots and ignores the Windows store.
 - proxy settings: Python/HTTPX does **not** read WinHTTP/WinINET or PAC settings
   automatically. Set `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` in the service
   account environment or explicit `conductor.proxy` (never credentials in
@@ -326,7 +328,7 @@ Linux CA and proxy semantics: put `HTTPS_PROXY`/`NO_PROXY` (and
 `HTTP_PROXY` if required) in the per-instance env file; explicit
 `conductor.proxy` is also honored and must not contain credentials (use env for
 proxy auth). `conductor.ca_bundle` or `SSL_CERT_FILE` provides the approved
-corporate/Zscaler PEM bundle additive to the OS trust store for HTTPX; ODBC
+corporate/Zscaler PEM bundle that replaces the OS trust store for HTTPX; ODBC
 Driver 18/SQL Server TLS uses the OS trust store only (install the approved CA
 with the OS tooling; do not set `TrustServerCertificate=yes` unless that
 resource explicitly opts in with `trust_server_certificate: true` as a
@@ -531,8 +533,11 @@ Order of checks:
    environment must carry the proxy variables (or explicit `conductor.proxy`).
    On Docker, Compose passes `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` (default
    `127.0.0.1,localhost`); on Linux set them in the per-instance env file.
-4. HTTPS trust: `conductor.ca_bundle` (or `SSL_CERT_FILE`) is additive to the
-   OS trust store and must contain the approved chain. On Windows the CA script
+4. HTTPS trust: `conductor.ca_bundle` (or `SSL_CERT_FILE`) replaces the OS
+   trust store for HTTPX and must contain the approved chain; with neither
+   configured and `allow_cert` false, HTTPX uses the platform trust store.
+   When explicit trust is configured (bundle, `SSL_CERT_FILE` or `allow_cert`),
+   roots present only in the Windows store are ignored by HTTPX. On Windows the CA script
    verifies the thumbprint, imports to `LocalMachine\Root` and copies the PEM
    bundle for HTTPX; ODBC uses the Windows certificate store, not the HTTPX
    bundle. On Linux install the approved CA in the OS trust store for ODBC
@@ -545,9 +550,9 @@ Order of checks:
    permitted only through the explicit per-resource `trust_server_certificate:
    true` opt-in as a temporary stopgap (ADR-0012).
    Where no bundle is configured, `comex-worker config --allow-cert true`
-   persists `conductor.allow_cert: true` and trusts the embedded renewed
-   Zscaler root CA (verification stays enabled); explicit
-   `conductor.ca_bundle`/`SSL_CERT_FILE` remain preferred.
+   persists `conductor.allow_cert: true` and trusts only the embedded renewed
+   Zscaler root CA, not the platform store (verification stays enabled); explicit
+  `conductor.ca_bundle`/`SSL_CERT_FILE` remain preferred.
 5. Zscaler root: use the renewed managed root (critical Basic Constraints).
    The legacy 2014 root fails strict OpenSSL verification with
    `CERTIFICATE_VERIFY_FAILED: Basic Constraints of CA cert not marked critical`
@@ -732,7 +737,7 @@ the enrollment, so do not reuse it.
 - Code release: run full CI, build wheel/container, validate schemas/metadata,
   update changelog/ADRs; pin container by digest for deployment. Package,
   package `__version__`, `core/constants.py` `VERSION` and `pyproject.toml`
-  must report the same version (`0.7.3` currently); `comex-worker version`
+   must report the same version (`0.7.4` currently); `comex-worker version`
   prints the contract version and supported worker window.
 - Conductor upgrade: re-validate routes, `count=0` semantics, poll timeout limit,
   `update-v2` behavior and task result fields; run compatibility tests and

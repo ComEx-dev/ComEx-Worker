@@ -28,16 +28,21 @@ def build_ssl_context(
 ) -> ssl.SSLContext:
     """Build a verifying client TLS context.
 
-    Verification is never disabled. Corporate CA bundles add trust on top of the
-    platform trust store; the OS store remains active for Windows and Linux.
-    An explicit conductor.ca_bundle or SSL_CERT_FILE takes precedence; when neither
-    is set, allow_cert trusts the embedded renewed Zscaler root CA.
+    Verification is never disabled. An explicit conductor.ca_bundle or
+    SSL_CERT_FILE replaces the platform trust store with only the approved roots,
+    so roots present only in the OS store cannot break or widen HTTP trust.
+    When neither is set, allow_cert trusts only the embedded renewed Zscaler root CA.
+    When neither trust anchor is configured, the platform trust store is used.
     """
-    context = ssl.create_default_context(purpose=ssl.Purpose.SERVER_AUTH)
+    bundle = resolve_ca_bundle(ca_bundle)
+    context = (
+        ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        if bundle is not None or allow_cert
+        else ssl.create_default_context(purpose=ssl.Purpose.SERVER_AUTH)
+    )
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.check_hostname = True
     context.verify_mode = ssl.CERT_REQUIRED
-    bundle = resolve_ca_bundle(ca_bundle)
     if bundle is not None:
         if not bundle.is_file():
             raise TlsError(

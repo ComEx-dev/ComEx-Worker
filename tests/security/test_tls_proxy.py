@@ -139,7 +139,10 @@ def test_tls_context_requires_existing_bundle_and_pair(tmp_path: Path) -> None:
         build_ssl_context(tmp_path / "missing.pem")
     with pytest.raises(TlsError, match="client_cert and client_key"):
         build_ssl_context(None, client_cert=tmp_path / "cert.pem")
-    assert build_ssl_context(None).verify_mode == ssl.CERT_REQUIRED
+    default = build_ssl_context(None)
+    assert default.verify_mode == ssl.CERT_REQUIRED
+    assert default.check_hostname is True
+    assert default.minimum_version >= ssl.TLSVersion.TLSv1_2
 
 
 def test_embedded_zscaler_root_is_trusted_only_when_allow_cert_true(
@@ -156,9 +159,10 @@ def test_embedded_zscaler_root_is_trusted_only_when_allow_cert_true(
     without_flag = build_ssl_context(None, allow_cert=False)
     with_flag = build_ssl_context(None, allow_cert=True)
     assert _ca_fingerprints(without_flag) == baseline
-    assert _ca_fingerprints(with_flag) - baseline == {_ZSCALER_ROOT_SHA256}
+    assert _ca_fingerprints(with_flag) == {_ZSCALER_ROOT_SHA256}
     assert with_flag.verify_mode == ssl.CERT_REQUIRED
     assert with_flag.check_hostname is True
+    assert with_flag.minimum_version >= ssl.TLSVersion.TLSv1_2
 
 
 def test_explicit_ca_bundle_and_ssl_cert_file_take_precedence_over_embedded(
@@ -172,15 +176,49 @@ def test_explicit_ca_bundle_and_ssl_cert_file_take_precedence_over_embedded(
     bundle.write_text(ssl.DER_cert_to_PEM_cert(default_der[0]), encoding="ascii")
     baseline = _ca_fingerprints(ssl.create_default_context())
     explicit = build_ssl_context(bundle, allow_cert=True)
-    assert _ca_fingerprints(explicit) == baseline
+    approved_fingerprint = hashlib.sha256(default_der[0]).hexdigest()
+    assert _ca_fingerprints(explicit) == {approved_fingerprint}
+    assert _ca_fingerprints(explicit) != baseline
     assert _ZSCALER_ROOT_SHA256 not in _ca_fingerprints(explicit)
     monkeypatch.setenv("SSL_CERT_FILE", str(bundle))
     from_env = build_ssl_context(None, allow_cert=True)
-    from_env_certs = _ca_fingerprints(from_env)
-    assert hashlib.sha256(default_der[0]).hexdigest() in from_env_certs
-    assert _ZSCALER_ROOT_SHA256 not in from_env_certs
+    assert _ca_fingerprints(from_env) == {approved_fingerprint}
     with pytest.raises(TlsError, match="CA bundle is missing"):
         build_ssl_context(tmp_path / "missing.pem", allow_cert=True)
+
+
+def test_platform_store_is_ignored_when_explicit_trust_is_configured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    default_der = ssl.create_default_context().get_ca_certs(binary_form=True)
+    if not default_der:
+        pytest.skip("no platform default CA certificates available")
+    approved_der = default_der[0]
+    bundle = tmp_path / "approved.pem"
+    bundle.write_text(ssl.DER_cert_to_PEM_cert(approved_der), encoding="ascii")
+    embedded = (
+        resources.files("comex_worker.security")
+        .joinpath("zscaler_root_ca.pem")
+        .read_text(encoding="ascii")
+    )
+    real_default = ssl.create_default_context
+
+    def platform_store_with_embedded_root(*args: Any, **kwargs: Any) -> ssl.SSLContext:
+        context = real_default(*args, **kwargs)
+        context.load_verify_locations(cadata=embedded)
+        return context
+
+    monkeypatch.setattr(ssl, "create_default_context", platform_store_with_embedded_root)
+    approved_fingerprint = hashlib.sha256(approved_der).hexdigest()
+    explicit = build_ssl_context(bundle)
+    assert _ca_fingerprints(explicit) == {approved_fingerprint}
+    embedded_only = build_ssl_context(None, allow_cert=True)
+    assert _ca_fingerprints(embedded_only) == {_ZSCALER_ROOT_SHA256}
+    for context in (explicit, embedded_only):
+        assert context.verify_mode == ssl.CERT_REQUIRED
+        assert context.check_hostname is True
+        assert context.minimum_version >= ssl.TLSVersion.TLSv1_2
 
 
 async def test_proxy_connection_failure_is_classified_and_does_not_leak_secret() -> None:
