@@ -9,9 +9,10 @@ import pytest
 import yaml
 
 from comex_worker.core.config import load_config
+from comex_worker.core.errors import AuthorizationError
 from comex_worker.plugin_api import PluginError
 from comex_worker.plugins.runtime import RuntimeAdapter
-from comex_worker.tasks.sql_engine import artifact_id_for
+from comex_worker.tasks.sql_engine import artifact_id_for, authorize_destination
 from tests.helpers import write_project
 from tests.unit.test_plugin_install import WORKER_UUID
 
@@ -42,6 +43,10 @@ def _runtime(adapter: RuntimeAdapter) -> Any:
 def _unrelated_destination(raw: dict[str, Any]) -> None:
     raw["resources"]["other-resource"] = copy.deepcopy(raw["resources"]["demo-sales"])
     raw["storage"]["destinations"][0]["allowed_resources"] = ["other-resource"]
+
+
+def _wildcard_destination(raw: dict[str, Any]) -> None:
+    raw["storage"]["destinations"][0]["allowed_resources"] = ["*"]
 
 
 def _restricted(**policy: Any) -> Any:
@@ -296,6 +301,73 @@ def test_sql_extract_rejects_invalid_destination_format_and_compression(
             assert excinfo.value.code == code
 
         asyncio.run(scenario())
+
+
+def test_wildcard_allowed_resources_authorize_destination_configured_only(tmp_path: Path) -> None:
+    config = load_config(write_project(tmp_path, mutate=_wildcard_destination))
+    destination = authorize_destination(
+        config,
+        destination_id="local-artifacts",
+        resource_id="demo-sales",
+        format_name="csv",
+    )
+    assert destination.allowed_resources == ["*"]
+    with pytest.raises(AuthorizationError):
+        authorize_destination(
+            config,
+            destination_id="local-artifacts",
+            resource_id="ghost-resource",
+            format_name="csv",
+        )
+    with pytest.raises(AuthorizationError):
+        authorize_destination(
+            config,
+            destination_id="local-artifacts",
+            resource_id="demo-sales",
+            format_name="json",
+        )
+
+
+def test_wildcard_allowed_resources_still_enforces_worker_binding(tmp_path: Path) -> None:
+    bound = _adapter(tmp_path / "bound", mutate=_wildcard_destination)
+
+    async def allowed() -> dict[str, Any]:
+        return await _runtime(bound).sql.extract(
+            task_type=EXTRACT_TASK,
+            idempotency_key="idem-wildcard-bound",
+            request_id="req-wildcard-bound",
+            resource_id="demo-sales",
+            destination_id="local-artifacts",
+            template_id=TEMPLATE_ID,
+            parameters={"territory": None},
+            output_format="jsonl",
+            compression="none",
+        )
+
+    assert asyncio.run(allowed())["resource_id"] == "demo-sales"
+
+    def unbound(raw: dict[str, Any]) -> None:
+        raw["storage"]["destinations"][0]["allowed_resources"] = ["*"]
+        raw["resources"]["other-resource"] = copy.deepcopy(raw["resources"]["demo-sales"])
+
+    adapter = _adapter(tmp_path / "unbound", mutate=unbound)
+
+    async def denied() -> None:
+        with pytest.raises(PluginError) as excinfo:
+            await _runtime(adapter).sql.extract(
+                task_type=EXTRACT_TASK,
+                idempotency_key="idem-wildcard-unbound",
+                request_id="req-wildcard-unbound",
+                resource_id="other-resource",
+                destination_id="local-artifacts",
+                template_id=TEMPLATE_ID,
+                parameters={"territory": None},
+                output_format="jsonl",
+                compression="none",
+            )
+        assert excinfo.value.code == "E_AUTHORIZATION"
+
+    asyncio.run(denied())
 
 
 def test_sql_extract_enforces_row_and_byte_limits_with_cleanup(tmp_path: Path) -> None:

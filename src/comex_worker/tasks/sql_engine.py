@@ -510,7 +510,8 @@ def authorize_destination(
     format_name: str,
 ) -> StorageDestinationConfig:
     destination = config.destination(destination_id)
-    if resource_id not in destination.allowed_resources:
+    wildcard = "*" in destination.allowed_resources and resource_id in config.resources
+    if resource_id not in destination.allowed_resources and not wildcard:
         raise AuthorizationError("Storage destination is not authorized for this resource")
     if format_name not in destination.allowed_formats:
         raise AuthorizationError("Output format is not allowed for this storage destination")

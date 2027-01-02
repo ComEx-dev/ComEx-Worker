@@ -224,8 +224,9 @@ watermark=None, limits=None) -> dict`
   `idempotency_key` determine the deterministic artifact ID (`artifact_id_for`);
   use the owning task type (for example `comex.sql.extract`) and the current
   `runtime.context.idempotency_key`.
-- The destination must list the queried resource in `allowed_resources` and the
-  requested `output_format` in `allowed_formats`; format/compression
+- The destination must list the queried resource in `allowed_resources` (or `*`,
+  which matches any configured resource) and the requested `output_format` in
+  `allowed_formats`; format/compression
   combinations are validated. `watermark` is a template watermark range
   (`since`/`until`) and the manifest watermark records its observed
   `max_value`. Limits use the non-inline policy limits and template limits.
@@ -286,6 +287,9 @@ compression="none", expires_in_seconds=None, limits=None) -> dict`
 `describe(destination_id: str) -> dict` returns `id`, `type`,
 `allowed_resources`, `allowed_formats`, `default_ttl_seconds`,
 `max_ttl_seconds`, `max_object_bytes` (no credentials or endpoint URLs).
+`allowed_resources` returns the configured entries unchanged, including `*`,
+which authorizes any resource configured in `resources` without changing the
+worker resource/policy binding.
 
 `await write_bytes(destination_id, object_key, data: bytes, *, format_name="jsonl", sha256=None) -> str`
 

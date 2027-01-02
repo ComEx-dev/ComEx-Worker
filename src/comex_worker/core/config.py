@@ -746,7 +746,7 @@ class StorageDestinationConfig(BaseModel):
         if len(set(value)) != len(value):
             raise ValueError("allowed_resources contains duplicates")
         for entry in value:
-            if not _ID_RE.fullmatch(entry):
+            if entry != "*" and not _ID_RE.fullmatch(entry):
                 raise ValueError(f"invalid storage resource id {entry!r}")
         return value
 
@@ -939,7 +939,7 @@ class AppConfig(BaseModel):
                 raise ValueError("synthetic resources are only allowed in development")
         for destination in self.storage.destinations:
             for resource_id in destination.allowed_resources:
-                if resource_id not in self.resources:
+                if resource_id != "*" and resource_id not in self.resources:
                     raise ValueError(
                         f"storage destination {destination.id!r} allows unknown resource {resource_id!r}"
                     )

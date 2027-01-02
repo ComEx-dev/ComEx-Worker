@@ -512,3 +512,24 @@ def test_worker_management_production_requires_canonical_endpoint(tmp_path: Path
     assert load_config(_write_raw(tmp_path, local)).worker_management_base_url == (
         "http://127.0.0.1:9443/api/worker/v1"
     )
+
+
+def test_storage_destination_wildcard_allowed_resources_loads(tmp_path: Path) -> None:
+    raw = dev_config(tmp_path)
+    raw["storage"]["destinations"][0]["allowed_resources"] = ["*"]
+    config = load_config(_write_raw(tmp_path, raw))
+    destination = config.storage.destinations[0]
+    assert destination.allowed_resources == ["*"]
+
+
+@pytest.mark.parametrize(
+    "allowed_resources",
+    [["sales-*"], ["foo*"], ["*", "*"], ["*", "ghost-resource"]],
+)
+def test_storage_destination_wildcard_allowed_resources_rejects_invalid_entries(
+    tmp_path: Path, allowed_resources: list[str]
+) -> None:
+    raw = dev_config(tmp_path)
+    raw["storage"]["destinations"][0]["allowed_resources"] = allowed_resources
+    with pytest.raises(ConfigError):
+        load_config(_write_raw(tmp_path, raw))
