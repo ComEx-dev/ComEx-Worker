@@ -101,6 +101,33 @@ def test_mutation_resource_mismatch_fails_closed() -> None:
         )
 
 
+def test_wildcard_allowlists_mutation_obeys_allowed_schema_and_system_denial() -> None:
+    schema_scoped = policy(allowed_schemas=["sales"], allowed_tables=["*"])
+    plan = build_mutation_plan(
+        request("update", table="sales.orders"),
+        operation="update",
+        policy=schema_scoped,
+        policy_id="write-policy",
+    )
+    assert plan.table == "sales.orders"
+    for table in ("dbo.orders", "sys.objects", "INFORMATION_SCHEMA.TABLES"):
+        with pytest.raises(SqlPolicyError, match="Table is not authorized"):
+            build_mutation_plan(
+                request("update", table=table),
+                operation="update",
+                policy=schema_scoped,
+                policy_id="write-policy",
+            )
+    any_schema = policy(allowed_schemas=["*"], allowed_tables=["*"])
+    with pytest.raises(SqlPolicyError, match="Table is not authorized"):
+        build_mutation_plan(
+            request("update", table="sys.objects"),
+            operation="update",
+            policy=any_schema,
+            policy_id="write-policy",
+        )
+
+
 @pytest.mark.parametrize(
     "table",
     [

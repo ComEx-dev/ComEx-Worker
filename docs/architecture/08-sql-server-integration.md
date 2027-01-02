@@ -135,6 +135,14 @@ Server"`, `server`, `port: 1433`, `database`, `authentication: integrated|sql`,
    match). Comments parsed as comments and cannot change the AST; no parameter
    binding in this mode. [V]
 
+Whole-entry `*` is accepted in `allowed_schemas`, `allowed_tables`,
+`allowed_views` and `allowed_functions`. It means any non-system schema,
+any schema-qualified table/view in an allowed schema, and any function other
+than the hard-denied set (`HARD_DENIED_FUNCTIONS`); system catalogs
+(`sys`, `information_schema`) stay denied. Exact entries keep their literal
+case-sensitive semantics, and prefix globs such as `*x` or `dbo.*` are
+rejected by config validation. [V]
+
 Function allowlist defaults conservative: `count`, `sum`, `avg`, `min`, `max`,
 `cast`, `coalesce`, `isnull`, `dateadd`, `datediff`, `getdate`, string/date/
 window helpers, `iif`; unknown functions rejected unless policy adds them. [V]

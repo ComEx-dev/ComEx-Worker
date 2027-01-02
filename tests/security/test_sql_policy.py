@@ -156,3 +156,67 @@ def test_wildcard_allowed_templates_policy_validation() -> None:
     assert validate_sql_policy("SELECT id FROM sales.Orders", policy).tables == ("sales.Orders",)
     with pytest.raises(SqlPolicyError):
         validate_sql_policy("SELECT id FROM sales.Other", policy)
+
+
+def test_wildcard_allowlists_allow_any_non_system_object_and_function() -> None:
+    wildcard = SQLPolicyConfig(
+        resource_id="res",
+        allowed_schemas=["*"],
+        allowed_tables=["*"],
+        allowed_views=["*"],
+        allowed_functions=["*"],
+        allowed_templates=["t1"],
+        allow_restricted_sql=True,
+    )
+    info = validate_sql_policy("SELECT UPPER(name) FROM dbo.Orders", wildcard)
+    assert info.tables == ("dbo.Orders",)
+    assert info.functions == ("upper",)
+    assert validate_sql_policy("SELECT * FROM sales.OpenOrders v", wildcard).tables == (
+        "sales.OpenOrders",
+    )
+    for sql in (
+        "SELECT name FROM sys.objects",
+        "SELECT name FROM INFORMATION_SCHEMA.TABLES",
+        "SELECT xp_cmdshell('whoami') FROM dbo.Orders",
+    ):
+        with pytest.raises(SqlPolicyError):
+            validate_sql_policy(sql, wildcard)
+
+
+def test_wildcard_allowlists_objects_still_require_allowed_schema() -> None:
+    policy = SQLPolicyConfig(
+        resource_id="res",
+        allowed_schemas=["sales"],
+        allowed_tables=["*"],
+        allowed_views=["*"],
+        allowed_functions=["*"],
+        allowed_templates=["t1"],
+        allow_restricted_sql=True,
+    )
+    assert validate_sql_policy("SELECT id FROM sales.Orders", policy).tables == ("sales.Orders",)
+    with pytest.raises(SqlPolicyError):
+        validate_sql_policy("SELECT id FROM dbo.Orders", policy)
+
+
+def test_wildcard_allowlists_functions_exclude_hard_denied_and_keep_exact_matching() -> None:
+    wildcard = SQLPolicyConfig(
+        resource_id="res",
+        allowed_schemas=["dbo"],
+        allowed_tables=["dbo.y"],
+        allowed_functions=["*"],
+        allowed_templates=["t1"],
+        allow_restricted_sql=True,
+    )
+    assert validate_sql_policy("SELECT UPPER(name) FROM dbo.y", wildcard).functions == ("upper",)
+    with pytest.raises(SqlPolicyError):
+        validate_sql_policy("SELECT xp_cmdshell('whoami') FROM dbo.y", wildcard)
+    exact = SQLPolicyConfig(
+        resource_id="res",
+        allowed_schemas=["dbo"],
+        allowed_tables=["dbo.y"],
+        allowed_functions=["count"],
+        allowed_templates=["t1"],
+        allow_restricted_sql=True,
+    )
+    with pytest.raises(SqlPolicyError):
+        validate_sql_policy("SELECT UPPER(name) FROM dbo.y", exact)

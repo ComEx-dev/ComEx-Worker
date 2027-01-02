@@ -263,7 +263,8 @@ compression="none", expires_in_seconds=None, limits=None) -> dict`
 
 - `operation` is `update`, `upsert` or `delete`. `resource_id` must be enabled
   and authorized for the worker; `table` must be a `schema.name` listed in the
-  policy's `allowed_tables`. `key` is a non-empty column-to-scalar object for
+  policy's `allowed_tables` (or any non-system schema allowed by the policy
+  when `allowed_tables` contains the whole-entry wildcard `*`). `key` is a non-empty column-to-scalar object for
   the `WHERE` (or MERGE match) predicate; `values` is the non-empty
   column-to-scalar payload required for `update`/`upsert` and forbidden for
   `delete`. Column identifiers are restricted to SQL identifiers and all values

@@ -581,7 +581,7 @@ class SQLPolicyConfig(BaseModel):
         if len(set(value)) != len(value):
             raise ValueError("allowed_schemas contains duplicates")
         for schema in value:
-            if not _IDENT_RE.fullmatch(schema):
+            if schema != "*" and not _IDENT_RE.fullmatch(schema):
                 raise ValueError(f"invalid schema name {schema!r}")
         return value
 
@@ -591,7 +591,7 @@ class SQLPolicyConfig(BaseModel):
         if len(set(value)) != len(value):
             raise ValueError("allowed table/view list contains duplicates")
         for table in value:
-            if not validate_schema_table(table):
+            if table != "*" and not validate_schema_table(table):
                 raise ValueError(f"invalid table/view name {table!r}; expected schema.name")
         return value
 
@@ -611,7 +611,7 @@ class SQLPolicyConfig(BaseModel):
         normalized: list[str] = []
         for entry in value:
             name = entry.strip().lower()
-            if not _IDENT_RE.fullmatch(name):
+            if name != "*" and not _IDENT_RE.fullmatch(name):
                 raise ValueError(f"invalid function name {entry!r}")
             if name in HARD_DENIED_FUNCTIONS:
                 raise ValueError(f"function {name!r} cannot be allowed")
@@ -622,9 +622,12 @@ class SQLPolicyConfig(BaseModel):
     @model_validator(mode="after")
     def validate_policy(self) -> SQLPolicyConfig:
         allowed_schema_set = set(self.allowed_schemas)
+        schema_wildcard = "*" in allowed_schema_set
         for table in [*self.allowed_tables, *self.allowed_views]:
+            if table == "*":
+                continue
             schema = table.split(".", 1)[0]
-            if schema not in allowed_schema_set:
+            if schema not in allowed_schema_set and not schema_wildcard:
                 raise ValueError(f"table {table!r} uses schema not in allowed_schemas")
             if schema in {"sys", "information_schema"}:
                 raise ValueError("system schemas cannot be allowed")

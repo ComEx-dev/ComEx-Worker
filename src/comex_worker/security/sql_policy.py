@@ -118,7 +118,9 @@ def validate_sql_policy(sql: str, policy: SQLPolicyConfig) -> ValidatedSQL:
         full_name = f"{schema}.{name}"
         if schema in SYSTEM_SCHEMAS or schema.lower() in SYSTEM_SCHEMAS:
             raise SqlPolicyError("System catalog access is not allowed")
-        if schema not in allowed_schemas or full_name not in allowed_objects:
+        schema_allowed = schema in allowed_schemas or "*" in allowed_schemas
+        object_allowed = full_name in allowed_objects or "*" in allowed_objects
+        if not schema_allowed or not object_allowed:
             raise SqlPolicyError("Table or view access is not authorized by the SQL policy")
         if full_name not in tables:
             tables.append(full_name)
@@ -131,7 +133,9 @@ def validate_sql_policy(sql: str, policy: SQLPolicyConfig) -> ValidatedSQL:
         if isinstance(func, (exp.Binary, exp.Unary, exp.Predicate, exp.Connector, exp.Case)):
             continue
         name = _function_name(func)
-        if name in HARD_DENIED_FUNCTIONS or name not in allowed_functions:
+        if name in HARD_DENIED_FUNCTIONS or (
+            name not in allowed_functions and "*" not in allowed_functions
+        ):
             raise SqlPolicyError("A disallowed SQL function was referenced")
         if name not in functions:
             functions.append(name)

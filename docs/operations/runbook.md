@@ -41,6 +41,11 @@ or the Windows example. Key decisions:
   must list template IDs (or `id@version`), or the single entry `*` to allow any
   template bound to the policy's resource that passes SQL validation; template
   `policy_id` must match the worker's resource→policy binding.
+- SQL policy `allowed_schemas`, `allowed_tables`, `allowed_views` and
+  `allowed_functions` accept whole-entry `*` to allow any non-system schema,
+  any table/view in an allowed schema, or any function outside
+  `HARD_DENIED_FUNCTIONS`. System catalogs stay denied and prefix globs are
+  rejected; database grants remain the final boundary.
 - Host capacity: `len(workers) <= max_workers`, sum of effective worker
   concurrency `<= max_concurrent_tasks`, and sum of per-worker resource pool
   maxima `<= max_sql_connections`. Startup/scale revalidates persisted

@@ -5,6 +5,18 @@ a Changelog and the project uses semantic versioning.
 
 ## [Unreleased]
 
+### Added
+
+- Whole-entry `*` wildcards in three configuration allowlists: storage destination
+  `allowed_resources` (`*` matches any resource configured in `resources` without
+  changing worker resource/policy binding or `allowed_formats`), SQL policy
+  `allowed_templates` (`*` allows any template bound to the policy's resource and
+  policy id whose SQL passes validation), and SQL policy `allowed_schemas`,
+  `allowed_tables`, `allowed_views` and `allowed_functions` (`*` allows any
+  non-system schema, table/view in an allowed schema, or function outside
+  `HARD_DENIED_FUNCTIONS`; system catalogs stay denied). Prefix/suffix globs are
+  rejected and exact entries keep their literal semantics.
+
 ## [0.7.2] - 2027-01-02
 
 ### Added

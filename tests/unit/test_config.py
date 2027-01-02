@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 import yaml
 
-from comex_worker.core.config import config_to_public_dict, load_config
+from comex_worker.core.config import SQLPolicyConfig, config_to_public_dict, load_config
 from comex_worker.core.constants import (
     DEFAULT_INLINE_MAX_BYTES,
     MAX_INLINE_POLICY_BYTES,
@@ -550,3 +550,35 @@ def test_storage_destination_wildcard_allowed_resources_rejects_invalid_entries(
     raw["storage"]["destinations"][0]["allowed_resources"] = allowed_resources
     with pytest.raises(ConfigError):
         load_config(_write_raw(tmp_path, raw))
+
+
+def test_wildcard_allowlists_config_validation_and_binding(tmp_path: Path) -> None:
+    wildcard = SQLPolicyConfig(
+        resource_id="res",
+        allowed_schemas=["*"],
+        allowed_tables=["*"],
+        allowed_views=["*"],
+        allowed_functions=["*"],
+        allowed_templates=["t1"],
+        allow_restricted_sql=True,
+    )
+    assert wildcard.allowed_schemas == ["*"]
+    assert wildcard.allowed_tables == ["*"]
+    assert wildcard.allowed_functions == ["*"]
+    for bad in (
+        {"allowed_schemas": ["*x"]},
+        {"allowed_tables": ["*x"]},
+        {"allowed_views": ["dbo.*"]},
+        {"allowed_functions": ["*x"]},
+        {"allowed_schemas": ["*", "*"]},
+        {"allowed_tables": ["*", "*"]},
+        {"allowed_schemas": ["sales"], "allowed_tables": ["dbo.Orders"]},
+    ):
+        with pytest.raises(ValueError):
+            SQLPolicyConfig(resource_id="res", allowed_templates=["t1"], **bad)
+    with pytest.raises(ValueError, match="no SQL access mode"):
+        SQLPolicyConfig(resource_id="res", allowed_schemas=["*"], allowed_tables=["*"])
+    config = load_config(_write_raw(tmp_path, dev_config(tmp_path)))
+    worker_id = config.workers[0].id
+    with pytest.raises(ConfigError, match="not authorized for resource"):
+        config.policy_for(worker_id, "missing-resource")
