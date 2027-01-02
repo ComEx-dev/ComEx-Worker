@@ -5,6 +5,16 @@ a Changelog and the project uses semantic versioning.
 
 ## [Unreleased]
 
+## [0.7.1] - 2027-01-02
+
+### Fixed
+
+- Plugin install, update, clone and push now apply configured
+  `conductor.ca_bundle`/`conductor.allow_cert` trust and proxy/`trust_env`
+  settings to GitHub API calls. This fixes Windows `E_NETWORK` failures when a
+  corporate TLS proxy intercepts `api.github.com` and plain `httpx` defaults do
+  not trust its certificate chain.
+
 ## [0.7.0] - 2027-01-02
 
 ### Added

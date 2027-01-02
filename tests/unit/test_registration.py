@@ -226,7 +226,7 @@ def test_enrollment_request_reports_package_version_and_pinned_contract(
     config_path, _credential_path = project_config(tmp_path)
     config = load_config(config_path)
     request = build_enrollment_request(config)
-    assert request.worker_version == VERSION == "0.7.0"
+    assert request.worker_version == VERSION == "0.7.1"
     assert CONTRACT_VERSION == "1.0.0"
 
 
