@@ -7,6 +7,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, NoReturn
 
+from comex_worker.core.config import AppConfig
 from comex_worker.core.errors import (
     AuthenticationError,
     ConfigError,
@@ -106,10 +107,12 @@ def _restore_destination(target: Path, created: bool) -> None:
                 child.unlink()
 
 
-def clone_plugin(repo: str, dest: str | None = None) -> dict[str, Any]:
+def clone_plugin(
+    repo: str, dest: str | None = None, config: AppConfig | None = None
+) -> dict[str, Any]:
     owner, name = plugin_reference_parts(repo)
     _require_git()
-    repository, commit = resolve_plugin_repository(owner, name)
+    repository, commit = resolve_plugin_repository(owner, name, config=config)
     repo_name = repository["name"]
     if not repo_name.startswith(_PLUGIN_NAME_PREFIX) or len(repo_name) <= len(_PLUGIN_NAME_PREFIX):
         raise RequestValidationError(

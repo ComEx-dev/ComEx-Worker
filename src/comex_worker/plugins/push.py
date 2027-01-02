@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from comex_worker.core.config import AppConfig
 from comex_worker.core.errors import (
     AuthenticationError,
     ConfigError,
@@ -340,7 +341,9 @@ def _push_if_needed(
     return True
 
 
-def push_plugin(path: Path, *, message: str | None = None) -> dict[str, Any]:
+def push_plugin(
+    path: Path, *, message: str | None = None, config: AppConfig | None = None
+) -> dict[str, Any]:
     validation = validate_plugin_project(path)
     root = Path(validation["path"])
     repo = validation["repo"]
@@ -348,11 +351,8 @@ def push_plugin(path: Path, *, message: str | None = None) -> dict[str, Any]:
     owner, name = repo.split("/", 1)
     _require_git()
     _resolve_local_repo(root)
-    with httpx.Client(
-        base_url=_api_base_url(),
-        headers=_github_headers(),
-        follow_redirects=True,
-        timeout=30.0,
+    with plugin_install.github_api_client(
+        config, base_url=_api_base_url(), headers=_github_headers()
     ) as client:
         existing_branch = _resolve_existing_repository(client, owner, name)
         created_remote = existing_branch is None

@@ -37,6 +37,7 @@ from comex_worker.core.errors import (
     WorkerRuntimeError,
 )
 from comex_worker.plugins.scaffold import parse_repo, plugin_id_for_repo
+from comex_worker.security.tls import build_ssl_context
 
 GITHUB_API_URL = "https://api.github.com"
 DEFAULT_PLUGIN_ORG = "ComEx-dev"
@@ -71,6 +72,11 @@ _TASK_PROBE_SCRIPT = (
     "]\n"
     "print('__COMEX_PLUGIN_TASKS__' + json.dumps(records))\n"
 )
+_GITHUB_HEADERS = {
+    "Accept": "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+    "User-Agent": "comex-worker",
+}
 
 
 def plugin_reference_parts(reference: str) -> tuple[str, str]:
@@ -94,6 +100,31 @@ def _github_get(client: httpx.Client, path: str) -> httpx.Response:
     if response.status_code >= 400:
         raise NetworkError(f"GitHub API request failed with status {response.status_code}")
     return response
+
+
+def github_api_client(
+    config: AppConfig | None,
+    *,
+    base_url: str,
+    headers: dict[str, str],
+) -> httpx.Client:
+    kwargs: dict[str, Any] = {
+        "base_url": base_url,
+        "headers": headers,
+        "follow_redirects": True,
+        "timeout": 30.0,
+    }
+    if config is not None:
+        conductor = config.conductor
+        if base_url.startswith("https://"):
+            kwargs["verify"] = build_ssl_context(
+                conductor.ca_bundle,
+                allow_cert=conductor.allow_cert,
+            )
+        if conductor.proxy is not None:
+            kwargs["proxy"] = conductor.proxy
+        kwargs["trust_env"] = conductor.trust_env
+    return httpx.Client(**kwargs)
 
 
 def _github_json(response: httpx.Response) -> Any:
@@ -148,19 +179,9 @@ def _fetch_archive(client: httpx.Client, repository: dict[str, str], commit: str
     return response.content
 
 
-def _fetch_plugin(owner: str, name: str) -> tuple[dict[str, str], str, bytes]:
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "comex-worker",
-    }
+def _fetch_plugin(owner: str, name: str, config: AppConfig) -> tuple[dict[str, str], str, bytes]:
     try:
-        with httpx.Client(
-            base_url=GITHUB_API_URL,
-            headers=headers,
-            follow_redirects=True,
-            timeout=30.0,
-        ) as client:
+        with github_api_client(config, base_url=GITHUB_API_URL, headers=_GITHUB_HEADERS) as client:
             repository = _resolve_repository(client, owner, name)
             commit = _fetch_commit(client, repository)
             archive = _fetch_archive(client, repository, commit)
@@ -169,19 +190,11 @@ def _fetch_plugin(owner: str, name: str) -> tuple[dict[str, str], str, bytes]:
     return repository, commit, archive
 
 
-def resolve_plugin_repository(owner: str, name: str) -> tuple[dict[str, str], str]:
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "comex-worker",
-    }
+def resolve_plugin_repository(
+    owner: str, name: str, config: AppConfig | None = None
+) -> tuple[dict[str, str], str]:
     try:
-        with httpx.Client(
-            base_url=GITHUB_API_URL,
-            headers=headers,
-            follow_redirects=True,
-            timeout=30.0,
-        ) as client:
+        with github_api_client(config, base_url=GITHUB_API_URL, headers=_GITHUB_HEADERS) as client:
             repository = _resolve_repository(client, owner, name)
             commit = _fetch_commit(client, repository)
     except httpx.HTTPError as exc:
@@ -787,7 +800,7 @@ def install_plugin(
     owner, name = plugin_reference_parts(reference)
     with tempfile.TemporaryDirectory(prefix="comex-plugin-") as temporary:
         destination = Path(temporary)
-        repository, commit, archive = _fetch_plugin(owner, name)
+        repository, commit, archive = _fetch_plugin(owner, name, config)
         root = _extract_archive(archive, destination)
         plugin_id = plugin_id_for_repo(repository["name"])
         manifest = _validate_plugin_candidate(root, plugin_id, repository)
@@ -842,7 +855,7 @@ def update_plugin(plugin_id: str, config_path: Path) -> dict[str, Any]:
         raise ConfigError(repo_error) from exc
     with tempfile.TemporaryDirectory(prefix="comex-plugin-") as temporary:
         destination = Path(temporary)
-        repository, commit, archive = _fetch_plugin(owner, name)
+        repository, commit, archive = _fetch_plugin(owner, name, config)
         root = _extract_archive(archive, destination)
         manifest = _validate_plugin_candidate(root, plugin_id, repository)
         new_task_types = manifest["task_types"]

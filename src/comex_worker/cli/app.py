@@ -198,7 +198,11 @@ def plugin_clone(
 ) -> None:
     """Clone a published plugin repository into a local workspace."""
     with error_boundary(ctx):
-        result = clone_plugin(repo, dest)
+        config_path = state_from(ctx).config_path
+        config = (
+            load_config(config_path, validate_task_types=False) if config_path.exists() else None
+        )
+        result = clone_plugin(repo, dest, config=config)
 
         def render(data: dict[str, Any]) -> None:
             Console().print(f"Cloned plugin {data['repo']} into {data['path']}")
@@ -349,7 +353,11 @@ def plugin_push(
 ) -> None:
     """Validate, commit, and push a plugin project to its public GitHub repository."""
     with error_boundary(ctx):
-        result = push_plugin(Path(path), message=message)
+        config_path = state_from(ctx).config_path
+        config = (
+            load_config(config_path, validate_task_types=False) if config_path.exists() else None
+        )
+        result = push_plugin(Path(path), message=message, config=config)
 
         def render(data: dict[str, Any]) -> None:
             short = data["commit"][:7]

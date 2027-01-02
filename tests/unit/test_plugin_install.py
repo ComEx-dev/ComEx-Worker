@@ -4,6 +4,7 @@ import asyncio
 import copy
 import io
 import json
+import ssl
 import threading
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,6 +18,7 @@ from typer.testing import CliRunner
 
 from comex_worker.cli.app import app
 from comex_worker.core.config import load_config
+from comex_worker.core.errors import NetworkError
 from comex_worker.core.identity import load_or_create_host_identity
 from comex_worker.plugins import install as plugin_install_module
 from comex_worker.registry.store import Registry
@@ -317,6 +319,65 @@ def _api_key_config(
             mutate(raw)
 
     return write_project(tmp_path, conductor_url=conductor_url, mutate=api_mutate)
+
+
+def test_github_api_client_uses_configured_corporate_tls(tmp_path: Path, monkeypatch: Any) -> None:
+    config_path = write_project(
+        tmp_path,
+        mutate=lambda raw: raw["conductor"].update({"allow_cert": True}),
+    )
+    config = load_config(config_path)
+    captured: dict[str, Any] = {}
+
+    def fake_build_ssl_context(
+        ca_bundle: Any,
+        *,
+        allow_cert: bool = False,
+        client_cert: Any = None,
+        client_key: Any = None,
+    ) -> ssl.SSLContext:
+        captured.update(
+            {
+                "ca_bundle": ca_bundle,
+                "allow_cert": allow_cert,
+                "client_cert": client_cert,
+                "client_key": client_key,
+            }
+        )
+        return ssl.create_default_context()
+
+    monkeypatch.setattr(plugin_install_module, "build_ssl_context", fake_build_ssl_context)
+    with plugin_install_module.github_api_client(
+        config,
+        base_url="https://api.github.com",
+        headers={},
+    ) as client:
+        assert client.base_url.host == "api.github.com"
+    assert captured == {
+        "ca_bundle": None,
+        "allow_cert": True,
+        "client_cert": None,
+        "client_key": None,
+    }
+
+
+def test_install_passes_configured_conductor_to_github_api(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    config_path = write_project(
+        tmp_path,
+        mutate=lambda raw: raw["conductor"].update({"allow_cert": True}),
+    )
+    captured: dict[str, Any] = {}
+
+    def fake_fetch(owner: str, name: str, config: Any) -> Any:
+        captured.update({"owner": owner, "name": name, "allow_cert": config.conductor.allow_cert})
+        raise NetworkError("stop")
+
+    monkeypatch.setattr(plugin_install_module, "_fetch_plugin", fake_fetch)
+    with pytest.raises(NetworkError, match="stop"):
+        plugin_install_module.install_plugin(REPO, config_path)
+    assert captured == {"owner": "ComEx-dev", "name": "CW.Plugin.HelloWorld", "allow_cert": True}
 
 
 @pytest.mark.parametrize(
