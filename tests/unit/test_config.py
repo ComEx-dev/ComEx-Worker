@@ -268,6 +268,23 @@ def test_template_loading_rejects_unlisted_template(tmp_path: Path) -> None:
         load_templates(queries, config.sql_policies)
 
 
+def test_wildcard_allowed_templates_config_loads_and_rejects_malformed(tmp_path: Path) -> None:
+    def allow_star(raw: dict[str, Any]) -> None:
+        raw["sql_policies"]["demo-read"]["allowed_templates"] = ["*"]
+
+    config = load_config(write_project(tmp_path / "star", mutate=allow_star))
+    queries = config.host.queries_dir
+    assert queries is not None
+    assert config.sql_policies["demo-read"].template_allowed("anything", 3)
+    assert "demo_sales_extract" in load_templates(queries, config.sql_policies).ids()
+
+    def allow_bad(raw: dict[str, Any]) -> None:
+        raw["sql_policies"]["demo-read"]["allowed_templates"] = ["*x"]
+
+    with pytest.raises(ConfigError, match="allowed_templates"):
+        load_config(write_project(tmp_path / "bad", mutate=allow_bad))
+
+
 def test_template_loading_rejects_undeclared_placeholder(tmp_path: Path) -> None:
     path = write_project(tmp_path)
     config = load_config(path)

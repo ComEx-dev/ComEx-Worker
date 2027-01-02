@@ -38,8 +38,9 @@ or the Windows example. Key decisions:
 - `host.id` can be left null; first start persists a UUID in
   `<state_dir>/host.json`. If set, it must match the persisted identity.
 - Workers list task types and a policy for every resource. `allowed_templates`
-  must explicitly list template IDs (or `id@version`); template `policy_id`
-  must match the worker's resource→policy binding.
+  must list template IDs (or `id@version`), or the single entry `*` to allow any
+  template bound to the policy's resource that passes SQL validation; template
+  `policy_id` must match the worker's resource→policy binding.
 - Host capacity: `len(workers) <= max_workers`, sum of effective worker
   concurrency `<= max_concurrent_tasks`, and sum of per-worker resource pool
   maxima `<= max_sql_connections`. Startup/scale revalidates persisted
