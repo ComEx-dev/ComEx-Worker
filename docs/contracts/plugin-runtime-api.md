@@ -132,7 +132,8 @@ result = await runtime.sql.query(
   `resource_id`, `template_id`, optional `template_version` (latest when
   omitted), `parameters`, and exactly one of `template_id` or `sql`.
 - The worker resolves the template for the resource's SQL policy, checks that
-  the policy lists it in `allowed_templates`, validates `parameters` against
+  the policy lists it in `allowed_templates` (or the policy entry is `*` and the
+  template's resource/policy match), validates `parameters` against
   the template's declared parameters, and renders the SQL with bound values.
   The plugin never renders SQL or reads template files. Unknown parameters,
   missing required parameters, or caller-supplied worker-managed pagination
@@ -195,7 +196,7 @@ parameters=None, sql=None, limits=None) -> dict`
   object; `limits` is an optional object with the same bounded fields as the
   task contract (`max_rows`, `max_bytes`, `timeout_seconds`, `batch_rows`).
 - Template access requires the template to match the worker's resource/policy
-  and be listed in the policy's `allowed_templates`; template parameters are
+  and be listed in the policy's `allowed_templates` (or `*`); template parameters are
   validated and rendered by the worker, and worker-managed pagination parameters
   cannot be set by the caller.
 - Restricted SQL is parsed and checked against the policy's allowed schemas,

@@ -142,7 +142,9 @@ window helpers, `iif`; unknown functions rejected unless policy adds them. [V]
 ### 8.3 SQL policies and limits
 
 `SQLPolicyConfig`: `resource_id`, `allowed_schemas` (min 1), `allowed_tables`,
-`allowed_views`, `allowed_templates`, `allow_restricted_sql` false,
+`allowed_views`, `allowed_templates` (literal `id`/`id@version` entries, or `*` to
+allow any template whose `resource_id`/`policy_id` match the policy and whose
+SQL passes validation), `allow_restricted_sql` false,
 `allow_procedures` false, `allowed_procedures` (typed params),
 `allowed_functions`, `max_rows` 100000, `max_bytes` 256 MiB, `timeout_seconds`
 60, `max_batch_rows` 5000, `inline_max_rows` 1000, `inline_max_bytes` 32 KiB

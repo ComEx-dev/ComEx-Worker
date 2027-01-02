@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
@@ -179,3 +181,69 @@ def test_latest_version_resolution() -> None:
     assert registry.resolve("t1", 1).version == 1
     with pytest.raises(Exception):
         registry.resolve("missing")
+
+
+def test_wildcard_allowed_templates_semantics_binding_and_load(tmp_path: Path) -> None:
+    from comex_worker.core.errors import ConfigError, SqlPolicyError
+    from comex_worker.security.templates import TemplateRegistry, load_template_file
+    from comex_worker.tasks.models import SqlQueryRequest
+    from comex_worker.tasks.sql_engine import build_sql_plan
+
+    template = _template(version=2)
+    pinned = SQLPolicyConfig(
+        resource_id="sales-db",
+        allowed_schemas=["sales"],
+        allowed_tables=["sales.Orders"],
+        allowed_templates=["monthly_sales@2"],
+    )
+    assert pinned.template_allowed("monthly_sales", 2)
+    assert not pinned.template_allowed("monthly_sales", 1)
+    assert not pinned.template_allowed("other", 2)
+    loose = SQLPolicyConfig(
+        resource_id="sales-db",
+        allowed_schemas=["sales"],
+        allowed_tables=["sales.Orders"],
+        allowed_templates=["monthly_sales"],
+    )
+    assert loose.template_allowed("monthly_sales", 1)
+    assert loose.template_allowed("monthly_sales", 99)
+    assert not loose.template_allowed("other", 1)
+    wildcard = SQLPolicyConfig(
+        resource_id="sales-db",
+        allowed_schemas=["sales"],
+        allowed_tables=["sales.Orders"],
+        allowed_templates=["*"],
+    )
+    assert wildcard.template_allowed("anything", 7)
+    template.validate_sql(wildcard)
+
+    registry = TemplateRegistry([template])
+    request = SqlQueryRequest(
+        request_id="req-1",
+        resource_id="sales-db",
+        template_id="monthly_sales",
+        parameters={"since": "2026-01-01T00:00:00Z"},
+    )
+    plan = build_sql_plan(request, policy=wildcard, policy_id="sales-read", templates=registry)
+    assert plan.template is template
+    other_resource = wildcard.model_copy(
+        update={"resource_id": "other-db", "allowed_schemas": ["sales"]}
+    )
+    with pytest.raises(SqlPolicyError):
+        build_sql_plan(request, policy=other_resource, policy_id="sales-read", templates=registry)
+    with pytest.raises(SqlPolicyError):
+        build_sql_plan(request, policy=wildcard, policy_id="other-policy", templates=registry)
+
+    bad = QueryTemplate.model_validate(
+        {
+            "id": "monthly_sales",
+            "version": 3,
+            "resource_id": "sales-db",
+            "policy_id": "sales-read",
+            "sql": "SELECT id FROM sales.Secret",
+        }
+    )
+    bad_path = tmp_path / "bad.yaml"
+    bad_path.write_text(bad.model_dump_json(), encoding="utf-8")
+    with pytest.raises(ConfigError, match="violates SQL policy"):
+        load_template_file(bad_path, {"sales-read": wildcard})

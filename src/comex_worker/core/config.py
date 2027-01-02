@@ -44,7 +44,7 @@ _HOST_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$")
 _HOSTNAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$")
 _TASK_TYPE_RE = re.compile(r"^[a-z][a-z0-9_.]{0,63}$")
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-_TEMPLATE_ALLOW_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,127}(@[1-9][0-9]{0,5})?$")
+_TEMPLATE_ALLOW_RE = re.compile(r"^(\*|[a-z0-9][a-z0-9._-]{1,127}(@[1-9][0-9]{0,5})?)$")
 _PROC_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_$#@]{0,127}\.[A-Za-z_][A-Za-z0-9_$#@]{0,127}$")
 _SECRET_REF_RE = re.compile(r"^(env|file|systemd|dpapi):\S+$|^wm:[a-z][a-z0-9_-]{0,63}$")
 _CREDENTIAL_REF_RE = re.compile(r"^(credential|file|systemd|dpapi):\S+$")
@@ -647,7 +647,8 @@ class SQLPolicyConfig(BaseModel):
 
     def template_allowed(self, template_id: str, version: int) -> bool:
         return (
-            template_id in self.allowed_templates
+            "*" in self.allowed_templates
+            or template_id in self.allowed_templates
             or f"{template_id}@{version}" in self.allowed_templates
         )
 

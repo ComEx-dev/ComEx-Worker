@@ -135,3 +135,24 @@ def test_policy_sql_can_be_disabled_for_restricted_mode() -> None:
     assert strict_policy.allow_restricted_sql is False
     # SQL policy validator itself checks statement-level policy; mode gating happens in SQL plan.
     assert validate_sql_policy("SELECT id FROM dbo.y", strict_policy).tables == ("dbo.y",)
+
+
+def test_wildcard_allowed_templates_policy_validation() -> None:
+    policy = SQLPolicyConfig(
+        resource_id="sales-db",
+        allowed_schemas=["sales"],
+        allowed_tables=["sales.Orders"],
+        allowed_templates=["*"],
+    )
+    assert policy.template_allowed("anything", 7)
+    assert policy.template_allowed("monthly_sales", 1)
+    for bad in (["*x"], ["*"] * 2, ["**"], [""]):
+        with pytest.raises(ValueError):
+            SQLPolicyConfig(
+                resource_id="sales-db",
+                allowed_schemas=["dbo"],
+                allowed_templates=bad,
+            )
+    assert validate_sql_policy("SELECT id FROM sales.Orders", policy).tables == ("sales.Orders",)
+    with pytest.raises(SqlPolicyError):
+        validate_sql_policy("SELECT id FROM sales.Other", policy)
