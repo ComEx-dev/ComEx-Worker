@@ -10,6 +10,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from comex_worker.core.config import SQLPolicyConfig
+from comex_worker.core.constants import SYSTEM_SCHEMAS
 from comex_worker.core.errors import RequestValidationError, SqlPolicyError
 from comex_worker.core.parameters import validate_schema_table, validate_sql_identifier
 
@@ -100,7 +101,13 @@ def build_mutation_plan(
     if not permissions[operation]:
         raise SqlPolicyError(f"SQL {operation} is disabled by the worker's SQL policy")
     table = request.table
-    if table not in policy.allowed_tables:
+    schema = table.split(".", 1)[0]
+    table_allowed = table in policy.allowed_tables or (
+        "*" in policy.allowed_tables
+        and schema.lower() not in SYSTEM_SCHEMAS
+        and (schema in policy.allowed_schemas or "*" in policy.allowed_schemas)
+    )
+    if not table_allowed:
         raise SqlPolicyError("Table is not authorized for mutation by the SQL policy")
     key = request.key
     values = request.values
@@ -109,7 +116,7 @@ def build_mutation_plan(
         if key[column] is None:
             raise RequestValidationError("key values must not be null")
         _validate_scalar(key[column], "key value")
-    schema, name = table.split(".", 1)
+    name = table.split(".", 1)[1]
     table_sql = f"[{schema}].[{name}]"
     if operation == "delete":
         if values is not None:
