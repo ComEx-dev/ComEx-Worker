@@ -260,11 +260,14 @@ def _configure_git(
 ) -> Path:
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
+    remote_url = remote_root.resolve().as_uri().rstrip("/") + "/"
     lines = [
-        f'[url "file://{remote_root}/"]',
+        f'[url "{remote_url}"]',
         "\tinsteadOf = https://github.com/",
         "\tinsteadOf = git@github.com:",
         "\tinsteadOf = ssh://git@github.com/",
+        "[core]",
+        "\tautocrlf = false",
     ]
     if identity:
         lines.extend(["[user]", "\tname = Test User", "\temail = test@example.com"])
@@ -370,6 +373,7 @@ def _existing_project(
     identity: bool = True,
 ) -> tuple[Path, Path, Path]:
     remote_root = tmp_path / "remotes"
+    _configure_git(tmp_path, monkeypatch, remote_root, identity=identity)
     root = _write_plugin(tmp_path / "plugin")
     _git(root, "init", "-b", local_branch)
     _git(root, "add", "-A")
@@ -377,7 +381,6 @@ def _existing_project(
     bare = _create_bare(remote_root, OWNER, REPO_NAME, remote_branch)
     if seed_remote:
         _git(root, "push", str(bare), f"HEAD:{remote_branch}")
-    _configure_git(tmp_path, monkeypatch, remote_root, identity=identity)
     return root, bare, remote_root
 
 
@@ -385,6 +388,7 @@ def test_plugin_push_existing_repo_commits_and_pushes_to_default_branch(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
     remote_root = tmp_path / "remotes"
+    _configure_git(tmp_path, monkeypatch, remote_root)
     root = _write_plugin(tmp_path / "plugin")
     _git(root, "init", "-b", "dev")
     (remote_root / OWNER).mkdir(parents=True)
@@ -393,7 +397,6 @@ def test_plugin_push_existing_repo_commits_and_pushes_to_default_branch(
     _git(root, "commit", "-m", "Initial plugin cw.plugin.helloworld", identity=True)
     _git(root, "push", str(bare), "HEAD:main")
     (root / "README.md").write_text("# Hello\n", encoding="utf-8")
-    _configure_git(tmp_path, monkeypatch, remote_root)
     fake = _FakeGitHub(repos={REPO: {"private": False, "default_branch": "main"}})
     with _fake_github(fake, monkeypatch):
         result = _invoke(

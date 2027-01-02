@@ -142,7 +142,7 @@ def test_plugin_validate_accepts_explicit_path_and_human_output(
     human = runner.invoke(app, ["plugin", "validate", "plugin"], env=env_for_cli())
     assert human.exit_code == 0, human.output
     assert PLUGIN_ID in human.output
-    assert str(root) in human.output
+    assert "".join(str(root).split()) in "".join(human.output.split())
 
 
 def test_plugin_validate_does_not_require_pyproject_readme_or_git(
