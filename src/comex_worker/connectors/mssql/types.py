@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import date, datetime, time
+from decimal import Decimal
 from typing import Any
 
 from comex_worker.processing.models import ColumnMeta
@@ -56,11 +58,31 @@ _TIME_TYPES = {SQL_TYPE_TIME, SQL_SS_TIME2}
 _TIMESTAMP_TYPES = {SQL_TYPE_TIMESTAMP}
 
 
+_PYODBC_TYPE_CODES = {
+    str: SQL_WVARCHAR,
+    int: SQL_BIGINT,
+    float: SQL_DOUBLE,
+    bool: SQL_BIT,
+    bytes: SQL_VARBINARY,
+    bytearray: SQL_VARBINARY,
+    Decimal: SQL_DECIMAL,
+    date: SQL_TYPE_DATE,
+    time: SQL_TYPE_TIME,
+    datetime: SQL_TYPE_TIMESTAMP,
+}
+
+
+def _type_code(value: Any) -> int:
+    if isinstance(value, type):
+        return _PYODBC_TYPE_CODES.get(value, SQL_VARCHAR)
+    return int(value) if value is not None else SQL_VARCHAR
+
+
 def map_description(description: Sequence[Sequence[Any]]) -> list[ColumnMeta]:
     columns: list[ColumnMeta] = []
     for index, item in enumerate(description):
         raw_name = str(item[0]) if item and item[0] is not None else f"column_{index + 1}"
-        type_code = int(item[1]) if len(item) > 1 and item[1] is not None else SQL_VARCHAR
+        type_code = _type_code(item[1] if len(item) > 1 else None)
         precision = int(item[4]) if len(item) > 4 and item[4] is not None else None
         scale = int(item[5]) if len(item) > 5 and item[5] is not None else None
         nullable = bool(item[6]) if len(item) > 6 and item[6] is not None else True

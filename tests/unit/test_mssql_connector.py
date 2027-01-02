@@ -4,6 +4,9 @@ import asyncio
 import threading
 import time
 from collections.abc import AsyncIterator
+from datetime import date, datetime
+from datetime import time as datetime_time
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -234,6 +237,34 @@ def test_map_description_types_and_decimal_fallback() -> None:
     assert columns[2].precision == 12 and columns[2].scale == 2
     bad = map_description([("x", SQL_DECIMAL, None, None, 0, 0, True)])
     assert bad[0].type == "string"
+
+
+def test_map_description_pyodbc_python_types() -> None:
+    columns = map_description(
+        [
+            ("name", str, None, None, 64, 0, True),
+            ("id", int, None, None, 10, 0, False),
+            ("amount", Decimal, None, None, 12, 2, True),
+            ("flag", bool, None, None, 1, 0, False),
+            ("when", datetime, None, None, None, None, True),
+            ("day", date, None, None, None, None, True),
+            ("at", datetime_time, None, None, None, None, True),
+            ("raw", bytes, None, None, None, None, True),
+            ("unknown", object, None, None, None, None, True),
+        ]
+    )
+    assert [(c.name, c.type) for c in columns] == [
+        ("name", "string"),
+        ("id", "int64"),
+        ("amount", "decimal"),
+        ("flag", "bool"),
+        ("when", "timestamp"),
+        ("day", "date"),
+        ("at", "time"),
+        ("raw", "binary"),
+        ("unknown", "string"),
+    ]
+    assert columns[2].precision == 12 and columns[2].scale == 2
 
 
 async def test_probe_and_stream_use_parameterized_sql_and_pooling() -> None:
