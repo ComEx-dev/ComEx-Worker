@@ -23,6 +23,7 @@ from comex_worker.conductor.client import (
 from comex_worker.connectors.factory import create_connector
 from comex_worker.core.config import AppConfig, ConductorConfig, config_to_public_dict
 from comex_worker.core.constants import (
+    BOOTSTRAP_ENROLLMENT_TASK_TYPES,
     CANONICAL_HEARTBEAT_URL,
     CANONICAL_MANAGEMENT_URL,
     CANONICAL_REGISTRATION_URL,
@@ -1374,7 +1375,7 @@ async def run_doctor(
         task_type = (
             config.workers[0].task_types[0]
             if config.workers and config.workers[0].task_types
-            else "probe"
+            else BOOTSTRAP_ENROLLMENT_TASK_TYPES[0]
         )
         network = await _network_checks(config, collector, task_type)
         if include_sql:

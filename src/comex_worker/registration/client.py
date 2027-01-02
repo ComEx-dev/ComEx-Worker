@@ -12,7 +12,7 @@ import httpx
 from comex_worker import __version__
 from comex_worker.conductor.client import _proxy_in_use, _tls_failure
 from comex_worker.core.config import AppConfig
-from comex_worker.core.constants import USER_AGENT
+from comex_worker.core.constants import BOOTSTRAP_ENROLLMENT_TASK_TYPES, USER_AGENT
 from comex_worker.core.errors import (
     AuthenticationError,
     AuthorizationError,
@@ -634,7 +634,9 @@ class RegistrationClient:
             if self._config.workers and self._config.workers[0].task_types
             else []
         )
-        resolved_task_type = task_type or (configured[0] if configured else "probe")
+        resolved_task_type = task_type or (
+            configured[0] if configured else BOOTSTRAP_ENROLLMENT_TASK_TYPES[0]
+        )
         url = (
             f"{self._config.conductor.base_url.rstrip('/')}/tasks/poll/batch/"
             f"{quote(resolved_task_type, safe='')}"

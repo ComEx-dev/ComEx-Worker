@@ -226,7 +226,7 @@ def test_enrollment_request_reports_package_version_and_pinned_contract(
     config_path, _credential_path = project_config(tmp_path)
     config = load_config(config_path)
     request = build_enrollment_request(config)
-    assert request.worker_version == VERSION == "0.6.2"
+    assert request.worker_version == VERSION == "0.7.0"
     assert CONTRACT_VERSION == "1.0.0"
 
 
@@ -290,6 +290,28 @@ def test_enrollment_request_bootstraps_without_configured_workers(tmp_path: Path
         "comex.sql.healthcheck",
         "comex.worker.healthcheck",
     ]
+
+
+def test_verify_api_key_uses_bootstrap_task_type_when_worker_task_types_empty(
+    tmp_path: Path,
+) -> None:
+    def mutate(raw: dict[str, Any]) -> None:
+        raw["workers"][0]["task_types"] = []
+
+    config_path = write_project(tmp_path, mutate=mutate)
+    config = load_config(config_path)
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json=[])
+
+    client = RegistrationClient(config, transport=httpx.MockTransport(handler))
+    client.verify_api_key(WORKER_ID, API_KEY)
+    assert len(requests) == 1
+    assert requests[0].url.path.endswith("/comex.sql.healthcheck")
+    assert requests[0].headers["apikey"] == API_KEY
+    client.close()
 
 
 def test_enrollment_request_explicit_name_overrides_worker_config(tmp_path: Path) -> None:

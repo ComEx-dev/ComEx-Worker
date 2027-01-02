@@ -5,6 +5,40 @@ a Changelog and the project uses semantic versioning.
 
 ## [Unreleased]
 
+## [0.7.0] - 2027-01-02
+
+### Added
+
+- `comex-worker plugin clone <REPO> [DEST]` resolves a public `CW.Plugin.*`
+  GitHub repository and clones it over HTTPS into a safe destination without
+  validating the manifest.
+- `comex-worker plugin init <REPO> --task-type <TYPE>... [--entry-point <PATH>] [--force]`
+  scaffolds a plugin project offline and validates the derived plugin id and
+  entry-point path, including absolute paths, `..`, backslashes, NUL and
+  trailing slashes.
+- `comex-worker plugin start [PATH] [--task-type <TYPE>] [--input <KEY=VALUE>]...`
+  runs one decorated task function locally with JSON-or-string inputs, optional
+  interactive prompts and no worker runtime services.
+- `comex-worker plugin validate [PATH]` validates a plugin project offline
+  against the manifest, entry point, task schemas, dependencies, required
+  environment variables and decorated-worker contract.
+- `comex-worker plugin push [PATH] [--message <TEXT>]` validates the project,
+  commits changes when needed, creates or reuses a public GitHub repository and
+  pushes without force-pushing or rewriting history.
+
+### Fixed
+
+- `doctor` accepts the scaffolded `host.template_source: worker_management`
+  configuration without requiring a local `queries_dir` or `sql_policies`.
+- The authenticated doctor poll probe and registration API-key verification use
+  the enrollment bootstrap task type (`comex.sql.healthcheck`) when no worker
+  task types are configured, instead of the invalid `probe` task type that
+  returned HTTP 403.
+- `plugin push` sets the default branch on a newly created remote even when no
+  repository metadata existed.
+- `plugin init` validates generated plugin ids and entry-point path conflicts
+  and reports scaffold write failures as a storage error.
+
 ## [0.6.2] - 2026-12-31
 
 ### Fixed

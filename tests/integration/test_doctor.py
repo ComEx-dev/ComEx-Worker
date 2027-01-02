@@ -132,6 +132,24 @@ async def test_doctor_api_key_mode_uses_key_auth_probe_and_clock(tmp_path: Path)
         assert result["healthy"] is True
 
 
+async def test_doctor_uses_bootstrap_task_type_when_worker_task_types_empty(
+    tmp_path: Path, fake_conductor: Any
+) -> None:
+    fake_conductor.blocked_poll_task_types.add("probe")
+
+    def mutate(raw: dict[str, Any]) -> None:
+        raw["workers"][0]["task_types"] = []
+
+    path = write_project(tmp_path, conductor_url=fake_conductor.base_url, mutate=mutate)
+    config = load_config(path)
+    result = await run_doctor(config)
+    checks = {check["name"]: check for check in result["checks"]}
+    assert checks["conductor_auth"]["status"] == "pass", checks["conductor_auth"]
+    assert checks["task_types"]["status"] == "skip"
+    assert all(not path.endswith("/probe") for path in fake_conductor.request_paths)
+    assert any(path.endswith("/comex.sql.healthcheck") for path in fake_conductor.request_paths)
+
+
 async def test_doctor_redacts_proxy_credentials_and_records_proxy_source(
     tmp_path: Path, fake_conductor: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

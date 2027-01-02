@@ -1,6 +1,6 @@
 # ComEx-Worker
 
-CLI for the ComEx-Worker runtime 0.6.2. Requires Python 3.12+ and, for SQL Server resources, Microsoft ODBC Driver 18. Uses the Conductor OSS 3.34.12 worker gateway (`conductor-python==2.1.0` compatibility check).
+CLI for the ComEx-Worker runtime 0.7.0. Requires Python 3.12+ and, for SQL Server resources, Microsoft ODBC Driver 18. Uses the Conductor OSS 3.34.12 worker gateway (`conductor-python==2.1.0` compatibility check).
 
 ## Quickstart
 
