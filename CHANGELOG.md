@@ -5,6 +5,8 @@ a Changelog and the project uses semantic versioning.
 
 ## [Unreleased]
 
+## [0.7.3] - 2027-01-02
+
 ### Added
 
 - Whole-entry `*` wildcards in three configuration allowlists: storage destination
