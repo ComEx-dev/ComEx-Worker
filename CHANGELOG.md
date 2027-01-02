@@ -5,6 +5,14 @@ a Changelog and the project uses semantic versioning.
 
 ## [Unreleased]
 
+## [0.7.5] - 2027-01-02
+
+### Fixed
+
+- MSSQL query results no longer fail while mapping pyodbc column metadata:
+  Python type codes such as `str` and `Decimal` are translated to output
+  column kinds instead of being passed to `int()`.
+
 ## [0.7.4] - 2027-01-02
 
 ### Fixed
