@@ -140,8 +140,11 @@ Never run destructive tests against production systems.
 
 - **Transport**: HTTPS/1.1 only for Conductor; TLS verification always on.
   `verify: true`, `http2: false` are enforced by types/validators. `ca_bundle`
-  loads corporate roots on top of the OS trust store. Never set
-  `TrustServerCertificate=yes`; ODBC uses the OS trust store separately.
+  loads corporate roots on top of the OS trust store; ODBC uses the OS trust
+  store separately. Never set `TrustServerCertificate=yes` in HTTP/Conductor
+  TLS. SQL `TrustServerCertificate=yes` is permitted only through the explicit
+  per-resource `trust_server_certificate: true` opt-in (off by default, never
+  auto-enabled, scoped to the MSSQL connector; ADR-0012).
 - **Secrets**: only `env:`, `file:`, `systemd:`, `dpapi:` references in config.
   Resolve at runtime; never log values. `file:` paths must be absolute. Prefer
   DPAPI or file ACLs for Windows service secrets; systemd credentials/file for
@@ -201,7 +204,9 @@ worker only uses validated gateway routes (`poll/batch`, `update-v2`, `/tasks`).
 - Add resource config fields/validation and `connectors/factory.py` wiring.
   Add policy syntax support if needed; otherwise reuse the SQL engine.
 - Tests use injected fake connections; production MSSQL uses pyodbc/ODBC
-  Driver 18 with `Encrypt=yes` and `TrustServerCertificate=no`.
+  Driver 18 with `Encrypt=yes` and `TrustServerCertificate=no` unless the
+  resource explicitly opts in with `trust_server_certificate: true` (temporary
+  stopgap, ADR-0012).
 - Synthetic connector is allowed only when `host.environment == development`
   and is never a production connector.
 

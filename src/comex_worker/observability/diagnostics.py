@@ -515,10 +515,12 @@ async def _sql_probe_checks(config: AppConfig, collector: _Collector) -> None:
             )
             continue
         if not resource.enabled:
+            trust_server_certificate = "yes" if resource.trust_server_certificate else "no"
             collector.skip(
                 f"sql_connectivity:{resource_id}",
                 "sql",
-                "SQL resource is disabled in configuration",
+                "SQL resource is disabled in configuration "
+                f"(Encrypt=yes, TrustServerCertificate={trust_server_certificate})",
             )
             continue
         connector = None

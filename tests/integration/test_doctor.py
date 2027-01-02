@@ -324,3 +324,27 @@ async def test_doctor_tls_failure_guidance_mentions_explicit_opt_in_without_reco
     remediation = tls_check["remediation"] or ""
     assert "trust_server_certificate: true" in remediation
     assert "not recommended" in remediation.lower()
+
+
+@pytest.mark.parametrize(
+    ("trust_server_certificate", "expected"),
+    [(False, "TrustServerCertificate=no"), (True, "TrustServerCertificate=yes")],
+)
+async def test_doctor_reports_effective_sql_trust_server_certificate_for_disabled_resource(
+    tmp_path: Path,
+    fake_conductor: Any,
+    trust_server_certificate: bool,
+    expected: str,
+) -> None:
+    def mutate(raw: dict[str, Any]) -> None:
+        resource = _mssql_resource(fake_conductor.port, trust_server_certificate)
+        resource["enabled"] = False
+        raw["resources"]["demo-sales"] = resource
+
+    path = write_project(tmp_path, conductor_url=fake_conductor.base_url, mutate=mutate)
+    config = load_config(path)
+    result = await run_doctor(config)
+    checks = {check["name"]: check for check in result["checks"]}
+    check = checks["sql_connectivity:demo-sales"]
+    assert check["status"] == "skip"
+    assert expected in check["detail"]

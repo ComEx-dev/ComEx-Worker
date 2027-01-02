@@ -141,7 +141,7 @@ Current edge is Traefik -> Nginx worker-edge (Basic, exact poll/update routes); 
 | 429/5xx | Rate limit/conductor/upstream unavailable | Retryable; poll records breaker failure; update retries then outbox; backoff `[V]` |
 | Connect/read timeout | Zscaler/proxy slow or path broken | `E_NETWORK` or `E_PROXY`; backoff; ensure read timeout > poll timeout + gateway timeout `[V]` |
 | DNS failure | Corporate DNS/proxy can't resolve worker host/proxy/SQL | `E_NETWORK`; diagnostics DNS check with corporate-it owner; `NO_PROXY` not a workaround for policy `[V]` |
-| SQL TLS/auth failure | SQL cert not trusted in OS store or login wrong | Separate from HTTP trust; doctor `sql_tls`/`sql_connectivity`; install CA in OS store; explicit per-resource `trust_server_certificate: true` is a temporary stopgap only (not recommended; ADR-0012) `[V]` `docs/operations/corporate-dependencies.md` |
+| SQL TLS/auth failure | SQL cert not trusted in OS store or login wrong | Separate from HTTP trust; doctor `sql_tls`/`sql_connectivity`; install CA in OS store; explicit per-resource `trust_server_certificate: true` is a temporary stopgap only (not recommended; ADR-0012); install the DKSH-issued certificate and remove the opt-in `[V]` `docs/operations/corporate-dependencies.md` |
 | Zscaler outage | Intermittent TLS/network failures across hosts | Worker remains alive/DEGRADED; outbox retains results; reconcile after recovery; no bypass `[A]` `[P]` `[O]` |
 
 ## 13. Logging, monitoring and audit requirements

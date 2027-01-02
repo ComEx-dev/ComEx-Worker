@@ -34,4 +34,4 @@ if (-not (Test-Path $targetDir)) { New-Item -ItemType Directory -Force -Path $ta
 Copy-Item -Path $resolved -Destination $BundleTarget -Force
 Write-Host "Installed certificate into LocalMachine\Root and copied bundle to $BundleTarget."
 Write-Host 'Set conductor.ca_bundle to this path (or SSL_CERT_FILE) for HTTPS trust; ODBC Driver 18 uses the Windows certificate store.'
-Write-Host 'Never set TrustServerCertificate=yes or disable TLS verification. Restart the ComExWorker service.'
+Write-Host 'Never disable HTTP TLS verification. SQL TrustServerCertificate=yes is permitted only via an explicit per-resource trust_server_certificate: true opt-in as a temporary stopgap; remove it once the DKSH-issued SQL Server certificate is installed (ADR-0012). Restart the ComExWorker service.'

@@ -7,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from comex_worker.connectors.mssql.connector import build_connection_string
-from comex_worker.core.config import ConductorConfig, ResourceConfig
+from comex_worker.core.config import ConductorConfig, ResourceConfig, StorageDestinationConfig
 
 
 def _mssql(**overrides: object) -> ResourceConfig:
@@ -88,3 +88,16 @@ def test_config_schema_declares_trust_server_certificate_boolean_default_false()
     assert prop["type"] == "boolean"
     assert prop["default"] is False
     assert "const" not in prop
+
+
+def test_other_tls_config_sections_reject_trust_server_certificate() -> None:
+    with pytest.raises(ValidationError):
+        StorageDestinationConfig.model_validate(
+            {
+                "id": "out",
+                "type": "local",
+                "allowed_resources": ["sales-db"],
+                "root": "/var/lib/comex/out",
+                "trust_server_certificate": True,
+            }
+        )
